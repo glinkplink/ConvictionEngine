@@ -13,6 +13,8 @@ import { iraViewMode } from "@/lib/ira-view-mode";
 import type { HydrationStatus } from "@/lib/ira-view-mode";
 import { useAppHydration } from "@/lib/use-app-hydration";
 import { decidePosition, type PortfolioPosition } from "@/engine/conviction";
+import type { RefreshReport } from "@/engine/evidence";
+import { evaluateRetainedObservationStatus, effectiveExpiryAt } from "@/engine/evidence";
 import type { HyperliquidApiResponse, HyperliquidOrder, HyperliquidPosition } from "@/data/hyperliquid";
 import { normalizeManualEvidence, type ManualEvidenceEntry } from "@/manual-evidence/model";
 
@@ -57,25 +59,17 @@ const toneFor = (value: string) => {
 
 function effectiveFreshness(signal: Signal, now: number): EffectiveFreshness {
   if (signal.freshness === "UNKNOWN" || signal.freshness === "MANUAL") return "UNKNOWN";
-  const checked = signal.checked_at ?? signal.retrieved_at;
-  const checkedTime = new Date(checked).getTime();
-  if (!Number.isFinite(checkedTime)) return "UNKNOWN";
-  const explicitExpiry = signal.expires_at ? new Date(signal.expires_at).getTime() : Number.NaN;
-  if (Number.isFinite(explicitExpiry)) {
-    if (now > explicitExpiry) return "STALE";
-    const elapsed = now - checkedTime;
-    const window = explicitExpiry - checkedTime;
-    return elapsed > window * 0.7 ? "AGING" : "FRESH";
-  }
-  const hours = Math.max(0, (now - checkedTime) / 3_600_000);
-  const cadence = signal.cadence.toLowerCase();
-  let aging = 30; let stale = 72;
-  if (cadence.includes("hourly")) { aging = 4; stale = 12; }
-  else if (cadence.includes("weekly")) { aging = 168; stale = 240; }
-  else if (cadence.includes("monthly")) { aging = 840; stale = 1_080; }
-  else if (cadence.includes("quarterly")) { aging = 2_160; stale = 3_000; }
-  else if (cadence.includes("event")) { aging = 240; stale = 336; }
-  return hours > stale ? "STALE" : hours > aging ? "AGING" : "FRESH";
+  const observed = signal.observed_at ?? signal.effective_at;
+  const observedTime = new Date(observed).getTime();
+  if (!Number.isFinite(observedTime)) return "UNKNOWN";
+  const status = evaluateRetainedObservationStatus(signal, new Date(now).toISOString());
+  if (status === "UNKNOWN") return "UNKNOWN";
+  if (status === "STALE") return "STALE";
+  const expiry = new Date(effectiveExpiryAt(signal)).getTime();
+  const elapsed = now - observedTime;
+  const window = expiry - observedTime;
+  if (!(window > 0)) return "STALE";
+  return elapsed > window * 0.7 ? "AGING" : "FRESH";
 }
 
 function Pill({ children, tone, title }: { children: React.ReactNode; tone?: string; title?: string }) {
@@ -218,9 +212,10 @@ function GateRow({ name, signal, gate, freshness }: { name: string; signal: Sign
 
 function RegimeView({ snapshot, freshness, go }: { snapshot: Snapshot; freshness: Map<number, EffectiveFreshness>; go: (view: View) => void }) {
   const signal = (id: number) => snapshot.signals.find((item) => item.signal_id === id)!;
+  const permissionState = snapshot.state.code === "A" || snapshot.state.code === "B1";
   const path = (title: string, condition: string, entries: Array<[number, string]>, gates: Snapshot["b2"]["slow"]) => <article className="panel path-card"><div className="card-heading"><div><span className="eyebrow">{condition}</span><h2>{title}</h2></div><Pill>{gates.filter((gate) => gate.state === "SATISFIED").length} confirmed</Pill></div><ol>{entries.map(([id, label], index) => <li key={id}><span>{index + 1}</span><div><strong>{label}</strong><small>{gates[index].nearest}</small></div><Pill>{gateLabel(gates[index].state, freshness.get(id) ?? "UNKNOWN")}</Pill></li>)}</ol></article>;
   return <section className="page-view"><div className="page-heading"><div><span className="eyebrow">PORTFOLIO-WIDE MACRO PERMISSION</span><h1>Conditions that force a regime change</h1><p>B1 remains risk-on. Selling begins only when a complete canonical path is confirmed; stale evidence never helps a gate pass.</p></div><div className="state-summary"><div><strong>Strongly risk-on</strong><span>{snapshot.state.code} · state held</span></div><Pill>Selective adds</Pill></div></div>
-    <div className="two-col regime-context"><article className="panel"><span className="eyebrow">WHY RISK IS STILL PERMITTED</span><ul>{snapshot.why_still_long.map((reason) => <li key={reason}>{reason}</li>)}</ul></article><article className="panel warning-panel"><span className="eyebrow">WHY B1 WARNINGS ARE ACTIVE</span><ul>{snapshot.why_b1.map((reason) => <li key={reason}>{reason}</li>)}</ul></article></div>
+    {permissionState ? <div className="two-col regime-context"><article className="panel"><span className="eyebrow">WHY RISK IS STILL PERMITTED</span><ul>{snapshot.why_still_long.map((reason) => <li key={reason}>{reason}</li>)}</ul></article><article className="panel warning-panel"><span className="eyebrow">WHY B1 WARNINGS ARE ACTIVE</span><ul>{snapshot.why_b1.map((reason) => <li key={reason}>{reason}</li>)}</ul></article></div> : null}
     <div className="two-col path-overview">{path("Slow distribution", "ALL THREE REQUIRED", [[4, "QQQ/SOXX structure fails"], [7, "Financing or fundamentals break"], [5, "Breadth or forced flow confirms"]], snapshot.b2.slow)}{path("Fast shock", "MARKET + FUNDING, OR DISCRETE EVENT", [[2, "Yen and volatility shock"], [3, "Actual funding stress"], [9, "Discrete financing or margin event"]], snapshot.b2.fast)}</div>
     <div className="two-col gate-details"><article className="panel"><div className="card-heading"><div><span className="eyebrow">SLOW PATH · EXACT EVIDENCE</span><h2>Distribution gates</h2></div></div><GateRow name="Equity structure failure" signal={signal(4)} gate={snapshot.b2.slow[0]} freshness={freshness.get(4) ?? "UNKNOWN"}/><GateRow name="Financing or fundamental anchor" signal={signal(7)} gate={snapshot.b2.slow[1]} freshness={freshness.get(7) ?? "UNKNOWN"}/><GateRow name="Breadth or forced-flow confirmation" signal={signal(5)} gate={snapshot.b2.slow[2]} freshness={freshness.get(5) ?? "UNKNOWN"}/></article><article className="panel"><div className="card-heading"><div><span className="eyebrow">FAST PATH · EXACT EVIDENCE</span><h2>Shock gates</h2></div></div><GateRow name="Yen plus volatility shock" signal={signal(2)} gate={snapshot.b2.fast[0]} freshness={freshness.get(2) ?? "UNKNOWN"}/><GateRow name="Actual funding stress" signal={signal(3)} gate={snapshot.b2.fast[1]} freshness={freshness.get(3) ?? "UNKNOWN"}/><GateRow name="Discrete forced-flow event" signal={signal(9)} gate={snapshot.b2.fast[2]} freshness={freshness.get(9) ?? "UNKNOWN"}/></article></div>
     <div className="integrity-note"><div><strong>Full 14-signal board</strong><p>Source age, refresh method, coverage, exact thresholds, and engineering blockers live on Data.</p></div><button className="text-button" onClick={() => go("data")}>Open Data →</button></div>
@@ -309,7 +304,8 @@ function ManualEvidenceInbox({ signals, entries, setEntries }: { signals: Signal
 }
 
 function RefreshReportCard({ report }: { report: RefreshReport }) {
-  return <article className="refresh-report"><div><span className="eyebrow">LAST MANUAL REFRESH</span><h2>Partial refresh report</h2><p>{fmtTime(report.checked_at)}</p></div><dl><div><dt>Succeeded</dt><dd>{report.succeeded}</dd></div><div><dt>Failed</dt><dd>{report.failed}</dd></div><div><dt>Unavailable</dt><dd>{report.unavailable}</dd></div><div><dt>Human review</dt><dd>{report.human_review}</dd></div><div><dt>Signals unchanged</dt><dd>{report.unchanged}</dd></div></dl><details><summary>Collector-by-collector record</summary><ul>{report.attempts.map((attempt, index) => <li key={`${attempt.collector}-${index}`}><Pill>{attempt.status}</Pill><strong>{attempt.collector}</strong><span>{attempt.detail}</span></li>)}</ul></details></article>;
+  const manual = report.manual_evidence;
+  return <article className="refresh-report"><div><span className="eyebrow">LAST MANUAL REFRESH</span><h2>Partial refresh report</h2><p>{fmtTime(report.checked_at)}</p></div><dl><div><dt>Succeeded</dt><dd>{report.succeeded}</dd></div><div><dt>Failed</dt><dd>{report.failed}</dd></div><div><dt>Unavailable</dt><dd>{report.unavailable}</dd></div><div><dt>Human review</dt><dd>{report.human_review}</dd></div><div><dt>Signals unchanged</dt><dd>{report.unchanged}</dd></div></dl>{manual && <p className="section-intro">Verified evidence: {manual.applied} applied · {manual.skipped_stale_or_older} skipped as stale or older · {manual.awaiting_verification} awaiting verification.</p>}{manual?.details.length ? <ul>{manual.details.map((detail) => <li key={detail}>{detail}</li>)}</ul> : null}<details><summary>Collector-by-collector record</summary><ul>{report.attempts.map((attempt, index) => <li key={`${attempt.collector}-${index}`}><Pill>{attempt.status}</Pill><strong>{attempt.collector}</strong><span>{attempt.detail}</span></li>)}</ul></details></article>;
 }
 
 function DataView({ snapshot, freshness, openSignal, manualEntries, setManualEntries, go }: { snapshot: Snapshot; freshness: Map<number, EffectiveFreshness>; openSignal: (signal: Signal) => void; manualEntries: ManualEvidenceEntry[]; setManualEntries: (entries: ManualEvidenceEntry[]) => void; go: (view: View) => void }) {

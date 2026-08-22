@@ -10,8 +10,8 @@ export type CollectorRegistryEntry = {
 
 export const collectorRegistry: CollectorRegistryEntry[] = [
   { signalId: 1, targetCadence: "Monthly", currentRefreshMethod: "Human verification", evidencePath: "HUMAN_VERIFIED", implementation: "FINRA release review" },
-  { signalId: 2, targetCadence: "Daily close; hourly target later", currentRefreshMethod: "Manual refresh", evidencePath: "PARTIAL", implementation: "USDJPY + VIX public-market adapter" },
-  { signalId: 3, targetCadence: "Daily", currentRefreshMethod: "Manual refresh", evidencePath: "PARTIAL", implementation: "SOFR + IORB automated; facilities, fails and dealer facts incomplete" },
+  { signalId: 2, targetCadence: "Daily close", currentRefreshMethod: "Manual refresh", evidencePath: "AUTOMATED", implementation: "FRED DEXJPUS + FRED VIXCLS (Cboe VIX close)" },
+  { signalId: 3, targetCadence: "Daily", currentRefreshMethod: "Manual refresh", evidencePath: "PARTIAL", implementation: "FRED SOFR/SOFR25/SOFR99/TGCR/IORB + NY Fed SRF; DTCC fails and dealer/prime manual" },
   { signalId: 4, targetCadence: "Daily; Friday sequence freeze", currentRefreshMethod: "Manual refresh", evidencePath: "AUTOMATED", implementation: "Portable QQQ/SOXX OHLCV calculator" },
   { signalId: 5, targetCadence: "Daily; weekly confirmation", currentRefreshMethod: "Manual refresh", evidencePath: "AUTOMATED", implementation: "Portable 13/26-week RSP/SPY calculator" },
   { signalId: 6, targetCadence: "Daily, T+1", currentRefreshMethod: "Manual refresh", evidencePath: "AUTOMATED", implementation: "FRED credit-series adapter" },

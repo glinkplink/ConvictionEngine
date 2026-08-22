@@ -1,0 +1,236 @@
+import type { FreshnessClass } from "../data/canonical.ts";
+import {
+  combineObservationStatus,
+  evaluateObservationStatus,
+  freshnessFromObservationStatus,
+  type DatedValue,
+  type ObservationStatus,
+} from "./evidence.ts";
+
+export type YenVolEvaluation = {
+  yenPct10: number | null;
+  vix: number | null;
+  coupledYellow: boolean;
+  redCandidate: boolean;
+  observationStatus: ObservationStatus;
+  freshness: FreshnessClass;
+  canCertifyCalm: boolean;
+  coverage: "FULL" | "PARTIAL" | "UNKNOWN";
+  dexjpusObservedAt: string | null;
+  vixObservedAt: string | null;
+};
+
+export type FundingFactId =
+  | "rate_spread"
+  | "sofr_dispersion"
+  | "treasury_fails"
+  | "srf_facility"
+  | "dealer_prime";
+
+export type FundingFact = {
+  id: FundingFactId;
+  label: string;
+  active: boolean;
+  available: boolean;
+  detail: string;
+};
+
+export type FundingEvaluation = {
+  facts: FundingFact[];
+  activeFactCount: number;
+  yellow: boolean;
+  red: boolean;
+  observationStatus: ObservationStatus;
+  freshness: FreshnessClass;
+  canCertifyCalm: boolean;
+  coverage: "PARTIAL" | "UNKNOWN";
+  observedAt: string | null;
+  persistenceDays: number;
+};
+
+const YEN_SESSIONS = 10;
+const YEN_RED_SESSIONS = 20;
+const RATE_SPREAD_BP = 20;
+const DISPERSION_BP = 25;
+const PERSISTENCE_DAYS = 3;
+
+export function yenAppreciationPct(history: DatedValue[], sessions = YEN_SESSIONS) {
+  if (history.length < sessions + 1) return null;
+  const latest = history.at(-1)!;
+  const base = history.at(-(sessions + 1))!;
+  return (base.value / latest.value) - 1;
+}
+
+export function percentile(values: number[], pct: number) {
+  if (!values.length) return Number.NaN;
+  const sorted = [...values].sort((left, right) => left - right);
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil((pct / 100) * sorted.length) - 1));
+  return sorted[index]!;
+}
+
+export function alignSeries(left: DatedValue[], right: DatedValue[]) {
+  const rightByDate = new Map(right.map((row) => [row.date, row.value]));
+  return left.flatMap((row) => {
+    const match = rightByDate.get(row.date);
+    return match === undefined ? [] : [{ date: row.date, left: row.value, right: match }];
+  });
+}
+
+function consecutiveTail<T>(rows: T[], predicate: (row: T) => boolean) {
+  let count = 0;
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    if (!predicate(rows[index]!)) break;
+    count += 1;
+  }
+  return count;
+}
+
+function spreadHistoryBp(rate: DatedValue[], iorb: DatedValue[]) {
+  return alignSeries(rate, iorb).map((row) => ({ date: row.date, value: (row.left - row.right) * 100 }));
+}
+
+function dispersionHistoryBp(sofr99: DatedValue[], sofr25: DatedValue[]) {
+  return alignSeries(sofr99, sofr25).map((row) => ({ date: row.date, value: (row.left - row.right) * 100 }));
+}
+
+function qualifiesRateSpread(spreads: DatedValue[]) {
+  if (!spreads.length) return { active: false, detail: "SOFR/TGCR–IORB spread unavailable" };
+  const latest = spreads.at(-1)!.value;
+  const history = spreads.map((row) => row.value);
+  const threshold = percentile(history, 99);
+  const twoDay = consecutiveTail(spreads, (row) => row.value >= RATE_SPREAD_BP) >= 2;
+  const extreme = Number.isFinite(threshold) && latest >= threshold && latest >= RATE_SPREAD_BP;
+  const active = twoDay || extreme;
+  return {
+    active,
+    detail: active
+      ? `Spread ${latest.toFixed(0)} bp${twoDay ? " for two sessions" : ""}${extreme ? " at/above 99th percentile" : ""}`
+      : `Spread ${latest.toFixed(0)} bp below ${RATE_SPREAD_BP} bp trigger`,
+  };
+}
+
+function qualifiesDispersion(spreads: DatedValue[]) {
+  if (!spreads.length) return { active: false, detail: "SOFR99–SOFR25 spread unavailable" };
+  const latest = spreads.at(-1)!.value;
+  const history = spreads.map((row) => row.value);
+  const threshold = percentile(history, 99);
+  const twoDay = consecutiveTail(spreads, (row) => row.value >= DISPERSION_BP) >= 2;
+  const extreme = Number.isFinite(threshold) && latest >= threshold && latest >= DISPERSION_BP;
+  const active = twoDay || extreme;
+  return {
+    active,
+    detail: active
+      ? `Dispersion ${latest.toFixed(0)} bp${twoDay ? " for two sessions" : ""}${extreme ? " at/above 99th percentile" : ""}`
+      : `Dispersion ${latest.toFixed(0)} bp below ${DISPERSION_BP} bp trigger`,
+  };
+}
+
+export function evaluateYenVolatilityGate(input: {
+  dexjpus: DatedValue[];
+  dexjpusObservedAt: string;
+  vix: number;
+  vixObservedAt: string;
+  checkedAt: string;
+  cadence: string;
+}): YenVolEvaluation {
+  const yenPct10 = yenAppreciationPct(input.dexjpus, YEN_SESSIONS);
+  const yenPct20 = yenAppreciationPct(input.dexjpus, YEN_RED_SESSIONS);
+  const dexStatus = evaluateObservationStatus(input.dexjpusObservedAt, input.checkedAt, input.cadence);
+  const vixStatus = evaluateObservationStatus(input.vixObservedAt, input.checkedAt, input.cadence);
+  const observationStatus = combineObservationStatus([dexStatus, vixStatus]);
+  const hasHistory = yenPct10 !== null;
+  const hasVix = Number.isFinite(input.vix);
+  const coupledYellow = observationStatus === "VALID" && hasHistory && hasVix && yenPct10 >= 0.05 && input.vix > 25;
+  const redCandidate = observationStatus === "VALID" && yenPct20 !== null && yenPct20 >= 0.08 && input.vix > 30;
+  const canCertifyCalm = observationStatus === "VALID" && hasHistory && hasVix;
+  return {
+    yenPct10,
+    vix: input.vix,
+    coupledYellow,
+    redCandidate,
+    observationStatus,
+    freshness: freshnessFromObservationStatus(observationStatus),
+    canCertifyCalm,
+    coverage: canCertifyCalm ? "FULL" : observationStatus === "UNKNOWN" ? "UNKNOWN" : "PARTIAL",
+    dexjpusObservedAt: input.dexjpusObservedAt,
+    vixObservedAt: input.vixObservedAt,
+  };
+}
+
+export function evaluateFundingGate(input: {
+  sofr: DatedValue[];
+  tgcr: DatedValue[];
+  sofr25: DatedValue[];
+  sofr99: DatedValue[];
+  iorb: DatedValue[];
+  observedAt: string;
+  checkedAt: string;
+  cadence: string;
+  srfStress: boolean;
+  srfDetail: string;
+  dealerPrimeFact?: boolean;
+  dealerPrimeDetail?: string;
+}): FundingEvaluation {
+  const observationStatus = evaluateObservationStatus(input.observedAt, input.checkedAt, input.cadence);
+  const sofrSpread = spreadHistoryBp(input.sofr, input.iorb);
+  const tgcrSpread = spreadHistoryBp(input.tgcr, input.iorb);
+  const sofrRate = qualifiesRateSpread(sofrSpread);
+  const tgcrRate = qualifiesRateSpread(tgcrSpread);
+  const rateSpreadActive = sofrRate.active || tgcrRate.active;
+  const rateSpreadDetail = [sofrRate.detail, tgcrRate.detail].filter((detail, index, all) => all.indexOf(detail) === index).join(" · ");
+  const dispersion = qualifiesDispersion(dispersionHistoryBp(input.sofr99, input.sofr25));
+  const treasuryFails: FundingFact = {
+    id: "treasury_fails",
+    label: "DTCC Treasury fails",
+    active: false,
+    available: false,
+    detail: "Unavailable — manual inbox coverage required; no proxy substituted",
+  };
+  const srfFact: FundingFact = {
+    id: "srf_facility",
+    label: "Standing Repo Facility use",
+    active: input.srfStress,
+    available: true,
+    detail: input.srfDetail,
+  };
+  const dealerFact: FundingFact = {
+    id: "dealer_prime",
+    label: "Documented dealer/prime reduction",
+    active: Boolean(input.dealerPrimeFact),
+    available: Boolean(input.dealerPrimeDetail),
+    detail: input.dealerPrimeDetail ?? "Requires verified manual evidence",
+  };
+  const facts: FundingFact[] = [
+    { id: "rate_spread", label: "SOFR/TGCR–IORB spread", active: rateSpreadActive, available: sofrSpread.length > 0 || tgcrSpread.length > 0, detail: rateSpreadDetail },
+    { id: "sofr_dispersion", label: "SOFR99–SOFR25 dispersion", active: dispersion.active, available: dispersionHistoryBp(input.sofr99, input.sofr25).length > 0, detail: dispersion.detail },
+    treasuryFails,
+    srfFact,
+    dealerFact,
+  ];
+  const activeFactCount = facts.filter((fact) => fact.active).length;
+  const persistenceDays = Math.max(
+    consecutiveTail(sofrSpread, (row) => row.value >= RATE_SPREAD_BP),
+    consecutiveTail(tgcrSpread, (row) => row.value >= RATE_SPREAD_BP),
+    consecutiveTail(dispersionHistoryBp(input.sofr99, input.sofr25), (row) => row.value >= DISPERSION_BP),
+  );
+  const yellow = observationStatus === "VALID" && activeFactCount >= 2;
+  const red = yellow && persistenceDays >= PERSISTENCE_DAYS && (srfFact.active || dealerFact.active);
+  const canCertifyCalm = false;
+  return {
+    facts,
+    activeFactCount,
+    yellow,
+    red,
+    observationStatus,
+    freshness: freshnessFromObservationStatus(observationStatus),
+    canCertifyCalm,
+    coverage: observationStatus === "UNKNOWN" ? "UNKNOWN" : "PARTIAL",
+    observedAt: input.observedAt,
+    persistenceDays,
+  };
+}
+
+export function sofrIorbOnlyWouldClear(facts: FundingFact[]) {
+  const active = facts.filter((fact) => fact.active);
+  return active.length <= 1 && active.every((fact) => fact.id === "rate_spread");
+}
