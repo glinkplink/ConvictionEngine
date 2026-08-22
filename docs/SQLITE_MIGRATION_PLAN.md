@@ -8,7 +8,8 @@ Planning document for moving Conviction Engine V4 persistence from Cloudflare D1
 
 ### Phase 3 implementation notes
 
-- **Canonical DB path:** `~/data/conviction-engine/db/conviction.sqlite` (override with `CE_DB_PATH`)
+- **Canonical runtime data root:** `/home/q/Documents/Data/conviction-engine-v4/`
+- **Canonical DB path:** `/home/q/Documents/Data/conviction-engine-v4/db/conviction.sqlite` (override with `CE_DB_PATH`)
 - **Driver:** `better-sqlite3` + Drizzle (`drizzle-orm/better-sqlite3`)
 - **Store boundary:** `db/snapshots-store.ts` with SQLite (`db/sqlite-store.ts`) and legacy D1 (`db/d1-store.ts`) backends selected by `CE_PERSISTENCE`
 - **Native local commands:** `npm run dev:local`, `npm run start:local`

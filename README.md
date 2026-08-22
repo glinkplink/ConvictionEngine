@@ -103,9 +103,11 @@ actions tied to the current ChatGPT user. Leave public content anonymous.
 
 ### Native local database
 
-- Default path: `~/data/conviction-engine/db/conviction.sqlite`
+- Runtime data root: `/home/q/Documents/Data/conviction-engine-v4/`
+- Default path: `/home/q/Documents/Data/conviction-engine-v4/db/conviction.sqlite`
 - Override: `CE_DB_PATH` (supports `~`; expanded in Node)
 - Persistence mode: `CE_PERSISTENCE=sqlite` (default when unset)
+- Native local servers bind `0.0.0.0` for Tailscale/remote access (`dev:local` via Vite; `start:local` via vinext)
 
 See `.env.example` for the documented environment variables.
 

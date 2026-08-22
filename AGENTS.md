@@ -126,20 +126,21 @@ Writable project-scoped paths during install/build use `scripts/sites-env.sh` an
 |-------|-----------|-------------------|
 | Initial dashboard state | Bundled `seedSnapshot` in `data/canonical.ts` | Yes (source) |
 | SWVXX %, manual positions, manual evidence | Browser `localStorage` (`ce-v4-*` keys) | Yes (same browser) |
-| Snapshot history | Native SQLite (`snapshots` table) via `/api/snapshots` | Yes (`~/data/conviction-engine/db/conviction.sqlite`) |
+| Snapshot history | Native SQLite (`snapshots` table) via `/api/snapshots` | Yes (`/home/q/Documents/Data/conviction-engine-v4/db/conviction.sqlite`) |
 | IRA/Perps account data | Demo placeholders in `data/cockpit.ts` | N/A (not real data) |
 
 ### Native local runtime (canonical)
 
 | Setting | Default / value |
 |---------|-----------------|
-| Database path | `~/data/conviction-engine/db/conviction.sqlite` |
+| Runtime data root | `/home/q/Documents/Data/conviction-engine-v4/` |
+| Database path | `/home/q/Documents/Data/conviction-engine-v4/db/conviction.sqlite` |
 | Override | `CE_DB_PATH` (supports `~`; expanded in Node) |
 | Persistence mode | `CE_PERSISTENCE=sqlite` (default when unset) |
-| Dev command | `npm run dev:local` |
-| Prod command | `npm run start:local` (after `npm run build`) |
+| Dev command | `npm run dev:local` (binds `0.0.0.0`, Tailscale-accessible) |
+| Prod command | `npm run build:local` then `npm run start:local` (binds `0.0.0.0`) |
 
-The native local path uses `better-sqlite3` behind `db/snapshots-store.ts`. Snapshot seeding happens only when the database is genuinely empty (first `GET /api/snapshots`); existing rows are never replaced on startup.
+The native local path uses `better-sqlite3` behind `db/snapshots-store.ts`. On first database open, the server logs the resolved SQLite path. Snapshot seeding happens only when the database is genuinely empty (first `GET /api/snapshots`); existing rows are never replaced on startup.
 
 ### Legacy Sites / workerd runtime
 
