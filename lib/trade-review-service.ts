@@ -3,7 +3,7 @@ import type {
   TradeReviewDashboard, TradeReviewFill, TradeReviewRecommendation,
 } from "@/data/trade-review";
 import type { HyperliquidAccountSnapshot } from "@/data/hyperliquid";
-import { PERP_STRATEGY_CONFIG_VERSION } from "@/data/trade-review";
+import { PERP_STRATEGY_CONFIG_VERSION, TRADE_REVIEW_ENGINE_VERSION } from "@/data/trade-review";
 import { buildTradeReviewDashboard, reconstructCampaigns, reviewCampaign, stableFingerprint } from "@/engine/trade-review";
 import { buildReplayMarketState, decisionIsValid, evaluatePerpState, REPLAY_INTERVALS } from "@/engine/perp-strategy";
 import { getTradeReviewStore, type JournalWriteResult, type TradeReviewStore } from "@/db/trade-review-store";
@@ -108,7 +108,7 @@ function linkEvents(campaigns: TradeReviewCampaign[], recommendations: TradeRevi
 
 async function writeDerivedState(store: TradeReviewStore): Promise<TradeReviewDashboard> {
   const data = await store.readData(); const campaigns = reconstructCampaigns(data.fills); const reviewedAt = new Date().toISOString();
-  const reviews = campaigns.map((campaign) => reviewCampaign(campaign, data.recommendations, { candles: data.candles, reviewedAt }));
+  const reviews = campaigns.map((campaign) => reviewCampaign(campaign, data.recommendations, { candles: data.candles, reviewedAt, historicalCampaigns: campaigns }));
   await store.replaceCampaigns(campaigns); await store.insertReviews(reviews); await store.insertLinks(linkEvents(campaigns, data.recommendations));
   const refreshed = await store.readData();
   return buildTradeReviewDashboard(refreshed.campaigns, refreshed.reviews, refreshed.recommendations, refreshed.lastSyncedAt);
@@ -119,6 +119,7 @@ export async function replayStoredTradeReview(store?: TradeReviewStore): Promise
 }
 export async function readTradeReviewDashboard(store?: TradeReviewStore): Promise<TradeReviewDashboard> {
   const source = store ?? await getTradeReviewStore(); const data = await source.readData();
+  if (data.campaigns.length && (!data.reviews.length || data.reviews.some((review) => review.reviewEngineVersion !== TRADE_REVIEW_ENGINE_VERSION || !review.behavioral))) return writeDerivedState(source);
   return buildTradeReviewDashboard(data.campaigns, data.reviews, data.recommendations, data.lastSyncedAt);
 }
 

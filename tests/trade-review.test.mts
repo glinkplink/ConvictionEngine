@@ -3,13 +3,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import type { ReplayCandle, ReplayInterval, TradeReviewFill, TradeReviewRecommendation } from "../data/trade-review.ts";
+import type { ReplayCandle, ReplayInterval, TradeReview, TradeReviewFill, TradeReviewRecommendation } from "../data/trade-review.ts";
 import type { HyperliquidAccountSnapshot } from "../data/hyperliquid.ts";
 import { buildTradeReviewDashboard, reconstructCampaigns, reviewCampaign, stableFingerprint } from "../engine/trade-review.ts";
 import { buildReplayMarketState, decisionIsValid, evaluatePerpState, type PerpStrategyPolicy, REPLAY_INTERVALS } from "../engine/perp-strategy.ts";
 import { createSqliteTradeReviewStore, resetTradeReviewStore } from "../db/trade-review-store.ts";
 import { closeSqliteConnection } from "../db/sqlite-connection.ts";
-import { parseTradeReviewRecommendation, recordLiveSnapshotDecisions } from "../lib/trade-review-service.ts";
+import { parseTradeReviewRecommendation, readTradeReviewDashboard, recordLiveSnapshotDecisions } from "../lib/trade-review-service.ts";
 import { GET as tradeReviewGet, PUT as tradeReviewPut } from "../app/api/trade-review/route.ts";
 
 const ACCOUNT = "0x1111111111111111111111111111111111111111";
@@ -81,6 +81,65 @@ test("valid loss is explicit and outcome does not become a process error", () =>
   ], { candles: candles(), reviewedAt: at(10) });
   assert.equal(review.processGrade, "A"); assert.equal(review.processClassification, "VALID_LOSS");
   assert.ok(review.strengths.some((item) => item.type === "VALID_LOSS"));
+});
+
+test("valid fills receive a behavioral grade even when Strategy Compliance is not gradable", () => {
+  const campaign = reconstructCampaigns([
+    fill({ id: "open", side: "BUY", startPosition: 0, closedPnl: 0, occurredAt: at(1), price: 100 }),
+    fill({ id: "close", side: "SELL", startPosition: 1, closedPnl: -5, occurredAt: at(4), price: 99 }),
+  ])[0];
+  const review = reviewCampaign(campaign, [], { reviewedAt: at(10) });
+  assert.equal(review.processGrade, "NOT_GRADABLE");
+  assert.notEqual(review.behavioral.grade, "INSUFFICIENT_EVIDENCE");
+  assert.equal(review.behavioral.grade, "C");
+  assert.equal(review.behavioral.evidenceCoverage.find((item) => item.area === "STOP_COMPLIANCE")?.status, "UNAVAILABLE");
+});
+
+test("behavioral grade does not use campaign P&L", () => {
+  const profitable = reconstructCampaigns([
+    fill({ id: "win-open", side: "BUY", startPosition: 0, closedPnl: 0, occurredAt: at(1), price: 100 }),
+    fill({ id: "win-close", side: "SELL", startPosition: 1, closedPnl: 100, occurredAt: at(4), price: 101 }),
+  ])[0];
+  const losing = reconstructCampaigns([
+    fill({ id: "loss-open", side: "BUY", startPosition: 0, closedPnl: 0, occurredAt: at(1), price: 100 }),
+    fill({ id: "loss-close", side: "SELL", startPosition: 1, closedPnl: -100, occurredAt: at(4), price: 101 }),
+  ])[0];
+  const winningReview = reviewCampaign(profitable, [], { candles: candles(), reviewedAt: at(10) });
+  const losingReview = reviewCampaign(losing, [], { candles: candles(), reviewedAt: at(10) });
+  assert.equal(winningReview.behavioral.grade, losingReview.behavioral.grade);
+  assert.deepEqual(winningReview.behavioral.findings.map(({ type, severity, score, values }) => ({ type, severity, score, values })), losingReview.behavioral.findings.map(({ type, severity, score, values }) => ({ type, severity, score, values })));
+});
+
+test("behavioral findings create a deterministic per-campaign grade and Common Mistakes aggregates", () => {
+  const campaign = reconstructCampaigns([
+    fill({ id: "open", side: "BUY", startPosition: 0, closedPnl: 0, occurredAt: at(1), price: 100 }),
+    fill({ id: "adverse-add", side: "BUY", startPosition: 1, closedPnl: 0, occurredAt: at(2), price: 90 }),
+    fill({ id: "repeat-adverse-add", side: "BUY", startPosition: 2, closedPnl: 0, occurredAt: at(3), price: 80 }),
+    fill({ id: "close", side: "SELL", startPosition: 3, size: 3, closedPnl: 10, occurredAt: at(4), price: 100 }),
+  ])[0];
+  const review = reviewCampaign(campaign, [], { candles: candles(), reviewedAt: at(10), historicalCampaigns: [campaign] });
+  assert.equal(review.behavioral.grade, "D");
+  assert.ok(review.behavioral.findings.some((item) => item.type === "ADDED_WHILE_LOSING" && item.severity === "MINOR_MISTAKE"));
+  assert.ok(review.behavioral.findings.some((item) => item.type === "REPEATED_ADVERSE_EXPANSION" && item.severity === "MAJOR_MISTAKE"));
+  const dashboard = buildTradeReviewDashboard([campaign], [review], [], at(20));
+  assert.equal(dashboard.behavioralGradedCampaigns, 1);
+  assert.equal(dashboard.behavioralGradeDistribution.find((item) => item.grade === "D")?.campaignCount, 1);
+  assert.ok(dashboard.behavioralMistakes.some((item) => item.type === "REPEATED_ADVERSE_EXPANSION"));
+});
+
+test("reading stored historical campaigns upgrades them to the behavioral-review version", async () => {
+  await withDatabase("behavioral-upgrade", async (store) => {
+    const fills = [
+      fill({ id: "open", side: "BUY", startPosition: 0, closedPnl: 0, occurredAt: at(1), price: 100 }),
+      fill({ id: "close", side: "SELL", startPosition: 1, closedPnl: -5, occurredAt: at(4), price: 99 }),
+    ];
+    const campaign = reconstructCampaigns(fills)[0];
+    const oldReview = { ...reviewCampaign(campaign, [], { reviewedAt: at(10) }), id: `legacy:${campaign.id}`, inputFingerprint: "legacy", reviewEngineVersion: "trade-review-v2.0.0", behavioral: undefined } as unknown as TradeReview;
+    await store.upsertFills(fills); await store.replaceCampaigns([campaign]); await store.insertReviews([oldReview]);
+    const dashboard = await readTradeReviewDashboard(store);
+    assert.equal(dashboard.behavioralGradedCampaigns, 1);
+    assert.equal(dashboard.reviews[0].behavioral.grade, "C");
+  });
 });
 
 test("profitable chased entry remains a process violation", () => {

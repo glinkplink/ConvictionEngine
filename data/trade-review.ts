@@ -2,7 +2,8 @@
 
 export const PERP_STRATEGY_VERSION = "ce-perps-v1" as const;
 export const PERP_STRATEGY_CONFIG_VERSION = "ce-perps-v1-open-policy" as const;
-export const TRADE_REVIEW_ENGINE_VERSION = "trade-review-v2.0.0" as const;
+export const TRADE_REVIEW_ENGINE_VERSION = "trade-review-v2.1.0" as const;
+export const BEHAVIORAL_REVIEW_VERSION = "behavioral-review-v1.0.0" as const;
 
 export type ReviewSide = "LONG" | "SHORT";
 export type ReviewFillSide = "BUY" | "SELL" | "UNKNOWN";
@@ -20,6 +21,32 @@ export type ProcessClassification =
   | "NOT_GRADABLE"
   | "INSUFFICIENT_HISTORICAL_CONTEXT";
 export type ProcessGrade = "A" | "B" | "C" | "D" | "F" | "PARTIAL_REVIEW" | "NOT_GRADABLE" | "NOT_GRADED";
+export type BehavioralGrade = "A" | "B" | "C" | "D" | "F" | "INSUFFICIENT_EVIDENCE";
+export type BehavioralFindingSeverity = "POSITIVE" | "NEUTRAL" | "MINOR_MISTAKE" | "MAJOR_MISTAKE";
+export type BehavioralDimension = "ENTRY" | "ADDS" | "POSITION_MANAGEMENT" | "EXIT";
+export type BehavioralEvidenceArea = "FILL_BEHAVIOR" | "POSITION_MANAGEMENT" | "CANDLE_CONTEXT" | "STOP_COMPLIANCE" | "BOOK_RISK_COMPLIANCE" | "MACRO_COMPLIANCE";
+export type BehavioralFindingType =
+  | "STRUCTURAL_ENTRY" | "MODERATELY_EXTENDED_ENTRY" | "CHASED_SUBSTANTIALLY_EXTENDED_ENTRY"
+  | "CONSTRUCTIVE_ADD" | "ADD_AFTER_FAVORABLE_MOVEMENT" | "ADD_AFTER_STABILIZATION"
+  | "ADDED_WHILE_LOSING" | "REPEATED_ADVERSE_EXPANSION" | "OVER_EXPANDED_RELATIVE_TO_HISTORY"
+  | "PROFITABLE_PARTIAL" | "NEUTRAL_PARTIAL" | "EXCESSIVE_FILL_CHURN"
+  | "STRONG_PROFIT_CAPTURE" | "NEUTRAL_EXIT" | "SUBSTANTIAL_MFE_GIVEBACK" | "SEVERE_MFE_GIVEBACK";
+
+export type BehavioralEvidenceCoverage = {
+  area: BehavioralEvidenceArea; status: "AVAILABLE" | "UNAVAILABLE" | "UNKNOWN"; explanation: string;
+};
+
+export type BehavioralFinding = {
+  type: BehavioralFindingType; severity: BehavioralFindingSeverity; dimension: BehavioralDimension;
+  fillId: string | null; occurredAt: string | null; score: number; impact: number | null;
+  values: Record<string, number | string | null>;
+};
+
+/** Evidence-limited execution assessment. It is intentionally independent from Canon / strategy compliance. */
+export type BehavioralReview = {
+  version: string; grade: BehavioralGrade; score: number | null; normalizedScore: number | null; evidenceUnits: number;
+  evidenceCoverage: BehavioralEvidenceCoverage[]; findings: BehavioralFinding[]; summary: string; limitations: string[];
+};
 
 export type RuleCoverageState =
   | "GRADED_COMPLIANT"
@@ -155,7 +182,7 @@ export type TradeReview = {
   processGrade: ProcessGrade; coverage: RuleFamilyCoverage[]; gradedApplicableRules: number; applicableRules: number;
   deviations: TradeReviewFinding<TradeReviewDeviationType>[]; strengths: TradeReviewFinding<TradeReviewStrengthType>[];
   ruleAdherence: RuleAdherence[]; eventReplays: EventReplay[]; resultR: number | null; estimatedProcessLeakR: number | null;
-  mae: ExcursionMetric | null; mfe: ExcursionMetric | null; limitations: string[]; inputFingerprint: string;
+  mae: ExcursionMetric | null; mfe: ExcursionMetric | null; behavioral: BehavioralReview; limitations: string[]; inputFingerprint: string;
 };
 
 export type TradeEventDecisionLink = { tradeEventId: string; recommendationId: string; linkedAt: string };
@@ -170,4 +197,16 @@ export type TradeReviewDashboard = {
   strongestBehavior: { type: TradeReviewStrengthType; count: number } | null;
   ruleCoverage: RuleFamilyCoverage[]; ruleAdherence: RuleAdherence[]; rulePerformance: RulePerformance[];
   maeMfeCampaigns: number; estimatedProcessLeakR: number | null; limitations: string[]; lastSyncedAt: string | null;
+  behavioralGradedCampaigns: number; behavioralGradeDistribution: Array<{ grade: BehavioralGrade; campaignCount: number }>;
+  averageBehavioralGrade: BehavioralGrade; averageBehavioralScore: number | null;
+  behavioralMistakes: Array<{ type: BehavioralFindingType; severity: "MINOR_MISTAKE" | "MAJOR_MISTAKE"; count: number; campaignsAffected: number; totalObservedImpact: number | null }>;
+  behavioralPositives: Array<{ type: BehavioralFindingType; count: number; campaignsAffected: number }>;
+  largestHistoricalBehavioralImpact: { type: BehavioralFindingType; severity: "MINOR_MISTAKE" | "MAJOR_MISTAKE"; totalObservedImpact: number } | null;
+  behavioralGradeByMarket: BehavioralGradeCohort[]; behavioralGradeBySide: BehavioralGradeCohort[];
+  behavioralGradeBySizeBucket: BehavioralGradeCohort[]; behavioralGradeOverTime: BehavioralGradeCohort[];
+};
+
+export type BehavioralGradeCohort = {
+  cohort: string; campaignCount: number; averageScore: number | null; averageGrade: BehavioralGrade;
+  gradeDistribution: Array<{ grade: BehavioralGrade; campaignCount: number }>;
 };

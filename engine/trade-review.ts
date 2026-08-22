@@ -1,10 +1,11 @@
 import type {
-  CampaignEventKind, EventReplay, PerpSetupClass, ProcessGrade, ReplayCandle, ReviewFillSide, ReviewSide,
+  BehavioralEvidenceCoverage, BehavioralFinding, BehavioralFindingSeverity, BehavioralFindingType, BehavioralGrade,
+  BehavioralReview, CampaignEventKind, EventReplay, PerpSetupClass, ProcessGrade, ReplayCandle, ReviewFillSide, ReviewSide,
   RuleAdherence, RuleFamilyCoverage, RulePerformance, TradeReview, TradeReviewCampaign, TradeReviewCampaignEvent,
   TradeReviewDashboard, TradeReviewDeviationType, TradeReviewFill, TradeReviewFinding, TradeReviewRecommendation,
   TradeReviewStrengthType,
 } from "@/data/trade-review";
-import { PERP_STRATEGY_VERSION, TRADE_REVIEW_ENGINE_VERSION } from "@/data/trade-review";
+import { BEHAVIORAL_REVIEW_VERSION, PERP_STRATEGY_VERSION, TRADE_REVIEW_ENGINE_VERSION } from "@/data/trade-review";
 import {
   buildReplayMarketState, CE_PERPS_V1_POLICY, decisionIsValid, evaluatePerpState,
   type PerpStrategyPolicy,
@@ -205,6 +206,179 @@ function contemporaneousEventReview(event: TradeReviewCampaignEvent, recommendat
   return coverage;
 }
 
+const BEHAVIORAL_GRADES: BehavioralGrade[] = ["A", "B", "C", "D", "F", "INSUFFICIENT_EVIDENCE"];
+
+function directionalMove(side: ReviewSide, from: number, to: number): number {
+  return side === "LONG" ? to - from : from - to;
+}
+function eventSize(event: TradeReviewCampaignEvent): number | null {
+  if (finite(event.size)) return Math.abs(event.size);
+  if (finite(event.positionBefore) && finite(event.positionAfter)) return Math.abs(event.positionAfter - event.positionBefore);
+  return null;
+}
+function orderedCandles(candles: ReplayCandle[], marketId: string, occurredAt: string): ReplayCandle[] {
+  const at = Date.parse(occurredAt);
+  return candles.filter((candle) => candle.marketId === marketId && candle.interval === "15m" && Date.parse(candle.closedAt) <= at
+    && finite(candle.high) && finite(candle.low) && finite(candle.close))
+    .slice().sort((a, b) => a.closedAt.localeCompare(b.closedAt));
+}
+function campaignCandles(campaign: TradeReviewCampaign, candles: ReplayCandle[]): ReplayCandle[] {
+  const end = campaign.closedAt ? Date.parse(campaign.closedAt) : Infinity;
+  return candles.filter((candle) => candle.marketId === campaign.marketId && candle.interval === "15m"
+    && Date.parse(candle.startedAt) >= Date.parse(campaign.openedAt) && Date.parse(candle.closedAt) <= end
+    && finite(candle.high) && finite(candle.low) && finite(candle.close))
+    .slice().sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+}
+function maximumObservedNotional(campaign: TradeReviewCampaign): number | null {
+  const values = campaign.events.map((event) => finite(event.price) && finite(event.positionAfter) ? Math.abs(event.price * event.positionAfter) : null)
+    .filter((value): value is number => value !== null && Number.isFinite(value));
+  return values.length ? Math.max(...values) : null;
+}
+function historicalSizeMedian(campaign: TradeReviewCampaign, history: TradeReviewCampaign[]): number | null {
+  const sizes = history.filter((item) => item.accountAddress === campaign.accountAddress && item.id !== campaign.id)
+    .map(maximumObservedNotional).filter((value): value is number => finite(value));
+  return sizes.length >= 10 ? median(sizes) : null;
+}
+function behavioralFinding(type: BehavioralFindingType, severity: BehavioralFindingSeverity, dimension: BehavioralFinding["dimension"], event: TradeReviewCampaignEvent | null, impact: number | null, values: Record<string, number | string | null> = {}): BehavioralFinding {
+  const score = severity === "POSITIVE" ? 1 : severity === "MINOR_MISTAKE" ? -1 : severity === "MAJOR_MISTAKE" ? -2 : 0;
+  return { type, severity, dimension, fillId: event?.fillId ?? null, occurredAt: event?.occurredAt ?? null, score, impact, values };
+}
+function behavioralGradeFor(score: number | null, evidenceUnits: number): BehavioralGrade {
+  if (score === null || evidenceUnits === 0) return "INSUFFICIENT_EVIDENCE";
+  const normalized = score / evidenceUnits;
+  if (normalized >= 0.5) return "A";
+  if (normalized >= 0.15) return "B";
+  if (normalized > -0.15) return "C";
+  if (normalized > -0.5) return "D";
+  return "F";
+}
+export function behavioralFindingExplanation(type: BehavioralFindingType): string {
+  switch (type) {
+    case "STRUCTURAL_ENTRY": return "Initial entry was not materially extended versus the available 15-minute context.";
+    case "MODERATELY_EXTENDED_ENTRY": return "Initial entry was moderately extended; this was observed but not penalized.";
+    case "CHASED_SUBSTANTIALLY_EXTENDED_ENTRY": return "Initial entry was substantially extended versus the available 15-minute context.";
+    case "CONSTRUCTIVE_ADD": return "Additional size was added without a material adverse move from the observed average entry.";
+    case "ADD_AFTER_FAVORABLE_MOVEMENT": return "Additional size was added after favorable movement from the observed average entry.";
+    case "ADD_AFTER_STABILIZATION": return "Additional size was added after the adverse move showed a short-term stabilization.";
+    case "ADDED_WHILE_LOSING": return "Additional size was added while the observed campaign was materially below its average entry without a visible stabilization.";
+    case "REPEATED_ADVERSE_EXPANSION": return "The campaign expanded repeatedly while materially below its observed average entry without visible stabilization.";
+    case "OVER_EXPANDED_RELATIVE_TO_HISTORY": return "Maximum observed position notional was unusually large versus the account's historical campaign sizes.";
+    case "PROFITABLE_PARTIAL": return "A partial exit occurred after favorable movement from the observed average entry.";
+    case "NEUTRAL_PARTIAL": return "A partial exit was observed, but available fills do not support judging it as profit capture.";
+    case "EXCESSIVE_FILL_CHURN": return "The campaign used an unusually high number of material fills, indicating avoidable churn.";
+    case "STRONG_PROFIT_CAPTURE": return "The final exit retained most of the observed favorable excursion.";
+    case "NEUTRAL_EXIT": return "The available candle path does not show material profit giveback at the final exit.";
+    case "SUBSTANTIAL_MFE_GIVEBACK": return "The final exit gave back a substantial share of the observed favorable excursion.";
+    case "SEVERE_MFE_GIVEBACK": return "The final exit gave back most of the observed favorable excursion.";
+  }
+}
+function behavioralSummary(grade: BehavioralGrade, findings: BehavioralFinding[]): string {
+  if (grade === "INSUFFICIENT_EVIDENCE") return "No useful behavioral judgment can be made from the observed campaign data.";
+  const good = findings.find((item) => item.severity === "POSITIVE");
+  const mistake = findings.find((item) => item.severity === "MAJOR_MISTAKE") ?? findings.find((item) => item.severity === "MINOR_MISTAKE");
+  if (good && mistake) return `${behavioralFindingExplanation(good.type)} ${behavioralFindingExplanation(mistake.type)}`;
+  if (good) return behavioralFindingExplanation(good.type);
+  if (mistake) return behavioralFindingExplanation(mistake.type);
+  return "Available fill behavior was mixed or neutral; unavailable dimensions were not scored.";
+}
+function behavioralReview(campaign: TradeReviewCampaign, candles: ReplayCandle[], history: TradeReviewCampaign[]): BehavioralReview {
+  const materialEvents = campaign.events.filter((event) => material(event.kind));
+  const fillBehaviorAvailable = materialEvents.some((event) => finite(event.price));
+  const positionManagementAvailable = materialEvents.filter((event) => finite(event.price)).length >= 2;
+  const candleContextAvailable = materialEvents.some((event) => orderedCandles(candles, campaign.marketId, event.occurredAt).length >= 3);
+  const evidenceCoverage: BehavioralEvidenceCoverage[] = [
+    { area: "FILL_BEHAVIOR", status: fillBehaviorAvailable ? "AVAILABLE" : "UNKNOWN", explanation: fillBehaviorAvailable ? "Observed material fills include execution prices." : "Observed fills do not provide enough price detail for execution behavior." },
+    { area: "POSITION_MANAGEMENT", status: positionManagementAvailable ? "AVAILABLE" : "UNKNOWN", explanation: positionManagementAvailable ? "Observed fill sequence supports position-management review." : "Too few priced material fills support position-management review." },
+    { area: "CANDLE_CONTEXT", status: candleContextAvailable ? "AVAILABLE" : "UNAVAILABLE", explanation: candleContextAvailable ? "Causal 15-minute candle context is available for at least one action." : "No causal 15-minute candle context is available for the observed actions." },
+    { area: "STOP_COMPLIANCE", status: "UNAVAILABLE", explanation: "Historical stop placement and amendments are not available." },
+    { area: "BOOK_RISK_COMPLIANCE", status: "UNAVAILABLE", explanation: "Historical book-risk snapshots are not available." },
+    { area: "MACRO_COMPLIANCE", status: "UNAVAILABLE", explanation: "Contemporaneous macro permission is not available for this behavioral review." },
+  ];
+  const findings: BehavioralFinding[] = []; let evidenceUnits = fillBehaviorAvailable ? 1 : 0;
+  const entry = materialEvents.find((event) => event.kind === "ENTRY" && finite(event.price));
+  if (entry && finite(entry.price)) {
+    const context = orderedCandles(candles, campaign.marketId, entry.occurredAt).slice(-20);
+    if (context.length >= 3) {
+      evidenceUnits += 1;
+      const latest = context.at(-1)!; const range = latest.high! - latest.low!;
+      const rangePosition = range > 0 ? (campaign.side === "LONG" ? (entry.price - latest.low!) / range : (latest.high! - entry.price) / range) : 0.5;
+      const atr = buildReplayMarketState(candles.filter((candle) => candle.marketId === campaign.marketId), entry.occurredAt).timeframes["15m"].atr14;
+      const atrExtension = finite(atr) && atr > 0 && finite(latest.close) ? directionalMove(campaign.side, latest.close, entry.price) / atr : null;
+      if ((atrExtension !== null && atrExtension >= 1.5) || rangePosition >= 0.95) findings.push(behavioralFinding("CHASED_SUBSTANTIALLY_EXTENDED_ENTRY", "MAJOR_MISTAKE", "ENTRY", entry, atrExtension === null ? null : atrExtension * 100, { atrExtension, rangePosition }));
+      else if ((atrExtension !== null && atrExtension >= 0.75) || rangePosition >= 0.8) findings.push(behavioralFinding("MODERATELY_EXTENDED_ENTRY", "NEUTRAL", "ENTRY", entry, null, { atrExtension, rangePosition }));
+      else findings.push(behavioralFinding("STRUCTURAL_ENTRY", "POSITIVE", "ENTRY", entry, null, { atrExtension, rangePosition }));
+    }
+  }
+  let averageEntry: number | null = null; let openSize = 0; let adverseAdds = 0;
+  for (const event of materialEvents) {
+    const size = eventSize(event);
+    if ((event.kind === "ENTRY" || event.kind === "ADD") && finite(event.price)) {
+      if (event.kind === "ADD" && averageEntry !== null && size !== null && size > 0) {
+        evidenceUnits += 1;
+        const moveFraction = directionalMove(campaign.side, averageEntry, event.price) / averageEntry;
+        const context = orderedCandles(candles, campaign.marketId, event.occurredAt).slice(-3);
+        const stabilized = context.length === 3 && finite(context.at(-1)!.close) && finite(context.at(-2)!.close)
+          && (campaign.side === "LONG"
+            ? context.at(-1)!.close! >= context.at(-2)!.close! && event.price >= Math.min(...context.map((candle) => candle.low!))
+            : context.at(-1)!.close! <= context.at(-2)!.close! && event.price <= Math.max(...context.map((candle) => candle.high!)));
+        if (moveFraction >= 0.003) findings.push(behavioralFinding("ADD_AFTER_FAVORABLE_MOVEMENT", "POSITIVE", "ADDS", event, null, { movePct: moveFraction * 100 }));
+        else if (moveFraction <= -0.003 && stabilized) findings.push(behavioralFinding("ADD_AFTER_STABILIZATION", "POSITIVE", "ADDS", event, null, { movePct: moveFraction * 100 }));
+        else if (moveFraction <= -0.003) {
+          adverseAdds += 1;
+          findings.push(behavioralFinding(adverseAdds > 1 ? "REPEATED_ADVERSE_EXPANSION" : "ADDED_WHILE_LOSING", adverseAdds > 1 ? "MAJOR_MISTAKE" : "MINOR_MISTAKE", "ADDS", event, Math.abs(moveFraction * 100), { movePct: moveFraction * 100 }));
+        } else findings.push(behavioralFinding("CONSTRUCTIVE_ADD", "POSITIVE", "ADDS", event, null, { movePct: moveFraction * 100 }));
+      }
+      if (size !== null && size > 0) {
+        averageEntry = averageEntry === null ? event.price : (averageEntry * openSize + event.price * size) / (openSize + size);
+        openSize += size;
+      }
+    } else if ((event.kind === "PARTIAL" || event.kind === "EXIT") && size !== null && size > 0) {
+      if (event.kind === "PARTIAL" && averageEntry !== null && finite(event.price)) {
+        const moveFraction = directionalMove(campaign.side, averageEntry, event.price) / averageEntry;
+        findings.push(behavioralFinding(moveFraction >= 0.003 ? "PROFITABLE_PARTIAL" : "NEUTRAL_PARTIAL", moveFraction >= 0.003 ? "POSITIVE" : "NEUTRAL", "POSITION_MANAGEMENT", event, null, { movePct: moveFraction * 100 }));
+      }
+      openSize = Math.max(0, openSize - size);
+    }
+  }
+  if (positionManagementAvailable) {
+    evidenceUnits += 1;
+    if (materialEvents.length >= 8) findings.push(behavioralFinding("EXCESSIVE_FILL_CHURN", "MINOR_MISTAKE", "POSITION_MANAGEMENT", null, null, { materialFills: materialEvents.length }));
+  }
+  const maximumNotional = maximumObservedNotional(campaign); const peerMedian = historicalSizeMedian(campaign, history);
+  const initialNotional = entry && finite(entry.price) && finite(entry.positionAfter) ? Math.abs(entry.price * entry.positionAfter) : null;
+  if (maximumNotional !== null && peerMedian !== null && initialNotional !== null) {
+    evidenceUnits += 1;
+    if (maximumNotional >= peerMedian * 2.5 && maximumNotional >= initialNotional * 2) {
+      findings.push(behavioralFinding("OVER_EXPANDED_RELATIVE_TO_HISTORY", "MAJOR_MISTAKE", "ADDS", null, maximumNotional / peerMedian, { maximumNotional, peerMedian, initialNotional }));
+    }
+  }
+  const exit = materialEvents.filter((event) => event.kind === "EXIT" && finite(event.price)).at(-1) ?? null;
+  if (entry && exit && finite(entry.price) && finite(exit.price)) {
+    const observed = campaignCandles(campaign, candles);
+    if (observed.length) {
+      evidenceUnits += 1;
+      const high = Math.max(...observed.map((candle) => candle.high!)); const low = Math.min(...observed.map((candle) => candle.low!));
+      const mfe = campaign.side === "LONG" ? Math.max(0, high - entry.price) : Math.max(0, entry.price - low);
+      const capture = Math.max(0, directionalMove(campaign.side, entry.price, exit.price));
+      if (mfe / entry.price >= 0.005) {
+        const giveback = Math.max(0, (mfe - capture) / mfe);
+        if (giveback <= 0.25) findings.push(behavioralFinding("STRONG_PROFIT_CAPTURE", "POSITIVE", "EXIT", exit, null, { givebackPct: giveback * 100, mfePct: mfe / entry.price * 100 }));
+        else if (giveback <= 0.5) findings.push(behavioralFinding("NEUTRAL_EXIT", "NEUTRAL", "EXIT", exit, null, { givebackPct: giveback * 100, mfePct: mfe / entry.price * 100 }));
+        else if (giveback <= 0.75) findings.push(behavioralFinding("SUBSTANTIAL_MFE_GIVEBACK", "MINOR_MISTAKE", "EXIT", exit, giveback * mfe / entry.price * 100, { givebackPct: giveback * 100, mfePct: mfe / entry.price * 100 }));
+        else findings.push(behavioralFinding("SEVERE_MFE_GIVEBACK", "MAJOR_MISTAKE", "EXIT", exit, giveback * mfe / entry.price * 100, { givebackPct: giveback * 100, mfePct: mfe / entry.price * 100 }));
+      } else findings.push(behavioralFinding("NEUTRAL_EXIT", "NEUTRAL", "EXIT", exit, null, { mfePct: mfe / entry.price * 100 }));
+    }
+  }
+  const score = evidenceUnits ? findings.reduce((total, item) => total + item.score, 0) : null;
+  const grade = behavioralGradeFor(score, evidenceUnits);
+  const limitations = [
+    "This is an evidence-limited behavioral execution grade, not a Strategy Compliance grade.",
+    "Historical stop placement and stop compliance were unavailable and not judged.",
+    "Historical book risk and macro compliance were unavailable and not judged.",
+  ];
+  return { version: BEHAVIORAL_REVIEW_VERSION, grade, score, normalizedScore: score === null ? null : score / evidenceUnits, evidenceUnits, evidenceCoverage, findings, summary: behavioralSummary(grade, findings), limitations };
+}
+
 function excursions(campaign: TradeReviewCampaign, candles: ReplayCandle[], entryAtr: number | null, stopDistance: number | null) {
   const entry = campaign.events.find((event) => event.kind === "ENTRY" && finite(event.price))?.price ?? null;
   if (!finite(entry)) return { mae: null, mfe: null };
@@ -221,7 +395,7 @@ function excursions(campaign: TradeReviewCampaign, candles: ReplayCandle[], entr
 }
 
 export type ReviewCampaignOptions = {
-  candles?: ReplayCandle[]; reviewedAt?: string; strategyPolicy?: PerpStrategyPolicy;
+  candles?: ReplayCandle[]; reviewedAt?: string; strategyPolicy?: PerpStrategyPolicy; historicalCampaigns?: TradeReviewCampaign[];
 };
 
 /** Grades against a valid live decision first, otherwise performs causal replay at every material event. */
@@ -285,12 +459,14 @@ export function reviewCampaign(campaign: TradeReviewCampaign, recommendations: T
   const stopDistance = firstEntry && firstRecommendation?.structuralStop !== null && firstRecommendation?.structuralStop !== undefined && finite(firstEntry.price)
     ? Math.abs(firstEntry.price - firstRecommendation.structuralStop) : null;
   const { mae, mfe } = excursions(campaign, candles, entryState?.timeframes["15m"].atr14 ?? null, stopDistance);
+  const behavioral = behavioralReview(campaign, candles, options.historicalCampaigns ?? [campaign]);
   if (!mae || !mfe) limitations.push("MAE/MFE unavailable because campaign-period 15m candle coverage is incomplete.");
   if (!enoughCoverage && reviewType !== "NOT_GRADABLE") limitations.push(`Letter grade withheld: ${gradedApplicableRules} of ${applicableRules} applicable rule families are graded; minimum coverage is ${Math.round(MIN_GRADE_COVERAGE * 100)}%.`);
   const inputFingerprint = stableFingerprint({
     reviewEngineVersion: TRADE_REVIEW_ENGINE_VERSION,
     campaign, recommendationIds: linked.map((item) => item.recommendation?.id ?? null),
     candleKeys: candles.filter((candle) => candle.marketId === campaign.marketId).map((candle) => [candle.interval, candle.startedAt, candle.closedAt, candle.open, candle.high, candle.low, candle.close]),
+    behavioral,
     strategyVersion: useContemporaneous ? versions[0] : policy.version, strategyConfigVersion: useContemporaneous ? firstRecommendation?.strategyConfigVersion : policy.configVersion,
   });
   const strategyVersion = useContemporaneous ? versions[0] : policy.version;
@@ -300,7 +476,7 @@ export function reviewCampaign(campaign: TradeReviewCampaign, recommendations: T
     id, campaignId: campaign.id, reviewedAt, reviewEngineVersion: TRADE_REVIEW_ENGINE_VERSION, strategyVersion, strategyConfigVersion, reviewType, dataCompleteness,
     processClassification, processGrade, coverage, gradedApplicableRules, applicableRules, deviations, strengths,
     ruleAdherence: coverage.filter((rule) => rule.eligibleEvents > 0).map((rule) => ({ ruleId: rule.ruleId, label: rule.label, eligibleEvents: rule.eligibleEvents, compliantEvents: rule.compliantEvents, deviations: rule.deviations })),
-    eventReplays, resultR, estimatedProcessLeakR: null, mae, mfe, limitations, inputFingerprint,
+    eventReplays, resultR, estimatedProcessLeakR: null, mae, mfe, behavioral, limitations, inputFingerprint,
   };
 }
 
@@ -327,6 +503,71 @@ function median(values: number[]): number | null {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 function mean(values: number[]): number | null { return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null; }
+function behavioralDistribution(reviews: BehavioralReview[]): Array<{ grade: BehavioralGrade; campaignCount: number }> {
+  return BEHAVIORAL_GRADES.map((grade) => ({ grade, campaignCount: reviews.filter((review) => review.grade === grade).length }));
+}
+function behavioralCohorts(entries: Array<{ campaign: TradeReviewCampaign; review: BehavioralReview; cohort: string }>) {
+  const groups = new Map<string, Array<{ campaign: TradeReviewCampaign; review: BehavioralReview }>>();
+  for (const entry of entries) groups.set(entry.cohort, [...(groups.get(entry.cohort) ?? []), entry]);
+  return [...groups.entries()].map(([cohort, items]) => {
+    const reviews = items.map((item) => item.review); const averageScore = mean(reviews.map((review) => review.normalizedScore).filter((value): value is number => finite(value)));
+    return { cohort, campaignCount: reviews.length, averageScore, averageGrade: behavioralGradeFor(averageScore, averageScore === null ? 0 : 1), gradeDistribution: behavioralDistribution(reviews) };
+  }).sort((a, b) => b.campaignCount - a.campaignCount || a.cohort.localeCompare(b.cohort));
+}
+function quarter(iso: string): string {
+  const date = new Date(iso); if (!Number.isFinite(date.getTime())) return "UNKNOWN_TIME";
+  return `${date.getUTCFullYear()} Q${Math.floor(date.getUTCMonth() / 3) + 1}`;
+}
+function behavioralAnalytics(campaigns: TradeReviewCampaign[], reviews: TradeReview[]) {
+  const campaignById = new Map(campaigns.map((campaign) => [campaign.id, campaign]));
+  const entries = reviews.flatMap((review) => {
+    const behavioral = review.behavioral; const campaign = campaignById.get(review.campaignId);
+    return behavioral && campaign && behavioral.grade !== "INSUFFICIENT_EVIDENCE" ? [{ campaign, review: behavioral }] : [];
+  });
+  const behavioralReviews = entries.map((entry) => entry.review);
+  const behavioralMistakeMap = new Map<BehavioralFindingType, { severity: "MINOR_MISTAKE" | "MAJOR_MISTAKE"; count: number; campaigns: Set<string>; impact: number; impacted: number }>();
+  const positiveMap = new Map<BehavioralFindingType, { count: number; campaigns: Set<string> }>();
+  for (const { campaign, review } of entries) for (const finding of review.findings) {
+    if (finding.severity === "MINOR_MISTAKE" || finding.severity === "MAJOR_MISTAKE") {
+      const current = behavioralMistakeMap.get(finding.type) ?? { severity: finding.severity, count: 0, campaigns: new Set<string>(), impact: 0, impacted: 0 };
+      current.count += 1; current.campaigns.add(campaign.id);
+      if (finding.impact !== null && Number.isFinite(finding.impact)) { current.impact += finding.impact; current.impacted += 1; }
+      behavioralMistakeMap.set(finding.type, current);
+    }
+    if (finding.severity === "POSITIVE") {
+      const current = positiveMap.get(finding.type) ?? { count: 0, campaigns: new Set<string>() };
+      current.count += 1; current.campaigns.add(campaign.id); positiveMap.set(finding.type, current);
+    }
+  }
+  const behavioralMistakes = [...behavioralMistakeMap].map(([type, value]) => ({ type, severity: value.severity, count: value.count, campaignsAffected: value.campaigns.size, totalObservedImpact: value.impacted ? value.impact : null }))
+    .sort((a, b) => b.count - a.count || a.type.localeCompare(b.type));
+  const behavioralPositives = [...positiveMap].map(([type, value]) => ({ type, count: value.count, campaignsAffected: value.campaigns.size }))
+    .sort((a, b) => b.count - a.count || a.type.localeCompare(b.type));
+  const largestHistoricalBehavioralImpact = behavioralMistakes.filter((item) => item.totalObservedImpact !== null)
+    .sort((a, b) => (b.totalObservedImpact ?? 0) - (a.totalObservedImpact ?? 0))[0] ?? null;
+  const notionals = entries.map((entry) => maximumObservedNotional(entry.campaign)).filter((value): value is number => finite(value)).sort((a, b) => a - b);
+  const lower = notionals.length ? notionals[Math.floor((notionals.length - 1) / 3)] : null;
+  const upper = notionals.length ? notionals[Math.ceil((notionals.length - 1) * 2 / 3)] : null;
+  const sizeBucket = (campaign: TradeReviewCampaign): string => {
+    const value = maximumObservedNotional(campaign);
+    if (value === null || lower === null || upper === null) return "SIZE_UNKNOWN";
+    if (lower === upper) return "MEDIUM";
+    return value <= lower ? "SMALL" : value <= upper ? "MEDIUM" : "LARGE";
+  };
+  const averageBehavioralScore = mean(behavioralReviews.map((review) => review.normalizedScore).filter((value): value is number => finite(value)));
+  return {
+    behavioralGradedCampaigns: behavioralReviews.length,
+    behavioralGradeDistribution: behavioralDistribution(behavioralReviews),
+    averageBehavioralGrade: behavioralGradeFor(averageBehavioralScore, averageBehavioralScore === null ? 0 : 1), averageBehavioralScore,
+    behavioralMistakes, behavioralPositives,
+    largestHistoricalBehavioralImpact: largestHistoricalBehavioralImpact && largestHistoricalBehavioralImpact.totalObservedImpact !== null
+      ? { type: largestHistoricalBehavioralImpact.type, severity: largestHistoricalBehavioralImpact.severity, totalObservedImpact: largestHistoricalBehavioralImpact.totalObservedImpact } : null,
+    behavioralGradeByMarket: behavioralCohorts(entries.map((entry) => ({ ...entry, cohort: entry.campaign.marketId }))),
+    behavioralGradeBySide: behavioralCohorts(entries.map((entry) => ({ ...entry, cohort: entry.campaign.side }))),
+    behavioralGradeBySizeBucket: behavioralCohorts(entries.map((entry) => ({ ...entry, cohort: sizeBucket(entry.campaign) }))),
+    behavioralGradeOverTime: behavioralCohorts(entries.map((entry) => ({ ...entry, cohort: quarter(entry.campaign.openedAt) }))),
+  };
+}
 function performance(campaigns: TradeReviewCampaign[], reviews: TradeReview[]): RulePerformance[] {
   const byCampaign = new Map(campaigns.map((item) => [item.id, item]));
   const groups = new Map<Exclude<PerpSetupClass, null>, TradeReview[]>();
@@ -366,8 +607,10 @@ const reminderFor: Record<TradeReviewDeviationType, string> = {
 export function buildTradeReviewDashboard(campaigns: TradeReviewCampaign[], reviews: TradeReview[], _recommendations: TradeReviewRecommendation[], lastSyncedAt: string | null): TradeReviewDashboard {
   const current = campaigns.flatMap((campaign) => {
     const candidates = reviews.filter((review) => review.campaignId === campaign.id);
-    const preferred = candidates.filter((review) => review.strategyVersion === PERP_STRATEGY_VERSION);
-    return [...(preferred.length ? preferred : candidates)].sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt)).slice(0, 1);
+    const currentEngine = candidates.filter((review) => review.reviewEngineVersion === TRADE_REVIEW_ENGINE_VERSION);
+    const versioned = currentEngine.length ? currentEngine : candidates;
+    const preferred = versioned.filter((review) => review.strategyVersion === PERP_STRATEGY_VERSION);
+    return [...(preferred.length ? preferred : versioned)].sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt)).slice(0, 1);
   });
   const deviationMap = new Map<TradeReviewDeviationType, { count: number; campaigns: Set<string>; sample: number }>();
   const strengthMap = new Map<TradeReviewStrengthType, { count: number; campaigns: Set<string>; sample: number }>();
@@ -379,6 +622,7 @@ export function buildTradeReviewDashboard(campaigns: TradeReviewCampaign[], revi
   const recurringMistakes = [...deviationMap].map(([type, value]) => ({ type, count: value.count, campaignsAffected: value.campaigns.size, relevantSampleSize: value.sample })).sort((a, b) => b.count - a.count);
   const strengths = [...strengthMap].map(([type, value]) => ({ type, count: value.count, campaignsAffected: value.campaigns.size, relevantSampleSize: value.sample })).sort((a, b) => b.count - a.count);
   const lead = recurringMistakes[0] ?? null; const strongest = strengths[0] ?? null;
+  const behavioral = behavioralAnalytics(campaigns, current);
   return {
     campaigns, reviews: current, totalCampaigns: campaigns.length,
     reviewedCampaigns: current.filter((review) => review.reviewType !== "NOT_GRADABLE").length,
@@ -395,7 +639,7 @@ export function buildTradeReviewDashboard(campaigns: TradeReviewCampaign[], revi
       "Process leak is withheld unless a rule-defined counterfactual traded during its valid window.",
       "Open ce-perps-v1 policy questions are shown as POLICY OPEN and never converted into inferred compliance.",
       "Historical stop/order amendments and exact book-risk snapshots remain unavailable.",
-    ], lastSyncedAt,
+    ], lastSyncedAt, ...behavioral,
   };
 }
 

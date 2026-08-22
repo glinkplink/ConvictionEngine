@@ -29,6 +29,14 @@ Missing categories never count as compliant. A letter grade requires at least 50
 
 Current `ce-perps-v1` deliberately leaves HTF classification, ATR/no-chase thresholds, swing acceptance, R:R, partial requirements, runner exits, risk caps, and macro mapping open in the Canon. Historical replay records causal market features now, but those families remain `POLICY_OPEN` until a versioned policy decision exists.
 
+## Behavioral grading for historical campaigns
+
+Every reconstructed campaign also receives a separate **Behavioral Grade**: `A`, `B`, `C`, `D`, `F`, or `INSUFFICIENT_EVIDENCE`. This is an evidence-limited execution assessment, not a Canon or Strategy Compliance claim. Valid priced fills normally provide enough evidence for a behavioral grade even when the strict strategy result remains `NOT_GRADABLE`.
+
+The behavioral layer judges only what is observable: priced fill behavior, position expansion/partials/churn, and causal 15-minute candle context when it exists. Historical stops, book risk, and macro permission remain explicitly unavailable and are never penalized. Its deterministic findings are `POSITIVE`, `NEUTRAL`, `MINOR_MISTAKE`, or `MAJOR_MISTAKE` (+1, 0, -1, -2); the score is normalized by applicable observed evidence units. Normalized scores map to `A` at ≥0.50, `B` at ≥0.15, `C` above -0.15, `D` above -0.50, and `F` otherwise. P/L never changes a behavioral grade.
+
+The dashboard derives grade distribution, average grade, recurring positive behavior, common minor/major mistakes, observed price-impact totals, and market/side/size/time cohorts from these individual campaign findings. Observed price impact is descriptive only; it is not causal P/L attribution and is not a grade input.
+
 ## Outcome classes
 
 - `VALID_LOSS`
