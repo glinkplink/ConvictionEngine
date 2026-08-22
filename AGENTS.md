@@ -7,11 +7,10 @@ This file is the canonical project-context entry point for all coding agents wor
 | Document | Role |
 |----------|------|
 | `AGENTS.md` (this file) | How agents should work on the project |
-| `docs/CANON.md` | Operating specification for deterministic engine behavior |
-| `docs/1929_2026_THESIS.md` | Macro thesis and research foundation |
+| `docs/1929_2026_Thesis_Operating_Model_v1.5_CANONICAL.md` | Authoritative Canon, thesis, and operating model (v1.5) |
 | `docs/DATA_BOUNDARY.md` | Source vs. private runtime data separation |
 
-Read `docs/CANON.md` before changing states, signals, transitions, evidence semantics, conviction logic, mania logic, or capital-policy logic. Read `docs/1929_2026_THESIS.md` when working on macro interpretation, historical analogues, thesis validity, research, signal design, or proposed Canon changes. If implementation and Canon disagree, surface the discrepancy rather than silently changing the Canon.
+Read `docs/1929_2026_Thesis_Operating_Model_v1.5_CANONICAL.md` before changing states, signals, transitions, evidence semantics, conviction logic, mania logic, capital-policy logic, macro interpretation, historical analogues, thesis validity, research, or signal design. If implementation and Canon disagree, surface the discrepancy rather than silently changing the Canon.
 
 ## Product purpose
 
