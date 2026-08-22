@@ -2,9 +2,18 @@
 
 Planning document for moving Conviction Engine V4 persistence from Cloudflare D1 (Miniflare locally) to ordinary native SQLite on Linux.
 
-**Status:** planning only — no runtime changes in this document.
+**Status:** implemented in Phase 3 (native SQLite snapshot store).
 
-**Scope:** server-side snapshot persistence (`/api/snapshots`). Browser `localStorage` is inventoried but explicitly out of scope for Phase 2.
+**Scope:** server-side snapshot persistence (`/api/snapshots`). Browser `localStorage` is inventoried but explicitly out of scope for Phase 2/3.
+
+### Phase 3 implementation notes
+
+- **Canonical DB path:** `~/data/conviction-engine/db/conviction.sqlite` (override with `CE_DB_PATH`)
+- **Driver:** `better-sqlite3` + Drizzle (`drizzle-orm/better-sqlite3`)
+- **Store boundary:** `db/snapshots-store.ts` with SQLite (`db/sqlite-store.ts`) and legacy D1 (`db/d1-store.ts`) backends selected by `CE_PERSISTENCE`
+- **Native local commands:** `npm run dev:local`, `npm run start:local`
+- **Legacy Sites command:** `npm run dev` (`CE_PERSISTENCE=d1`, Miniflare D1)
+- **Miniflare D1 row migration:** intentionally skipped — the local Miniflare database contained only one `seed-import` row equivalent to first-run seeding; native SQLite initializes from the canonical seed instead
 
 ---
 

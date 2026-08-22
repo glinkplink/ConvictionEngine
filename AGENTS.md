@@ -107,10 +107,13 @@ Verified on this checkout (Node 22.13+ required):
 | Command | Purpose |
 |---------|---------|
 | `npm run install:ci` | Locked `npm ci` via `scripts/install-ci.sh` |
-| `npm run dev` | Vite/Vinext dev server (default `http://localhost:5173/`) |
+| `npm run dev:local` | **Canonical** native local dev server with SQLite (`CE_PERSISTENCE=sqlite`) |
+| `npm run build:local` | Native local production build (no Sites Worker artifact validation) |
+| `npm run start:local` | **Canonical** built native local app with SQLite (run `build:local` first) |
+| `npm run dev` | Legacy Sites/workerd dev server with Miniflare D1 (`CE_PERSISTENCE=d1`) |
 | `npm run build` | Production build + Sites artifact validation |
-| `npm run start` | Start built Vinext application |
-| `npm test` | Build + 6 regression tests (calculators, snapshot inheritance, rendered home, copy) |
+| `npm run start` | Start built Vinext application (legacy; prefer `start:local` for SQLite) |
+| `npm test` | Build + 12 regression tests (calculators, snapshot inheritance, persistence, rendered home, copy) |
 | `npm run lint` | ESLint |
 | `npm run db:generate` | Generate Drizzle migrations after schema changes |
 | `npm run validate:artifact` | Recheck existing artifact manifest |
@@ -123,23 +126,43 @@ Writable project-scoped paths during install/build use `scripts/sites-env.sh` an
 |-------|-----------|-------------------|
 | Initial dashboard state | Bundled `seedSnapshot` in `data/canonical.ts` | Yes (source) |
 | SWVXX %, manual positions, manual evidence | Browser `localStorage` (`ce-v4-*` keys) | Yes (same browser) |
-| Snapshot history | Cloudflare D1 (`snapshots` table) via `/api/snapshots` | Yes (Miniflare local D1 in dev) |
+| Snapshot history | Native SQLite (`snapshots` table) via `/api/snapshots` | Yes (`~/data/conviction-engine/db/conviction.sqlite`) |
 | IRA/Perps account data | Demo placeholders in `data/cockpit.ts` | N/A (not real data) |
+
+### Native local runtime (canonical)
+
+| Setting | Default / value |
+|---------|-----------------|
+| Database path | `~/data/conviction-engine/db/conviction.sqlite` |
+| Override | `CE_DB_PATH` (supports `~`; expanded in Node) |
+| Persistence mode | `CE_PERSISTENCE=sqlite` (default when unset) |
+| Dev command | `npm run dev:local` |
+| Prod command | `npm run start:local` (after `npm run build`) |
+
+The native local path uses `better-sqlite3` behind `db/snapshots-store.ts`. Snapshot seeding happens only when the database is genuinely empty (first `GET /api/snapshots`); existing rows are never replaced on startup.
+
+### Legacy Sites / workerd runtime
+
+| Command | Persistence |
+|---------|-------------|
+| `npm run dev` | Miniflare D1 (`CE_PERSISTENCE=d1`) |
+| `npm run start` | Built Vinext app (no `CE_PERSISTENCE` set — use `start:local` for SQLite) |
+
+Legacy Cloudflare D1 remains available for Sites-compatible development. **Canonical self-hosted persistence is native SQLite.**
 
 Hosted user portfolio data is **not** in this source export. Refresh calls public collectors (FRED, market); failed collectors preserve last verified observation.
 
 ## Migration status
 
-This baseline preserves the exported vinext/Cloudflare D1 runtime architecture. **Do not opportunistically perform** during unrelated tasks:
+Phase 3 (native SQLite snapshot persistence) is complete for the server-side snapshot store. **Do not opportunistically perform** during unrelated tasks:
 
-- D1 → SQLite/local DB migration
+- Browser `localStorage` → server migration
 - Provider-neutral collector rewrite
 - Scheduled local collectors
 - Personal-data migration from hosted environment
 - Acceptance/UX test expansion
 - ChatGPT Sites-specific auth removal (optional `app/chatgpt-auth.ts` present but unused in V4 dashboard)
-
-Future target: self-hosted Linux with true local persistent storage.
+- Full removal of Cloudflare/Vinext Sites build plumbing
 
 ## Cloudflare / ChatGPT Sites dependencies still present
 

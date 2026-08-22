@@ -91,12 +91,23 @@ actions tied to the current ChatGPT user. Leave public content anonymous.
 ## Diagnostic Commands
 
 - `npm run install:ci`: perform the one bounded lockfile install
-- `npm run dev`: start the Vite/Vinext development server
+- `npm run dev:local`: start the **canonical** native local dev server with SQLite
+- `npm run build:local`: build for native local Node runtime (externalizes `better-sqlite3`)
+- `npm run start:local`: start the **canonical** built native local app with SQLite
+- `npm run dev`: legacy Sites/workerd dev server with Miniflare D1
 - `npm run build`: build and validate the deployable Sites artifact
-- `npm run start`: start the built Vinext application
-- `npm test`: build, validate, and verify the rendered development-preview metadata
+- `npm run start`: start the built Vinext application (legacy; prefer `start:local` for SQLite)
+- `npm test`: build, validate, and run regression tests (including SQLite persistence)
 - `npm run validate:artifact`: recheck an existing artifact's manifest and ESM `default.fetch` export
 - `npm run db:generate`: generate Drizzle migrations after schema changes
+
+### Native local database
+
+- Default path: `~/data/conviction-engine/db/conviction.sqlite`
+- Override: `CE_DB_PATH` (supports `~`; expanded in Node)
+- Persistence mode: `CE_PERSISTENCE=sqlite` (default when unset)
+
+See `.env.example` for the documented environment variables.
 
 Use build and validation commands for targeted diagnosis after a remote failure, not as part of the normal checkpoint path.
 
