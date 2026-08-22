@@ -8,6 +8,7 @@ import {
   type HyperliquidDexAccountState,
   type HyperliquidFill,
   type HyperliquidHistory,
+  type HyperliquidHistoricalFill,
   type HyperliquidL2Book,
   type HyperliquidMarketContext,
   type HyperliquidMarketTrade,
@@ -122,6 +123,27 @@ function normalizeFill(raw: unknown, knownMarkets: Map<string, string[]>): Hyper
     id: String(fill.tid ?? fill.hash ?? `${coin}:${fill.time ?? "unknown"}`), marketId: candidates?.length === 1 ? candidates[0] : null,
     coin, direction: stringOrNull(fill.dir), side: side(fill.side), price: numberOrNull(fill.px), size: numberOrNull(fill.sz),
     closedPnl: numberOrNull(fill.closedPnl), fee: numberOrNull(fill.fee), feeToken: stringOrNull(fill.feeToken), timestamp: timestamp(fill.time),
+    startPosition: numberOrNull(fill.startPosition), orderId: fill.oid === undefined || fill.oid === null ? null : String(fill.oid),
+  };
+}
+
+/**
+ * Historical fill `coin` is the exchange's market identifier: standard perps
+ * use the bare coin and HIP-3 markets are already namespaced. We preserve that
+ * exact identity rather than trying to associate a closed fill with a current
+ * position.
+ */
+function normalizeHistoricalFill(raw: unknown, address: string): HyperliquidHistoricalFill | null {
+  const fill = asRecord(raw, "historical fill");
+  const coin = stringOrNull(fill.coin);
+  if (!coin) return null;
+  const normalizedAddress = normalizeHyperliquidAddress(address);
+  const rawId = fill.tid ?? fill.hash ?? `${coin}:${fill.time ?? "unknown"}`;
+  return {
+    id: `${normalizedAddress}:${String(rawId)}`, accountAddress: normalizedAddress, marketId: coin, marketIdentityStatus: "RESOLVED",
+    coin, direction: stringOrNull(fill.dir), side: side(fill.side), price: numberOrNull(fill.px), size: numberOrNull(fill.sz),
+    closedPnl: numberOrNull(fill.closedPnl), fee: numberOrNull(fill.fee), feeToken: stringOrNull(fill.feeToken), timestamp: timestamp(fill.time),
+    startPosition: numberOrNull(fill.startPosition), orderId: fill.oid === undefined || fill.oid === null ? null : String(fill.oid),
   };
 }
 
@@ -298,6 +320,28 @@ export class HyperliquidClient {
       } catch {
         return [];
       }
+    });
+  }
+
+  /** At most the exchange's most recent 2,000 fills; suitable for a first page only. */
+  async getHistoricalFills(address: string): Promise<HyperliquidHistoricalFill[]> {
+    const normalizedAddress = normalizeHyperliquidAddress(address);
+    const raw = asArray(await this.info({ type: "userFills", user: normalizedAddress, aggregateByTime: true }), "historical fills");
+    return raw.flatMap((fill) => {
+      try { const normalized = normalizeHistoricalFill(fill, normalizedAddress); return normalized ? [normalized] : []; } catch { return []; }
+    });
+  }
+
+  /**
+   * Time-bounded backfill page. Hyperliquid limits each response to 2,000 fills
+   * and retains only its most recent 10,000, so callers must retain the range
+   * and stop rather than claim an account's all-time history.
+   */
+  async getHistoricalFillsByTime(address: string, startTime: number, endTime: number): Promise<HyperliquidHistoricalFill[]> {
+    const normalizedAddress = normalizeHyperliquidAddress(address);
+    const raw = asArray(await this.info({ type: "userFillsByTime", user: normalizedAddress, startTime, endTime, aggregateByTime: true }), "historical fills by time");
+    return raw.flatMap((fill) => {
+      try { const normalized = normalizeHistoricalFill(fill, normalizedAddress); return normalized ? [normalized] : []; } catch { return []; }
     });
   }
 

@@ -77,3 +77,66 @@ export const positionMetadata = sqliteTable("position_metadata", {
   invalidation: text("invalidation").notNull().default(""),
   updatedAt: text("updated_at").notNull(),
 });
+
+export const tradeReviewFills = sqliteTable("trade_review_fills", {
+  fillId: text("fill_id").primaryKey(),
+  accountAddress: text("account_address").notNull(),
+  marketId: text("market_id"),
+  marketIdentityStatus: text("market_identity_status").notNull(),
+  coin: text("coin").notNull(),
+  side: text("side").notNull(),
+  direction: text("direction"),
+  price: real("price"),
+  size: real("size"),
+  startPosition: real("start_position"),
+  closedPnl: real("closed_pnl"),
+  fee: real("fee"),
+  feeToken: text("fee_token"),
+  occurredAt: text("occurred_at"),
+  source: text("source").notNull(),
+  rawJson: text("raw_json").notNull(),
+  importedAt: text("imported_at").notNull(),
+});
+
+export const tradeReviewCampaigns = sqliteTable("trade_review_campaigns", {
+  campaignId: text("campaign_id").primaryKey(),
+  accountAddress: text("account_address").notNull(),
+  marketId: text("market_id").notNull(),
+  side: text("side").notNull(),
+  openedAt: text("opened_at").notNull(),
+  closedAt: text("closed_at"),
+  reviewType: text("review_type").notNull(),
+  dataCompleteness: text("data_completeness").notNull(),
+  payloadJson: text("payload_json").notNull(),
+  sourceUpdatedAt: text("source_updated_at").notNull(),
+});
+
+export const tradeReviewRecommendations = sqliteTable("trade_review_recommendations", {
+  recommendationId: text("recommendation_id").primaryKey(),
+  accountAddress: text("account_address").notNull(),
+  marketId: text("market_id").notNull(),
+  recordedAt: text("recorded_at").notNull(),
+  strategyVersion: text("strategy_version").notNull(),
+  action: text("action").notNull(),
+  payloadJson: text("payload_json").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+export const tradeReviews = sqliteTable("trade_reviews", {
+  campaignId: text("campaign_id").primaryKey(),
+  reviewedAt: text("reviewed_at").notNull(),
+  strategyVersion: text("strategy_version"),
+  reviewType: text("review_type").notNull(),
+  processClassification: text("process_classification").notNull(),
+  processGrade: text("process_grade").notNull(),
+  dataCompleteness: text("data_completeness").notNull(),
+  payloadJson: text("payload_json").notNull(),
+});
+
+export const tradeReviewSyncLog = sqliteTable("trade_review_sync_log", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  syncedAt: text("synced_at").notNull(),
+  source: text("source").notNull(),
+  fillsSeen: integer("fills_seen").notNull(),
+  detailsJson: text("details_json").notNull(),
+});

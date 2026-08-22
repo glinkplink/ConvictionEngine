@@ -23,7 +23,7 @@ function fixtureFetch(overrides: Partial<Record<string, unknown>> = {}) {
     else if (key === "clearinghouseState") payload = fixture.states[stateKey(body.user, body.dex)];
     else if (key === "metaAndAssetCtxs") payload = fixture.contexts[body.dex || "standard"];
     else if (key === "frontendOpenOrders") payload = fixture.orders[stateKey(body.user, body.dex)];
-    else if (key === "userFills") payload = body.user === fixture.master ? fixture.fills : [];
+    else if (key === "userFills" || key === "userFillsByTime") payload = body.user === fixture.master ? fixture.fills : [];
     else if (key === "portfolio") payload = fixture.portfolio;
     else if (key === "candleSnapshot") payload = fixture.candles;
     else if (key === "l2Book") payload = fixture.l2Book;
@@ -70,6 +70,16 @@ test("exposes future candle, L2 book, and recent-market-trade access without cha
   assert.equal(candles[0].marketId, "xyz:XYZ100");
   assert.equal(book.bids[0].price, 109.9);
   assert.equal(trades[0].side, "BUY");
+});
+
+test("keeps historical fills bound to their queried account and canonical closed-market identity", async () => {
+  const client = new HyperliquidClient(fixtureFetch());
+  const fills = await client.getHistoricalFills(fixture.master);
+  const timed = await client.getHistoricalFillsByTime(fixture.master, 0, Date.now());
+  assert.equal(fills[0].accountAddress, fixture.master);
+  assert.equal(fills[0].marketId, fills[0].coin);
+  assert.equal(fills[0].marketIdentityStatus, "RESOLVED");
+  assert.equal(timed.length, fills.length);
 });
 
 test("rejects malformed account-state responses instead of treating them as an empty portfolio", async () => {

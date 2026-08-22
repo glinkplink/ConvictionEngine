@@ -54,6 +54,15 @@ export type HyperliquidFill = {
   fee: number | null;
   feeToken: string | null;
   timestamp: string | null;
+  /** Signed aggregate position immediately before this fill, when returned by Hyperliquid. */
+  startPosition: number | null;
+  orderId: string | null;
+};
+
+/** Historical fills retain the queried account identity independently of a live position. */
+export type HyperliquidHistoricalFill = HyperliquidFill & {
+  accountAddress: string;
+  marketIdentityStatus: "RESOLVED" | "AMBIGUOUS";
 };
 
 export type HyperliquidMarketContext = {
