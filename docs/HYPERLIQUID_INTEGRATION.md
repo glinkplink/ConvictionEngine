@@ -84,9 +84,18 @@ position model.
 
 ## Refresh, cache, and status
 
-The Perps tab reads on entry, provides a manual **Refresh Hyperliquid** button,
-and polls every 30 seconds only while that tab is active. It does not poll from
-other tabs.
+The dashboard hydrates Hyperliquid on application mount with `GET
+/api/hyperliquid`, so IRA, Perps, Home, and Conviction can read account facts
+without opening the Perps tab first. Unconfigured accounts return immediately
+without calling the public Info API.
+
+The Perps tab provides a manual **Refresh Hyperliquid** button (`POST
+/api/hyperliquid`). There is no background polling while the tab is open or
+while other tabs are active.
+
+Decision Journal writes (`recordLiveSnapshotDecisions`) run on **POST only**
+(user-initiated refresh). Mount hydration and ordinary GET reads do not append
+journal entries.
 
 Every successful normalized snapshot is stored in `application_state` as
 `hyperliquid_last_good_snapshot`. If a subsequent API request fails, the API
@@ -113,7 +122,7 @@ append-only collector can retain their history without changing
 
 ## Known limitations
 
-- Polling is HTTP, not WebSocket, so numbers can move between refreshes.
+- Manual refresh is HTTP, not WebSocket, so numbers can move between refreshes.
 - Portfolio P/L history is retained per actual account. Overview portfolio value
   and withdrawable use unified USDC equity rather than summed HIP-3 DEX
   clearinghouse states.

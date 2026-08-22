@@ -97,7 +97,8 @@ export const capitalPolicy = [
 
 export type PositionRole = "CORE" | "TACTICAL" | "CONVEX" | "LOTTO" | "HEDGE";
 
-export const iraDemo = {
+// QUARANTINED — reference-only; not imported by Dashboard. See DATA_BOUNDARY.md.
+export const quarantinedIraDemo = {
   label: "DUMMY / PLACEHOLDER DATA", nav: 10000, cash: 2500, swvxx: 1750, swvxxPct: 17.5, floor: 1500,
   banked: 750, sweepRate: 25, equities: 4200, options: 3300, optionPremiumAtRisk: 3300, pendingBids: 800,
   clusters: [{ name: "Real assets", risk: 34 }, { name: "AI / memory", risk: 27 }, { name: "Special situations", risk: 18 }, { name: "Permanent capital", risk: 21 }],
@@ -113,7 +114,8 @@ export const iraDemo = {
   ],
 };
 
-export const convictionExamples = [
+// QUARANTINED — reference-only; not imported by Dashboard. See DATA_BOUNDARY.md.
+export const quarantinedConvictionExamples = [
   { asset: "EXAMPLE · USAS", macro: "B1", theme: "TH-GREEN", assetState: "AF-GREEN", position: "PS-GREEN", action: "HOLD / ADD-ELIGIBLE", tone: "green", reasons: ["Macro permits risk", "Precious-metals theme intact", "Asset financing intact", "Position can survive thesis window"] },
   { asset: "EXAMPLE · MOS", macro: "B1", theme: "TH-GREEN", assetState: "AF-GREEN", position: "PS-YELLOW", action: "HOLD · NO CHASE", tone: "amber", reasons: ["Macro permits risk", "Theme intact", "Asset proof pending", "Options sizing near sleeve limit"] },
   { asset: "EXAMPLE · 1M CALL", macro: "B1", theme: "TH-GREEN", assetState: "AF-GREEN", position: "PS-RED", action: "REPLACE / EXIT", tone: "red", reasons: ["Thesis may be valid", "Instrument expires before thesis window", "Position layer overrides lower-layer optimism"] },
@@ -129,7 +131,8 @@ export const dataDebt = [
   { rank: 7, feed: "Warehouse / residual dark data", score: 52, category: "MANUAL / DARK", why: "High decision value but poor public observability.", next: "Structured review queue; never infer from silence." },
 ] as const;
 
-export const auditFindings = {
+// QUARANTINED — reference-only; not imported by Dashboard. See DATA_BOUNDARY.md.
+export const quarantinedAuditFindings = {
   keep: ["14-signal deterministic board and exact-rule drawer", "B1/B2 slow and fast path separation", "Immutable snapshots and portable JSON", "Canonical clearing clock with zero calendar vote", "Macro → theme → asset → position precedence"],
   improve: ["Single dense page hierarchy", "Stored freshness labels do not age in the browser", "Coverage and freshness are visually conflated", "Gate cards omit source freshness and explicit blockers", "Conviction page explains architecture but does not operate it"],
   demote: ["Duplicate YES / still-long conclusion", "Market tape as a full-width priority surface", "Repeated prose cards with equal visual weight", "Clearing clock and history in the daily navigation", "Green system-online treatment when the snapshot itself is old"],

@@ -3,6 +3,8 @@
 import { useState } from "react";
 import type { PortfolioState, PortfolioPositionRecord } from "@/db/portfolio-store";
 import { toPortfolioPosition } from "@/lib/portfolio-client";
+import type { HydrationStatus } from "@/lib/ira-view-mode";
+import { iraViewMode } from "@/lib/ira-view-mode";
 import type { Snapshot } from "@/data/canonical";
 import { decidePosition, type HumanLayerState, type PortfolioPosition, type PositionStructureState } from "@/engine/conviction";
 import { patchAssetMetadata, patchPositionMetadata } from "@/lib/portfolio-client";
@@ -73,14 +75,13 @@ export function PortfolioPositionDetail({
     setSaving(true);
     setError(null);
     try {
-      await patchAssetMetadata(position.assetKey, {
+      const updated = await patchAssetMetadata(position.assetKey, {
         thesis: thesisDraft,
         theme: themeDraft,
         themeState: themeStateDraft,
         assetState: assetStateDraft,
       });
-      const next = await fetch("/api/portfolio", { cache: "no-store" }).then((r) => r.json()) as PortfolioState;
-      onPortfolioChange(next);
+      onPortfolioChange({ ...portfolio, assets: { ...portfolio.assets, [updated.assetKey]: updated } });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save thesis.");
     } finally {
@@ -92,9 +93,8 @@ export function PortfolioPositionDetail({
     setSaving(true);
     setError(null);
     try {
-      await patchPositionMetadata(position.id, { positionState: positionStateDraft });
-      const next = await fetch("/api/portfolio", { cache: "no-store" }).then((r) => r.json()) as PortfolioState;
-      onPortfolioChange(next);
+      const updated = await patchPositionMetadata(position.id, { positionState: positionStateDraft });
+      onPortfolioChange({ ...portfolio, positionMeta: { ...portfolio.positionMeta, [updated.positionId]: updated } });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save position metadata.");
     } finally {
@@ -170,6 +170,9 @@ export function PortfolioPositionDetail({
 
 export function IraPortfolioView({
   portfolio,
+  portfolioStatus,
+  loadError,
+  onRetryLoad,
   importing,
   importMessage,
   importError,
@@ -177,17 +180,30 @@ export function IraPortfolioView({
   onSelectPosition,
 }: {
   portfolio: PortfolioState | null;
+  portfolioStatus: HydrationStatus;
+  loadError: string | null;
+  onRetryLoad: () => void;
   importing: boolean;
   importMessage: string | null;
   importError: string | null;
   onImport: () => void;
   onSelectPosition: (position: PortfolioPositionRecord) => void;
 }) {
+  const mode = iraViewMode(portfolioStatus, portfolio, loadError);
   const positions = portfolio?.positions ?? [];
-  const hasImport = positions.length > 0;
   const optionsValue = positions.filter((p) => p.instrumentType === "option").reduce((sum, p) => sum + (p.marketValue ?? 0), 0);
   const equitiesValue = positions.filter((p) => p.instrumentType === "equity" || p.instrumentType === "etf").reduce((sum, p) => sum + (p.marketValue ?? 0), 0);
   const swvxx = positions.find((p) => p.assetKey === "SWVXX");
+
+  if (mode === "loading") {
+    return <section className="page-view"><div className="empty-state"><span className="eyebrow">IRA HOLDINGS</span><h2>Loading brokerage portfolio…</h2><p>Reading the last imported Schwab snapshot from server storage.</p></div></section>;
+  }
+
+  if (mode === "error") {
+    return <section className="page-view"><div className="empty-state"><span className="eyebrow">IRA PORTFOLIO UNAVAILABLE</span><h2>Could not load brokerage holdings</h2><p>{loadError ?? "The portfolio store did not respond."}</p><button className="primary-button" onClick={onRetryLoad}>Retry load</button></div></section>;
+  }
+
+  const hasImport = mode === "holdings";
 
   return <section className="page-view">
     <div className="page-heading compact">
@@ -195,13 +211,16 @@ export function IraPortfolioView({
         <span className="eyebrow">IMPORT-DRIVEN IRA</span>
         <h1>IRA holdings from brokerage export</h1>
         <p>Place a Schwab Account Summary PDF in the local import directory and refresh. Holdings are brokerage facts; CE thesis and assessments persist across imports.</p>
+        {hasImport && <p className="section-intro">IRA snapshot updated: <strong>{fmtTime(portfolio?.sourceUpdatedAt ?? portfolio?.portfolioUpdatedAt)}</strong></p>}
       </div>
       <div className="top-actions-inline">
         <button className="refresh-button" onClick={onImport} disabled={importing}>{importing ? "Importing…" : "Import latest brokerage export"}</button>
         {portfolio?.portfolioNav && <Pill>NAV {money(portfolio.portfolioNav)}</Pill>}
+        {hasImport && <Pill tone={freshnessTone(portfolio?.freshness)}>{freshnessLabel(portfolio?.freshness)}</Pill>}
       </div>
     </div>
 
+    {loadError && hasImport && <div className="refresh-message error"><strong>Load issue.</strong> {loadError} Last valid portfolio retained. <button className="text-button" onClick={onRetryLoad}>Retry load</button></div>}
     {importError && <div className="refresh-message error"><strong>Import issue.</strong> {importError} Last valid portfolio retained.</div>}
     {importMessage && <div className="refresh-message success"><strong>Import finished.</strong> {importMessage}</div>}
 

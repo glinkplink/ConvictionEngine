@@ -1,30 +1,20 @@
 "use client";
 
-/* eslint-disable react-hooks/set-state-in-effect */
-
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { collectorFor, collectorRegistry } from "@/collectors/registry";
 import type { Signal, Snapshot } from "@/data/canonical";
-import { defaultAppState, hasMeaningfulLegacyState, type AppState } from "@/data/app-state";
 import { clearingClock, knownEvents } from "@/data/canonical";
 import { IraPortfolioView, PortfolioPositionDetail, portfolioToConvictionPositions } from "@/components/IraPortfolio";
 import { TradeReviewView } from "@/components/TradeReview";
 import type { PortfolioState, PortfolioPositionRecord } from "@/db/portfolio-store";
 import { capitalPolicy, dataDebt, maniaPillars, researchInputs } from "@/data/cockpit";
-import { fetchPortfolioState, importPortfolio } from "@/lib/portfolio-client";
+import { importPortfolio } from "@/lib/portfolio-client";
+import { iraViewMode } from "@/lib/ira-view-mode";
+import type { HydrationStatus } from "@/lib/ira-view-mode";
+import { useAppHydration } from "@/lib/use-app-hydration";
 import { decidePosition, type PortfolioPosition } from "@/engine/conviction";
 import type { HyperliquidApiResponse, HyperliquidOrder, HyperliquidPosition } from "@/data/hyperliquid";
-import type { RefreshReport } from "@/engine/evidence";
 import { normalizeManualEvidence, type ManualEvidenceEntry } from "@/manual-evidence/model";
-import {
-  fetchAppState,
-  hasLocalLegacyMigrationMarker,
-  markLegacyBrowserMigrated,
-  migrateLegacyAppState,
-  patchAppState,
-  readLegacyBrowserState,
-  writeLegacyBrowserBackup,
-} from "@/lib/app-state-client";
 
 type View = "home" | "regime" | "mania" | "conviction" | "ira" | "perps" | "trade-review" | "capital" | "data" | "research";
 type EffectiveFreshness = "FRESH" | "AGING" | "STALE" | "UNKNOWN";
@@ -44,7 +34,7 @@ const GLOSSARY = [
   { term: "qVWAP", name: "Quarterly volume-weighted price", definition: "A frozen split-adjusted daily OHLCV calculation. Failure requires a sequence across QQQ and SOXX—not one intraday break." },
   { term: "Transition gate", name: "Required regime evidence", definition: "A precise condition that must be satisfied before the engine may promote the macro state." },
   { term: "Position state", name: "Exact instrument health", definition: "Whether this strike, expiry, entry, leverage, sizing, and invalidation can survive the thesis window." },
-  { term: "SWVXX", name: "One-way cash reserve", definition: "Permanent portfolio cash with a 15% minimum. It grows from realized winning profits and is not recycled into ordinary bull-market trades." },
+  { term: "SWVXX", name: "One-way cash reserve", definition: "One-way permanent cash reserve. Household floor percentage is not set in Canon v1.5. It grows from realized winning profits and is not recycled into ordinary bull-market trades." },
 ] as const;
 
 const fmtTime = (iso?: string) => {
@@ -168,24 +158,52 @@ function PortfolioPolicy({ snapshot }: { snapshot: Snapshot }) {
     { icon: "✓", title: "STAY INVESTED", status: "ACTIVE", text: "Keep intact leaders.", tone: "green" },
     { icon: "+", title: "ADD SELECTIVELY", status: "PERMITTED", text: "Only highest-conviction setups with fresh evidence.", tone: "cyan" },
     { icon: "×", title: "AVOID MARGINAL RISK", status: "ACTIVE", text: "Avoid weak financing, poor structures, and fragile instruments.", tone: "amber" },
-    { icon: "$", title: "SAVE PROFITS", status: "25%", text: "Move winning profit into the permanent reserve.", tone: "green" },
+    { icon: "$", title: "SAVE PROFITS", status: "UNSET", text: "Move winning profit into the permanent reserve when household policy is set.", tone: "green" },
     { icon: "↗", title: "B2 PLAN", status: "READY · NOT TRIGGERED", text: "Prepare the sale ladder; do not execute it early.", tone: "purple" },
   ];
   return <article className="policy-hero"><div className="policy-hero-heading"><div><span className="eyebrow">CURRENT PORTFOLIO POSTURE</span><h1>{headline}</h1></div><Pill tone={deRisk ? "red" : "green"}>{deRisk ? "Macro override" : "Portfolio-wide policy"}</Pill></div><p className="policy-summary">{summary}</p><div className="parallel-rules">{rules.map((rule) => <section key={rule.title} className={`policy-rule rule-${rule.tone}`}><div><span className={`rule-icon tone-${rule.tone}`}>{rule.icon}</span><Pill tone={rule.tone}>{rule.status}</Pill></div><h3>{rule.title}</h3><p>{rule.text}</p></section>)}</div></article>;
 }
 
-function HomeView({ snapshot, freshness, go }: { snapshot: Snapshot; freshness: Map<number, EffectiveFreshness>; go: (view: View) => void }) {
+function HomeView({
+  snapshot,
+  freshness,
+  go,
+  portfolioStatus,
+  portfolio,
+  portfolioError,
+  onRetryPortfolio,
+  hyperliquidStatus,
+  hyperliquid,
+  hyperliquidError,
+}: {
+  snapshot: Snapshot;
+  freshness: Map<number, EffectiveFreshness>;
+  go: (view: View) => void;
+  portfolioStatus: HydrationStatus;
+  portfolio: PortfolioState | null;
+  portfolioError: string | null;
+  onRetryPortfolio: () => void;
+  hyperliquidStatus: HydrationStatus;
+  hyperliquid: HyperliquidApiResponse | null;
+  hyperliquidError: string | null;
+}) {
   const counts = freshnessCounts(freshness);
   const slowIds = [4, 7, 5];
   const slowConfirmed = snapshot.b2.slow.filter((gate, index) => gate.state === "SATISFIED" && freshness.get(slowIds[index]) === "FRESH").length;
   const fastConfirmed = (snapshot.b2.fast[0].state === "SATISFIED" && snapshot.b2.fast[1].state === "SATISFIED") || snapshot.b2.fast[2].state === "SATISFIED";
   const limited = counts.STALE + counts.UNKNOWN > 0;
+  const iraMode = iraViewMode(portfolioStatus, portfolio, portfolioError);
+  const iraPositions = portfolio?.positions.length ?? 0;
+  const hlSnapshot = hyperliquid?.snapshot;
+
   return <section className="home-view">
     <div className="home-primary">
       <article className="regime-hero"><div className="card-heading"><span className="eyebrow">WHERE WE ARE</span><Pill tone="green">Risk permitted</Pill></div><h1>{snapshot.state.posture}</h1><InfoTerm term={snapshot.state.code}><span className="regime-code">{snapshot.state.code} · warnings present</span></InfoTerm><p>{snapshot.state.interpretation}</p><div className="regime-bottom"><span className="status-dot tone-amber"/><strong>Stable with warnings</strong><span>No rule-confirmed transition</span></div></article>
       <PortfolioPolicy snapshot={snapshot}/>
     </div>
     <div className="home-secondary">
+      <article className="answer-card account-card"><div className="answer-heading"><span className="eyebrow">IRA HOLDINGS</span><Pill>{iraMode === "loading" ? "Loading" : iraMode === "error" ? "Unavailable" : iraMode === "empty" ? "Not imported" : "Imported"}</Pill></div>{iraMode === "loading" ? <><h2>Loading…</h2><p>Reading the last brokerage snapshot from server storage.</p></> : iraMode === "error" ? <><h2>Portfolio load failed</h2><p>{portfolioError ?? "Could not reach the portfolio store."}</p><button className="text-button" onClick={onRetryPortfolio}>Retry load →</button></> : iraMode === "empty" ? <><h2>No brokerage import yet</h2><p>Import Schwab holdings on the IRA tab when ready.</p><button className="text-button" onClick={() => go("ira")}>Open IRA →</button></> : <><h2>{iraPositions} position{iraPositions === 1 ? "" : "s"} · {money(portfolio?.portfolioNav)}</h2><p>Snapshot {fmtTime(portfolio?.sourceUpdatedAt ?? portfolio?.portfolioUpdatedAt)}</p><button className="text-button" onClick={() => go("ira")}>View IRA holdings →</button></>}{portfolioError && iraMode === "holdings" && <p className="section-intro">Load issue: {portfolioError}</p>}</article>
+      <article className="answer-card account-card"><div className="answer-heading"><span className="eyebrow">PERPS ACCOUNT</span><Pill>{hyperliquidStatus === "loading" ? "Loading" : hyperliquidStatus === "error" ? "Unavailable" : !hyperliquid?.configured ? "Not configured" : hyperliquid.status ?? "Ready"}</Pill></div>{hyperliquidStatus === "loading" ? <><h2>Loading…</h2><p>Reading Hyperliquid account configuration and last snapshot.</p></> : hyperliquidStatus === "error" && !hlSnapshot ? <><h2>Account unavailable</h2><p>{hyperliquidError ?? hyperliquid?.error ?? "Hyperliquid did not return usable account data."}</p><button className="text-button" onClick={() => go("perps")}>View Perps →</button></> : !hyperliquid?.configured ? <><h2>Not configured</h2><p>Connect a public wallet address on the Perps tab.</p><button className="text-button" onClick={() => go("perps")}>View Perps →</button></> : !hlSnapshot ? <><h2>No snapshot yet</h2><p>{hyperliquidError ?? hyperliquid.error ?? "Hyperliquid has not returned a usable account snapshot."}</p><button className="text-button" onClick={() => go("perps")}>View Perps →</button></> : <><h2>{money(hlSnapshot.overview.accountValue)} · {hlSnapshot.overview.openPositions} open</h2><p>Refreshed {fmtTime(hlSnapshot.refreshedAt)}{hyperliquidError ? ` · ${hyperliquidError}` : ""}</p><button className="text-button" onClick={() => go("perps")}>View Perps →</button></>}</article>
       <article className="answer-card transition-card"><div className="answer-heading"><span className="eyebrow">WHAT CHANGES THE REGIME</span><Pill>Not confirmed</Pill></div><h2><InfoTerm term="B1">B1</InfoTerm> → <InfoTerm term="B2">B2</InfoTerm></h2><div className="transition-count"><strong>{slowConfirmed} / 3</strong><span>slow-path gates confirmed</span></div><div className="mini-gates">{snapshot.b2.slow.map((gate, index) => { const value = freshness.get(slowIds[index]) ?? "UNKNOWN"; return <div key={gate.condition}><span className={`status-dot tone-${toneFor(gateLabel(gate.state, value))}`}/><strong>{index === 0 ? "Equity structure" : index === 1 ? "Financing / fundamentals" : "Breadth / forced flow"}</strong><span>{gateLabel(gate.state, value)}</span></div>; })}</div><p>{fastConfirmed ? "Fast-shock path confirmed." : "Fast path also remains unconfirmed: coupled market/funding stress or a discrete forced-flow event is required."}</p><button className="text-button" onClick={() => go("regime")}>Open transition logic →</button></article>
       <article className={`answer-card evidence-summary ${limited ? "limited" : "strong"}`}><div className="answer-heading"><span className="eyebrow">EVIDENCE CONFIDENCE</span><Pill>{limited ? "Limited" : "Strong"}</Pill></div><h2>{counts.FRESH} of 14 inputs fresh</h2><div className="health-strip"><i className="fresh" style={{ flex: counts.FRESH }}/><i className="aging" style={{ flex: counts.AGING }}/><i className="stale" style={{ flex: counts.STALE + counts.UNKNOWN }}/></div><dl className="count-grid"><div><dt>Fresh</dt><dd>{counts.FRESH}</dd></div><div><dt>Aging</dt><dd>{counts.AGING}</dd></div><div><dt>Stale</dt><dd>{counts.STALE}</dd></div><div><dt>Unknown</dt><dd>{counts.UNKNOWN}</dd></div></dl><p>{limited ? "The current state is held. Weak evidence blocks a new positive confirmation; it does not prove deterioration." : "Evidence is current enough to evaluate new confirmations."}</p><button className="text-button" onClick={() => go("data")}>See what limits confidence →</button></article>
       <article className="answer-card changed-card"><div className="answer-heading"><span className="eyebrow">WHAT CHANGED</span><Pill>No state change</Pill></div><h2>Since the last verified snapshot</h2><div className="change-list">{snapshot.what_changed.slice(0, 4).map((change) => <div key={change.text}><span className={`delta delta-${change.kind}`}>{change.kind === "better" ? "↑" : change.kind === "worse" ? "↓" : "—"}</span><p>{change.text}</p></div>)}</div></article>
@@ -210,11 +228,11 @@ function RegimeView({ snapshot, freshness, go }: { snapshot: Snapshot; freshness
 }
 
 function ManiaView() {
-  return <section className="page-view"><div className="page-heading"><div><span className="eyebrow">SPECULATION AFFECTS PROFIT SAVING—NOT THE MACRO STATE</span><h1>When more winning profit becomes permanent</h1><p>Mania Heat determines whether broad speculative excess is mature enough to raise the SWVXX saving rate.</p></div><div className="heat-summary"><span>CURRENT RATE</span><strong>25%</strong><small>Mania evidence incomplete</small></div></div>
-    <div className="mania-policy"><article className="current"><span>NORMAL / UNCLASSIFIED</span><strong>25%</strong><small>Current</small></article><i>↓</i><article><span>MANIA BROADENING</span><strong>33%</strong><small>At least 3 of 5 eligible pillars</small></article><i>↓</i><article><span>LATE / EUPHORIC</span><strong>50%</strong><small>Euphoria plus distribution evidence</small></article><i>↓</i><article className="override"><span>B2 REGIME OVERRIDE</span><strong>SELL PLAN</strong><small>Active monetization replaces the ordinary ratchet</small></article></div>
+  return <section className="page-view"><div className="page-heading"><div><span className="eyebrow">SPECULATION AFFECTS PROFIT SAVING—NOT THE MACRO STATE</span><h1>When more winning profit becomes permanent</h1><p>Mania pillars and the cockpit ladder are reference-only. They cannot set a household saving rate without a Canon policy addendum. No rate is active.</p></div><div className="heat-summary"><span>HOUSEHOLD RATE</span><strong>UNSET</strong><small>Canon α not set · Mania unclassified</small></div></div>
+    <div className="mania-policy"><article><span>NORMAL / UNCLASSIFIED</span><strong>25%</strong><small>Illustrative · not active</small></article><i>↓</i><article><span>MANIA BROADENING</span><strong>33%</strong><small>At least 3 of 5 eligible pillars</small></article><i>↓</i><article><span>LATE / EUPHORIC</span><strong>50%</strong><small>Euphoria plus distribution evidence</small></article><i>↓</i><article className="override"><span>B2 REGIME OVERRIDE</span><strong>SELL PLAN</strong><small>Active monetization replaces the ordinary ratchet</small></article></div>
     <div className="section-heading"><div><span className="eyebrow">CURRENT LIMIT</span><h2>Zero of five pillars have valid observations</h2></div><Pill>Unknown ≠ calm</Pill></div>
     <div className="mania-list compact">{maniaPillars.map((pillar, index) => { const source = researchInputs.find((item) => item.id === pillar.sourceId)!; return <details key={pillar.id}><summary><span>{index + 1}</span><strong>{pillar.label}</strong><Pill>Not implemented</Pill><b>＋</b></summary><div><p>{pillar.note}</p><dl><section><dt>Decision question</dt><dd>{source.decisionQuestion}</dd></section><section><dt>Candidate source</dt><dd><a href={source.sourceUrl} target="_blank" rel="noreferrer">{source.source} ↗</a></dd></section><section><dt>Target cadence</dt><dd>{source.cadence}</dd></section><section><dt>Main failure mode</dt><dd>{source.failureModes}</dd></section></dl></div></details>; })}</div>
-    <div className="integrity-note"><div><strong>No score is safer than a fake score.</strong><p>Until at least three pillars are eligible, the base 25% rule remains active and no claim about market calm is made.</p></div></div>
+    <div className="integrity-note"><div><strong>No score is safer than a fake score.</strong><p>No household saving rate is active. Cockpit percentages are illustrative until a Canon addendum sets household parameters.</p></div></div>
   </section>;
 }
 
@@ -252,9 +270,11 @@ function HyperliquidPositionDetail({ position, status, refreshedAt, onClose }: {
   return <div className="drawer-backdrop" onMouseDown={onClose} role="presentation"><aside className="drawer hyperliquid-drawer" onMouseDown={(event) => event.stopPropagation()} aria-label={`${position.displaySymbol} Hyperliquid position`}><button className="drawer-close" onClick={onClose} aria-label="Close position detail">×</button><span className="eyebrow">HYPERLIQUID POSITION · READ ONLY</span><h2>{position.displaySymbol} · {position.side}</h2><div className="pill-row"><Pill tone={status === "LIVE" ? "green" : "amber"}>{status}</Pill><Pill>{position.dex || "Hyperliquid"}</Pill><Pill>Source: Hyperliquid</Pill></div><p className="drawer-intro">Current facts refreshed {fmtTime(refreshedAt)}. This is not a CE Theme, Asset, Position-state, or Action recommendation.</p><dl className="metadata-grid">{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><section className="drawer-section"><span className="label">Existing risk-management orders</span>{position.orders.length === 0 ? <p>No currently open orders were returned for this position.</p> : <div className="matrix-wrap"><table className="matrix compact-matrix"><thead><tr><th>Kind</th><th>Side</th><th>Price</th><th>Size</th><th>Condition</th></tr></thead><tbody>{position.orders.map((order) => <tr key={order.id}><td><Pill>{order.kind.replaceAll("_", " ")}{order.isPositionTpsl ? " · Position TP/SL" : ""}</Pill></td><td>{order.side}</td><td>{moneyPrecise(order.triggerPrice ?? order.limitPrice)}</td><td>{quantity(order.size)}</td><td>{order.triggerCondition ?? order.orderType ?? "—"}</td></tr>)}</tbody></table></div>}</section><section className="drawer-section"><span className="label">Recent relevant fills</span>{position.recentFills.length === 0 ? <p>No unambiguous recent fill was associated with this open market.</p> : <div className="matrix-wrap"><table className="matrix compact-matrix"><thead><tr><th>Time</th><th>Direction</th><th>Price</th><th>Size</th><th>Closed P/L</th><th>Fee</th></tr></thead><tbody>{position.recentFills.map((fill) => <tr key={fill.id}><td>{fmtTime(fill.timestamp ?? undefined)}</td><td>{fill.direction ?? fill.side}</td><td>{moneyPrecise(fill.price)}</td><td>{quantity(fill.size)}</td><td>{moneyPrecise(fill.closedPnl)}</td><td>{moneyPrecise(fill.fee)}</td></tr>)}</tbody></table></div>}</section><section className="drawer-section"><span className="label">CE architecture boundary</span><div className="rule-box"><p>Hyperliquid supplies account and market facts. The future deterministic action engine may enrich the same position identity with <strong>MACRO → THEME → ASSET → POSITION → ACTION</strong>; no such states are fabricated here.</p></div></section></aside></div>;
 }
 
-function PerpsView({ data, refreshing, onRefresh, onConnect }: { data: HyperliquidApiResponse | null; refreshing: boolean; onRefresh: () => void; onConnect: (address: string) => void }) {
+function PerpsView({ data, status, error, refreshing, onRefresh, onConnect }: { data: HyperliquidApiResponse | null; status: HydrationStatus; error: string | null; refreshing: boolean; onRefresh: () => void; onConnect: (address: string) => void }) {
   const [selected, setSelected] = useState<HyperliquidPosition | null>(null);
-  if (!data) return <section className="page-view"><div className="empty-state"><span className="eyebrow">HYPERLIQUID</span><h2>Loading read-only account data</h2><p>Fetching from the official public Info API.</p></div></section>;
+  if (status === "loading") return <section className="page-view"><div className="empty-state"><span className="eyebrow">HYPERLIQUID</span><h2>Loading read-only account data</h2><p>Fetching from the official public Info API.</p></div></section>;
+  if (status === "error" && !data?.snapshot) return <section className="page-view"><div className="empty-state"><span className="eyebrow">HYPERLIQUID API UNAVAILABLE</span><h2>No account snapshot is available yet</h2><p>{error ?? data?.error ?? "The public Info API did not return usable account data."}</p><button className="primary-button" onClick={onRefresh} disabled={refreshing}>{refreshing ? "Retrying…" : "Retry"}</button></div></section>;
+  if (!data) return <section className="page-view"><div className="empty-state"><span className="eyebrow">HYPERLIQUID API UNAVAILABLE</span><h2>No account snapshot is available yet</h2><p>{error ?? "The public Info API did not return usable account data."}</p><button className="primary-button" onClick={onRefresh} disabled={refreshing}>{refreshing ? "Retrying…" : "Retry"}</button></div></section>;
   if (!data.configured) return <section className="page-view"><HyperliquidConnect initialAddress="" onConnect={onConnect} connecting={refreshing}/></section>;
   if (!data.snapshot) return <section className="page-view"><div className="empty-state"><span className="eyebrow">HYPERLIQUID API UNAVAILABLE</span><h2>No account snapshot is available yet</h2><p>{data.error ?? "The public Info API did not return usable account data."}</p><button className="primary-button" onClick={onRefresh} disabled={refreshing}>{refreshing ? "Retrying…" : "Retry"}</button></div><HyperliquidConnect initialAddress={data.masterAddress ?? ""} onConnect={onConnect} connecting={refreshing}/></section>;
   const snapshot = data.snapshot;
@@ -267,8 +287,9 @@ function PerpsView({ data, refreshing, onRefresh, onConnect }: { data: Hyperliqu
 }
 
 function CapitalView({ swvxx, setSwvxx, importedSwvxxPct }: { swvxx: string; setSwvxx: (value: string) => void; importedSwvxxPct?: number | null }) {
-  const current = swvxx === "" ? null : Number(swvxx); const valid = current !== null && Number.isFinite(current); const buffer = valid ? current - 15 : null; const below = buffer !== null && buffer < 0;
-  return <section className="page-view"><div className="page-heading"><div><span className="eyebrow">PERMANENT CAPITAL POLICY</span><h1>Protect gains without abandoning upside</h1><p>SWVXX moves in one direction. The current regime and Mania stage set the saving rate; your actual allocation determines whether the 15% floor is satisfied.</p></div><div className="policy-lock"><span>ACTIVE PROFIT-SAVING RATE</span><strong>25%</strong><small>Risk-on + Mania unclassified</small></div></div><div className={`reserve-control ${below ? "below-floor" : ""}`}><div><span className="eyebrow">CURRENT SWVXX ALLOCATION</span><h2><InfoTerm term="SWVXX">One-way cash reserve</InfoTerm></h2><p>Manual override is authoritative. Imported brokerage SWVXX allocation is shown separately when available.</p>{importedSwvxxPct != null && <p className="section-intro">Imported SWVXX allocation from last brokerage snapshot: <strong>{importedSwvxxPct.toFixed(2)}%</strong></p>}</div><label><span>Current SWVXX</span><div><input aria-label="Current SWVXX percentage" type="number" min="0" max="100" step="0.1" placeholder="18.4" value={swvxx} onChange={(event) => setSwvxx(event.target.value)}/><b>%</b></div><small>of portfolio</small></label><div className="reserve-math"><article><span>Minimum</span><strong>15.0%</strong></article><article><span>Current</span><strong>{valid ? `${current.toFixed(1)}%` : "Not entered"}</strong></article><article><span>Buffer</span><strong className={below ? "text-red" : buffer !== null ? "text-green" : ""}>{buffer === null ? "—" : `${buffer >= 0 ? "+" : ""}${buffer.toFixed(1)}%`}</strong></article></div>{below && <div className="floor-alert"><strong>Below the 15% minimum.</strong><span>Raise SWVXX by {Math.abs(buffer!).toFixed(1)} percentage points.</span></div>}</div><div className="section-heading"><div><span className="eyebrow">SAVE PROFITS</span><h2>Move 25% of realized winning profits into SWVXX</h2></div></div><div className="profit-explainer"><article><span>Trade cost returned</span><strong>$500</strong><small>Remains deployable</small></article><i>＋</i><article><span>Realized profit</span><strong>$1,000</strong><small>Apply 25% here</small></article><i>→</i><article className="saved"><span>Save permanently</span><strong>$250</strong><small>Move to SWVXX</small></article><i>＋</i><article><span>Available to rotate</span><strong>$1,250</strong><small>Principal + remaining profit</small></article></div><div className="section-heading"><div><span className="eyebrow">CAPITAL RATCHET</span><h2>Save more as speculation matures</h2></div><span>B2 is a separate monetization override</span></div><div className="policy-ladder">{capitalPolicy.map((policy, index) => <article className={index === 0 ? "current" : index === 3 ? "override" : ""} key={policy.band}><span>{index === 0 ? "NORMAL / CURRENT" : index === 1 ? "MANIA" : index === 2 ? "LATE MANIA" : "B2 / EXIT MODE"}</span><strong>{policy.sweep}</strong><p>{policy.trigger.replaceAll("A/B1", "Risk-on").replaceAll("B2/C", "Confirmed deterioration")}</p><small>{index === 0 ? "Active now" : "Activates only when the rule is met"}</small></article>)}</div></section>;
+  const current = swvxx === "" ? null : Number(swvxx);
+  const valid = current !== null && Number.isFinite(current);
+  return <section className="page-view"><div className="page-heading"><div><span className="eyebrow">PERMANENT CAPITAL POLICY</span><h1>Protect gains without abandoning upside</h1><p>Track your SWVXX allocation here. Household profit-saving α and floor targets are not set in Canon v1.5.</p></div><div className="policy-lock"><span>HOUSEHOLD SAVING RATE</span><strong>UNSET</strong><small>Canon α not set</small></div></div><div className="reserve-control"><div><span className="eyebrow">CURRENT SWVXX ALLOCATION</span><h2><InfoTerm term="SWVXX">One-way cash reserve</InfoTerm></h2><p>Manual override is authoritative. Imported brokerage SWVXX allocation is shown separately when available.</p>{importedSwvxxPct != null && <p className="section-intro">Imported SWVXX allocation from last brokerage snapshot: <strong>{importedSwvxxPct.toFixed(2)}%</strong></p>}</div><label><span>Current SWVXX</span><div><input aria-label="Current SWVXX percentage" type="number" min="0" max="100" step="0.1" placeholder="18.4" value={swvxx} onChange={(event) => setSwvxx(event.target.value)}/><b>%</b></div><small>of portfolio</small></label><div className="reserve-math"><article><span>Illustrative cockpit reference</span><strong>15% · not Canon</strong></article><article><span>Entered allocation</span><strong>{valid ? `${current.toFixed(1)}%` : "Not entered"}</strong></article><article><span>Imported allocation</span><strong>{importedSwvxxPct != null ? `${importedSwvxxPct.toFixed(1)}%` : "—"}</strong></article></div></div><div className="section-heading"><div><span className="eyebrow">SAVE PROFITS</span><h2>Illustrative profit split (not household policy)</h2></div></div><p className="section-intro">ILLUSTRATIVE EXAMPLE · not account data</p><div className="profit-explainer"><article><span>Trade cost returned</span><strong>$500</strong><small>Remains deployable</small></article><i>＋</i><article><span>Realized profit</span><strong>$1,000</strong><small>Illustrative sweep rate</small></article><i>→</i><article className="saved"><span>Save permanently</span><strong>$250</strong><small>Move to SWVXX</small></article><i>＋</i><article><span>Available to rotate</span><strong>$1,250</strong><small>Principal + remaining profit</small></article></div><div className="section-heading"><div><span className="eyebrow">CAPITAL RATCHET</span><h2>Save more as speculation matures</h2></div><span>B2 is a separate monetization override</span></div><div className="policy-ladder">{capitalPolicy.map((policy, index) => <article className={index === 3 ? "override" : ""} key={policy.band}><span>{index === 0 ? "ILLUSTRATIVE BASE" : index === 1 ? "MANIA" : index === 2 ? "LATE MANIA" : "B2 / EXIT MODE"}</span><strong>{policy.sweep}</strong><p>{policy.trigger.replaceAll("A/B1", "Risk-on").replaceAll("B2/C", "Confirmed deterioration")}</p><small>{index === 0 ? "Not active — α unset" : "Cockpit example · not Canon"}</small></article>)}</div></section>;
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -291,7 +312,7 @@ function RefreshReportCard({ report }: { report: RefreshReport }) {
   return <article className="refresh-report"><div><span className="eyebrow">LAST MANUAL REFRESH</span><h2>Partial refresh report</h2><p>{fmtTime(report.checked_at)}</p></div><dl><div><dt>Succeeded</dt><dd>{report.succeeded}</dd></div><div><dt>Failed</dt><dd>{report.failed}</dd></div><div><dt>Unavailable</dt><dd>{report.unavailable}</dd></div><div><dt>Human review</dt><dd>{report.human_review}</dd></div><div><dt>Signals unchanged</dt><dd>{report.unchanged}</dd></div></dl><details><summary>Collector-by-collector record</summary><ul>{report.attempts.map((attempt, index) => <li key={`${attempt.collector}-${index}`}><Pill>{attempt.status}</Pill><strong>{attempt.collector}</strong><span>{attempt.detail}</span></li>)}</ul></details></article>;
 }
 
-function DataView({ snapshot, freshness, openSignal, manualEntries, setManualEntries, portfolioImporting, portfolioImportMessage, portfolioImportError, onPortfolioImport }: { snapshot: Snapshot; freshness: Map<number, EffectiveFreshness>; openSignal: (signal: Signal) => void; manualEntries: ManualEvidenceEntry[]; setManualEntries: (entries: ManualEvidenceEntry[]) => void; portfolioImporting: boolean; portfolioImportMessage: string | null; portfolioImportError: string | null; onPortfolioImport: () => void }) {
+function DataView({ snapshot, freshness, openSignal, manualEntries, setManualEntries, go }: { snapshot: Snapshot; freshness: Map<number, EffectiveFreshness>; openSignal: (signal: Signal) => void; manualEntries: ManualEvidenceEntry[]; setManualEntries: (entries: ManualEvidenceEntry[]) => void; go: (view: View) => void }) {
   const counts = freshnessCounts(freshness); const limited = counts.STALE + counts.UNKNOWN > 0;
   const limitations = [
     freshness.get(4) !== "FRESH" ? "Quarterly-VWAP structure needs a successful current calculation." : null,
@@ -300,8 +321,7 @@ function DataView({ snapshot, freshness, openSignal, manualEntries, setManualEnt
     `${collectorRegistry.filter((entry) => entry.currentRefreshMethod === "Human verification").length} signals intentionally require human verification.`,
     collectorRegistry.some((entry) => entry.evidencePath === "NOT_IMPLEMENTED") ? "Stablecoin supply and multi-venue peg collection are not implemented." : null,
   ].filter(Boolean) as string[];
-  return <section className="page-view"><div className="page-heading"><div><span className="eyebrow">CURRENT CONFIDENCE LIMITS</span><h1>Evidence health</h1><p>Target cadence is separated from actual refresh behavior. Nothing on this Site runs hourly in the background.</p></div><div className={`quality-summary ${limited ? "limited" : "strong"}`}><span>EVIDENCE QUALITY</span><strong>{limited ? "LIMITED" : "STRONG"}</strong><small>{counts.FRESH} fresh · {counts.AGING} aging · {counts.STALE} stale · {counts.UNKNOWN} unknown</small></div></div>
-    <article className="panel portfolio-import-panel"><div className="card-heading"><div><span className="eyebrow">IRA PORTFOLIO IMPORT</span><h2>Refresh brokerage holdings</h2></div><button className="refresh-button" onClick={onPortfolioImport} disabled={portfolioImporting}>{portfolioImporting ? "Importing…" : "Import latest brokerage export"}</button></div><p>Reads the newest Schwab Account Summary PDF from the server import directory. Failed imports keep the last valid portfolio.</p>{portfolioImportError && <div className="refresh-message error"><strong>Import issue.</strong> {portfolioImportError}</div>}{portfolioImportMessage && <div className="refresh-message success"><strong>Import finished.</strong> {portfolioImportMessage}</div>}</article>
+  return <section className="page-view"><div className="page-heading"><div><span className="eyebrow">CURRENT CONFIDENCE LIMITS</span><h1>Evidence health</h1><p>Target cadence is separated from actual refresh behavior. Nothing on this Site runs hourly in the background. Brokerage holdings are imported on the <button className="text-button inline-link" onClick={() => go("ira")}>IRA tab →</button></p></div><div className={`quality-summary ${limited ? "limited" : "strong"}`}><span>EVIDENCE QUALITY</span><strong>{limited ? "LIMITED" : "STRONG"}</strong><small>{counts.FRESH} fresh · {counts.AGING} aging · {counts.STALE} stale · {counts.UNKNOWN} unknown</small></div></div>
     <div className="data-summary"><article><span className="eyebrow">CURRENT LIMITS</span><ul>{limitations.map((limit) => <li key={limit}>{limit}</li>)}</ul></article><article><span className="eyebrow">STATE CONSEQUENCE</span><strong>Current {snapshot.state.code} state is held.</strong><p>Incomplete evidence cannot confirm B2 and cannot certify improvement. It casts no positive vote.</p></article></div>
     {snapshot.refresh_report && <RefreshReportCard report={snapshot.refresh_report}/>}<ManualEvidenceInbox signals={snapshot.signals} entries={manualEntries} setEntries={setManualEntries}/>
     <div className="section-heading"><div><span className="eyebrow">COMPLETE DIAGNOSTIC TABLE</span><h2>Every signal, source check, and implementation path</h2></div><span>Select a row for the exact rule</span></div><div className="matrix-wrap"><table className="matrix data-table"><thead><tr><th>Input</th><th>Conclusion</th><th>Evidence age</th><th>Observed</th><th>Last actual check</th><th>Expires</th><th>Target cadence</th><th>Current refresh method</th><th>Coverage</th></tr></thead><tbody>{snapshot.signals.map((signal) => { const value = freshness.get(signal.signal_id) ?? "UNKNOWN"; const collector = collectorFor(signal.signal_id); return <tr key={signal.signal_id} onClick={() => openSignal(signal)} tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") openSignal(signal); }}><td><strong>{String(signal.signal_id).padStart(2, "0")} · {signal.name}</strong><small>{signal.domain}</small></td><td><Pill>{signalConclusion(signal)}</Pill></td><td><Pill>{freshnessLabel(value)}</Pill></td><td>{fmtTime(signal.observed_at ?? signal.effective_at)}</td><td>{fmtTime(signal.checked_at ?? signal.retrieved_at)}</td><td>{fmtTime(signal.expires_at)}</td><td>{collector.targetCadence}</td><td>{collector.currentRefreshMethod}</td><td><Pill>{collector.evidencePath.replaceAll("_", " ")}</Pill><small>{collector.implementation}</small></td></tr>; })}</tbody></table></div>
@@ -329,67 +349,65 @@ export default function Dashboard({ initialSnapshot }: { initialSnapshot: Snapsh
   const [view, setView] = useState<View>("home");
   const [selectedSignal, setSelectedSignal] = useState<Signal | null>(null);
   const [glossaryOpen, setGlossaryOpen] = useState(false);
-  const [snapshot, setSnapshot] = useState(initialSnapshot);
-  const [history, setHistory] = useState<HistoryItem[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
-  const [swvxx, setSwvxxState] = useState("");
-  const [manualEntries, setManualEntriesState] = useState<ManualEvidenceEntry[]>([]);
-  const [portfolio, setPortfolio] = useState<PortfolioState | null>(null);
   const [selectedIraPosition, setSelectedIraPosition] = useState<PortfolioPositionRecord | null>(null);
   const [portfolioImporting, setPortfolioImporting] = useState(false);
   const [portfolioImportMessage, setPortfolioImportMessage] = useState<string | null>(null);
   const [portfolioImportError, setPortfolioImportError] = useState<string | null>(null);
-  const [stateError, setStateError] = useState<string | null>(null);
-  const [hyperliquid, setHyperliquid] = useState<HyperliquidApiResponse | null>(null);
-  const [hyperliquidRefreshing, setHyperliquidRefreshing] = useState(false);
-  const [referenceTime, setReferenceTime] = useState(() => Date.now());
+
+  const hydration = useAppHydration(initialSnapshot);
+  const {
+    snapshot,
+    history,
+    referenceTime,
+    snapshotError,
+    refreshSnapshots,
+    swvxx,
+    setSwvxx,
+    manualEntries,
+    setManualEntries,
+    stateError,
+    portfolio,
+    portfolioStatus,
+    portfolioError,
+    retryPortfolio,
+    replacePortfolio,
+    hyperliquid,
+    hyperliquidStatus,
+    hyperliquidError,
+    hyperliquidRefreshing,
+    refreshHyperliquid,
+    connectHyperliquid,
+  } = hydration;
+
   const freshness = useMemo(() => new Map(snapshot.signals.map((signal) => [signal.signal_id, effectiveFreshness(signal, referenceTime)])), [snapshot, referenceTime]);
-  const loadHistory = async () => { const response = await fetch("/api/snapshots", { cache: "no-store" }); const data = await response.json() as { latest?: Snapshot; history?: HistoryItem[] }; if (data.latest) setSnapshot(data.latest); if (data.history) setHistory(data.history); setReferenceTime(Date.now()); };
-  const refresh = async () => { setRefreshing(true); setRefreshError(null); setRefreshNotice(null); try { const response = await fetch("/api/snapshots", { method: "POST" }); const data = await response.json() as { latest?: Snapshot; report?: RefreshReport; error?: string }; if (!response.ok || !data.latest) throw new Error(data.error ?? "Refresh failed"); setSnapshot(data.latest); setReferenceTime(Date.now()); await loadHistory(); const report = data.report; setRefreshNotice(report ? `Refresh complete: ${report.succeeded} collectors succeeded, ${report.failed} failed, ${report.unavailable} unavailable, ${report.human_review} require human review, and ${report.unchanged} signals were preserved unchanged.` : "Refresh complete."); } catch (error) { setRefreshError(error instanceof Error ? error.message : "Refresh failed"); } finally { setRefreshing(false); } };
-  const applyAppState = (state: AppState) => { setSwvxxState(state.swvxx_pct); setManualEntriesState(state.manual_evidence); };
-  const persistAppState = async (patch: Partial<AppState>) => {
-    const result = await patchAppState(patch);
-    applyAppState(result.state);
-    writeLegacyBrowserBackup(result.state);
-    setStateError(null);
-    return result.state;
-  };
-  const setSwvxx = (value: string) => { setSwvxxState(value); void persistAppState({ swvxx_pct: value }).catch((error) => setStateError(error instanceof Error ? error.message : "Failed to save SWVXX allocation")); };
   const convictionPositions = useMemo(() => portfolioToConvictionPositions(portfolio), [portfolio]);
-  const loadHyperliquid = useCallback(async (force = false) => {
-    setHyperliquidRefreshing(true);
+
+  const refresh = async () => {
+    setRefreshing(true);
+    setRefreshError(null);
+    setRefreshNotice(null);
     try {
-      const response = await fetch("/api/hyperliquid", { method: force ? "POST" : "GET", cache: "no-store" });
-      const result = await response.json() as HyperliquidApiResponse & { error?: string };
-      if (!response.ok) throw new Error(result.error ?? "Failed to load Hyperliquid account.");
-      setHyperliquid(result);
+      const report = await refreshSnapshots();
+      setRefreshNotice(report
+        ? `Refresh complete: ${report.succeeded} collectors succeeded, ${report.failed} failed, ${report.unavailable} unavailable, ${report.human_review} require human review, and ${report.unchanged} signals were preserved unchanged.`
+        : "Refresh complete.");
     } catch (error) {
-      setHyperliquid({ configured: true, masterAddress: null, configurationSource: null, status: "ERROR", snapshot: null, error: error instanceof Error ? error.message : "Failed to load Hyperliquid account." });
+      setRefreshError(error instanceof Error ? error.message : "Refresh failed");
     } finally {
-      setHyperliquidRefreshing(false);
+      setRefreshing(false);
     }
-  }, []);
-  const connectHyperliquid = useCallback(async (address: string) => {
-    setHyperliquidRefreshing(true);
-    try {
-      const response = await fetch("/api/hyperliquid", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ masterAddress: address }) });
-      const result = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(result.error ?? "Failed to save Hyperliquid wallet address.");
-      await loadHyperliquid(true);
-    } catch (error) {
-      setHyperliquid({ configured: false, masterAddress: null, configurationSource: null, status: "ERROR", snapshot: null, error: error instanceof Error ? error.message : "Failed to save Hyperliquid wallet address." });
-      setHyperliquidRefreshing(false);
-    }
-  }, [loadHyperliquid]);
+  };
+
   const runPortfolioImport = async () => {
     setPortfolioImporting(true);
     setPortfolioImportMessage(null);
     setPortfolioImportError(null);
     try {
       const result = await importPortfolio();
-      if (result.state) setPortfolio(result.state);
+      if (result.state) replacePortfolio(result.state);
       if (result.skipped) {
         setPortfolioImportMessage("Duplicate file — portfolio already reflects this export.");
       } else if (result.ok && result.import?.status === "success") {
@@ -408,62 +426,25 @@ export default function Dashboard({ initialSnapshot }: { initialSnapshot: Snapsh
       setPortfolioImporting(false);
     }
   };
-  const setManualEntries = (value: ManualEvidenceEntry[]) => { setManualEntriesState(value); void persistAppState({ manual_evidence: value }).catch((error) => setStateError(error instanceof Error ? error.message : "Failed to save manual evidence")); };
+
   useEffect(() => {
-    let active = true;
-    const load = async () => {
-      try {
-        const legacy = readLegacyBrowserState();
-        let appStateResponse = await fetchAppState();
-        if (!appStateResponse.migration?.legacy_browser_migrated_at && !hasLocalLegacyMigrationMarker() && hasMeaningfulLegacyState(legacy)) {
-          const migrated = await migrateLegacyAppState(legacy);
-          appStateResponse = migrated;
-          if (migrated.imported && migrated.migration?.legacy_browser_migrated_at) {
-            markLegacyBrowserMigrated(migrated.migration.legacy_browser_migrated_at);
-          }
-        }
-        if (!active) return;
-        applyAppState(appStateResponse.state);
-        writeLegacyBrowserBackup(appStateResponse.state);
-        setStateError(null);
-      } catch (error) {
-        if (!active) return;
-        applyAppState(defaultAppState());
-        setStateError(error instanceof Error ? error.message : "Application state unavailable");
-      }
-      try {
-        const data = await fetch("/api/snapshots", { cache: "no-store" }).then((response) => response.json()) as { latest?: Snapshot; history?: HistoryItem[] };
-        if (!active) return;
-        if (data.latest) setSnapshot(data.latest);
-        if (data.history) setHistory(data.history);
-        setReferenceTime(Date.now());
-      } catch {
-        if (!active) return;
-        setRefreshError("Stored history is unavailable; the bundled verified snapshot is retained.");
-      }
-      try {
-        const portfolioState = await fetchPortfolioState();
-        if (!active) return;
-        setPortfolio(portfolioState);
-      } catch {
-        if (!active) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setSelectedSignal(null);
+        setGlossaryOpen(false);
       }
     };
-    void load();
-    return () => { active = false; };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
-  useEffect(() => { const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { setSelectedSignal(null); setGlossaryOpen(false); } }; window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey); }, []);
-  useEffect(() => {
-    if (view !== "perps") return;
-    void loadHyperliquid();
-    const interval = window.setInterval(() => void loadHyperliquid(), 30_000);
-    return () => window.clearInterval(interval);
-  }, [view, loadHyperliquid]);
+
   const nav: Array<{ id: View; label: string; group: string; glyph: string }> = [
     { id: "home", label: "Home", group: "DAILY", glyph: "⌂" }, { id: "regime", label: "Regime", group: "DAILY", glyph: "R" }, { id: "mania", label: "Mania", group: "DAILY", glyph: "M" },
     { id: "conviction", label: "Conviction", group: "POSITIONS", glyph: "C" }, { id: "ira", label: "IRA", group: "POSITIONS", glyph: "I" }, { id: "perps", label: "Perps", group: "POSITIONS", glyph: "P" }, { id: "trade-review", label: "Trade Review", group: "POSITIONS", glyph: "T" },
     { id: "capital", label: "Capital", group: "POLICY", glyph: "$" }, { id: "data", label: "Data", group: "REFERENCE", glyph: "D" }, { id: "research", label: "Research", group: "REFERENCE", glyph: "↗" },
   ];
   const groups = [...new Set(nav.map((item) => item.group))];
-  return <div className="app-shell"><aside className="sidebar"><button className="brand" onClick={() => setView("home")}><span className="brand-mark"><i/><i/><i/></span><span><strong>CONVICTION</strong><small>ENGINE · V4</small></span></button><div className="side-state"><span>CURRENT REGIME</span><strong>{snapshot.state.posture}</strong><InfoTerm term={snapshot.state.code}><small>{snapshot.state.code} · warnings present</small></InfoTerm></div><nav>{groups.map((group) => <div className="nav-group" key={group}><span>{group}</span>{nav.filter((item) => item.group === group).map((item) => <button key={item.id} className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}><i>{item.glyph}</i>{item.label}{item.id === "data" && <b/>}</button>)}</div>)}</nav><button className="glossary-button" onClick={() => setGlossaryOpen(true)}><strong>Glossary</strong><small>Definitions and engine codes</small></button><div className="side-boundary"><span>ENGINE</span><strong>Evidence → regime</strong><i/><span>PORTFOLIO</span><strong>Regime → action</strong></div></aside><div className="workspace"><header className="topbar"><div className="mobile-brand">CE · V4</div><div className="snapshot"><InfoTerm term="Canonical"><span>Rule set v1.5</span></InfoTerm><i/>Evidence snapshot {fmtTime(snapshot.snapshot_at)}<i/><strong>Manual refresh only</strong></div><div className="top-actions"><button className="glossary-top" onClick={() => setGlossaryOpen(true)}>Glossary</button><span className={refreshError || stateError ? "system degraded" : "system"}><i/>{refreshError || stateError ? "DATA ISSUE" : "STATE HELD"}</span><button className="refresh-button" onClick={() => void refresh()} disabled={refreshing}>{refreshing ? "Refreshing evidence…" : "Refresh evidence"}</button></div></header><nav className="mobile-nav">{nav.map((item) => <button key={item.id} className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}>{item.label}</button>)}</nav><main className="content">{stateError && <div className="refresh-message error"><strong>State persistence issue.</strong> {stateError} Your last saved server state remains authoritative when available.</div>}{refreshError && <div className="refresh-message error"><strong>Collector issue.</strong> {refreshError} Prior verified observations remain untouched.</div>}{refreshNotice && <div className="refresh-message success"><strong>Evidence refresh finished.</strong> {refreshNotice}</div>}{view === "home" && <HomeView snapshot={snapshot} freshness={freshness} go={setView}/>} {view === "regime" && <RegimeView snapshot={snapshot} freshness={freshness} go={setView}/>} {view === "mania" && <ManiaView/>} {view === "conviction" && <ConvictionView snapshot={snapshot} positions={convictionPositions}/>} {view === "ira" && <IraPortfolioView portfolio={portfolio} importing={portfolioImporting} importMessage={portfolioImportMessage} importError={portfolioImportError} onImport={() => void runPortfolioImport()} onSelectPosition={setSelectedIraPosition}/>} {view === "perps" && <PerpsView data={hyperliquid} refreshing={hyperliquidRefreshing} onRefresh={() => void loadHyperliquid(true)} onConnect={(address) => void connectHyperliquid(address)}/>} {view === "trade-review" && <TradeReviewView/>} {view === "capital" && <CapitalView swvxx={swvxx} setSwvxx={setSwvxx} importedSwvxxPct={portfolio?.importedSwvxxPct}/>} {view === "data" && <DataView snapshot={snapshot} freshness={freshness} openSignal={setSelectedSignal} manualEntries={manualEntries} setManualEntries={setManualEntries} portfolioImporting={portfolioImporting} portfolioImportMessage={portfolioImportMessage} portfolioImportError={portfolioImportError} onPortfolioImport={() => void runPortfolioImport()}/>} {view === "research" && <ResearchView snapshot={snapshot} history={history}/>}</main></div>{selectedSignal && <SignalDrawer signal={selectedSignal} freshness={freshness.get(selectedSignal.signal_id) ?? "UNKNOWN"} onClose={() => setSelectedSignal(null)}/>} {glossaryOpen && <GlossaryPanel onClose={() => setGlossaryOpen(false)}/>}{selectedIraPosition && portfolio && <PortfolioPositionDetail snapshot={snapshot} portfolio={portfolio} position={selectedIraPosition} onClose={() => setSelectedIraPosition(null)} onPortfolioChange={setPortfolio}/>}</div>;
+  const collectorIssue = refreshError || snapshotError;
+
+  return <div className="app-shell"><aside className="sidebar"><button className="brand" onClick={() => setView("home")}><span className="brand-mark"><i/><i/><i/></span><span><strong>CONVICTION</strong><small>ENGINE · V4</small></span></button><div className="side-state"><span>CURRENT REGIME</span><strong>{snapshot.state.posture}</strong><InfoTerm term={snapshot.state.code}><small>{snapshot.state.code} · warnings present</small></InfoTerm></div><nav>{groups.map((group) => <div className="nav-group" key={group}><span>{group}</span>{nav.filter((item) => item.group === group).map((item) => <button key={item.id} className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}><i>{item.glyph}</i>{item.label}{item.id === "data" && <b/>}</button>)}</div>)}</nav><button className="glossary-button" onClick={() => setGlossaryOpen(true)}><strong>Glossary</strong><small>Definitions and engine codes</small></button><div className="side-boundary"><span>ENGINE</span><strong>Evidence → regime</strong><i/><span>PORTFOLIO</span><strong>Regime → action</strong></div></aside><div className="workspace"><header className="topbar"><div className="mobile-brand">CE · V4</div><div className="snapshot"><InfoTerm term="Canonical"><span>Rule set v1.5</span></InfoTerm><i/>Evidence snapshot {fmtTime(snapshot.snapshot_at)}<i/><strong>Manual refresh only</strong></div><div className="top-actions"><button className="glossary-top" onClick={() => setGlossaryOpen(true)}>Glossary</button><span className={collectorIssue || stateError ? "system degraded" : "system"}><i/>{collectorIssue || stateError ? "DATA ISSUE" : "STATE HELD"}</span><button className="refresh-button" onClick={() => void refresh()} disabled={refreshing}>{refreshing ? "Refreshing evidence…" : "Refresh evidence"}</button></div></header><nav className="mobile-nav">{nav.map((item) => <button key={item.id} className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}>{item.label}</button>)}</nav><main className="content">{stateError && <div className="refresh-message error"><strong>State persistence issue.</strong> {stateError} Your last saved server state remains authoritative when available.</div>}{collectorIssue && <div className="refresh-message error"><strong>Collector issue.</strong> {collectorIssue} Prior verified observations remain untouched.</div>}{refreshNotice && <div className="refresh-message success"><strong>Evidence refresh finished.</strong> {refreshNotice}</div>}{view === "home" && <HomeView snapshot={snapshot} freshness={freshness} go={setView} portfolioStatus={portfolioStatus} portfolio={portfolio} portfolioError={portfolioError} onRetryPortfolio={() => void retryPortfolio()} hyperliquidStatus={hyperliquidStatus} hyperliquid={hyperliquid} hyperliquidError={hyperliquidError}/>} {view === "regime" && <RegimeView snapshot={snapshot} freshness={freshness} go={setView}/>} {view === "mania" && <ManiaView/>} {view === "conviction" && <ConvictionView snapshot={snapshot} positions={convictionPositions}/>} {view === "ira" && <IraPortfolioView portfolio={portfolio} portfolioStatus={portfolioStatus} loadError={portfolioError} onRetryLoad={() => void retryPortfolio()} importing={portfolioImporting} importMessage={portfolioImportMessage} importError={portfolioImportError} onImport={() => void runPortfolioImport()} onSelectPosition={setSelectedIraPosition}/>} {view === "perps" && <PerpsView data={hyperliquid} status={hyperliquidStatus} error={hyperliquidError} refreshing={hyperliquidRefreshing} onRefresh={() => void refreshHyperliquid(true)} onConnect={(address) => void connectHyperliquid(address)}/>} {view === "trade-review" && <TradeReviewView/>} {view === "capital" && <CapitalView swvxx={swvxx} setSwvxx={setSwvxx} importedSwvxxPct={portfolio?.importedSwvxxPct}/>} {view === "data" && <DataView snapshot={snapshot} freshness={freshness} openSignal={setSelectedSignal} manualEntries={manualEntries} setManualEntries={setManualEntries} go={setView}/>} {view === "research" && <ResearchView snapshot={snapshot} history={history}/>}</main></div>{selectedSignal && <SignalDrawer signal={selectedSignal} freshness={freshness.get(selectedSignal.signal_id) ?? "UNKNOWN"} onClose={() => setSelectedSignal(null)}/>} {glossaryOpen && <GlossaryPanel onClose={() => setGlossaryOpen(false)}/>}{selectedIraPosition && portfolio && <PortfolioPositionDetail snapshot={snapshot} portfolio={portfolio} position={selectedIraPosition} onClose={() => setSelectedIraPosition(null)} onPortfolioChange={replacePortfolio}/>}</div>;
 }

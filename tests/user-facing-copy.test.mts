@@ -28,3 +28,14 @@ test("bundled user-facing copy contains no question-mark glyphs", () => {
   }
   assert.deepEqual(violations, []);
 });
+
+test("dashboard copy does not present unset household rates as operative policy", () => {
+  const dashboard = readFileSync(new URL("../components/Dashboard.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(dashboard, /ACTIVE PROFIT-SAVING RATE/);
+  assert.doesNotMatch(dashboard, /Below the 15% minimum/);
+  assert.doesNotMatch(dashboard, /CURRENT RATE/);
+  assert.match(dashboard, /Canon α not set/);
+  assert.match(dashboard, /cannot set a household saving rate without a Canon policy addendum/);
+  assert.match(dashboard, /ILLUSTRATIVE EXAMPLE · not account data/);
+  assert.match(dashboard, /HOUSEHOLD SAVING RATE/);
+});

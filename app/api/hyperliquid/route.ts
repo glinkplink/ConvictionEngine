@@ -2,14 +2,14 @@ import type { HyperliquidApiResponse } from "@/data/hyperliquid";
 import { getAppStateStore } from "@/db/app-state-store";
 import { normalizeHyperliquidAddress } from "@/lib/hyperliquid-client";
 import { refreshHyperliquidAccount } from "@/lib/hyperliquid-service";
-import { recordLiveSnapshotDecisions } from "@/lib/trade-review-service";
+import { recordHyperliquidJournalIfEnabled } from "@/lib/hyperliquid-journal";
 
 function environmentAddress(): string | null {
   const value = process.env.HL_MASTER_ADDRESS ?? process.env.HYPERLIQUID_MASTER_ADDRESS ?? process.env.HYPERLIQUID_WALLET_ADDRESS;
   return value?.trim() || null;
 }
 
-async function load(): Promise<HyperliquidApiResponse> {
+async function load(options: { recordJournal?: boolean } = {}): Promise<HyperliquidApiResponse> {
   const store = await getAppStateStore();
   const stored = await store.readHyperliquidState();
   const saved = stored.masterAddress.trim();
@@ -21,9 +21,9 @@ async function load(): Promise<HyperliquidApiResponse> {
     stored,
     store,
   });
-  if (result.status === "LIVE" && result.snapshot) {
+  if (options.recordJournal && result.status === "LIVE" && result.snapshot) {
     try {
-      await recordLiveSnapshotDecisions(result.snapshot);
+      await recordHyperliquidJournalIfEnabled(result.snapshot, true);
     } catch (error) {
       console.error("[conviction-engine] Decision Journal write failed:", error);
     }
@@ -39,9 +39,13 @@ export async function GET() {
   }
 }
 
-/** Manual refresh: still public Info API reads only. */
+/** Manual refresh: still public Info API reads only; journals Decision Journal entries on LIVE. */
 export async function POST() {
-  return GET();
+  try {
+    return Response.json(await load({ recordJournal: true }), { headers: { "cache-control": "no-store" } });
+  } catch (error) {
+    return Response.json({ error: error instanceof Error ? error.message : "Failed to load Hyperliquid account." }, { status: 500 });
+  }
 }
 
 export async function PATCH(request: Request) {
