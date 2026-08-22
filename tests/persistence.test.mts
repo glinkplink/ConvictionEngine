@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { GET, POST } from "../app/api/snapshots/route.ts";
 import { seedSnapshot } from "../data/canonical.ts";
+import { resetAppStateStore } from "../db/app-state-store.ts";
 import { closeSqliteConnection } from "../db/sqlite-connection.ts";
 import { getSnapshotStore, resetSnapshotStore } from "../db/snapshots-store.ts";
 
@@ -17,6 +18,7 @@ function withTempDb<T>(run: (dbPath: string) => Promise<T> | T): Promise<T> | T 
   process.env.CE_PERSISTENCE = "sqlite";
   process.env.CE_DB_PATH = dbPath;
   resetSnapshotStore();
+  resetAppStateStore();
   closeSqliteConnection();
   return run(dbPath);
 }
@@ -24,6 +26,7 @@ function withTempDb<T>(run: (dbPath: string) => Promise<T> | T): Promise<T> | T 
 function cleanupTempDb(dbPath: string) {
   closeSqliteConnection();
   resetSnapshotStore();
+  resetAppStateStore();
   fs.rmSync(path.dirname(dbPath), { recursive: true, force: true });
   if (originalPersistence === undefined) {
     delete process.env.CE_PERSISTENCE;

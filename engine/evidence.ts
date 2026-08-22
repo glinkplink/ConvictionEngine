@@ -9,6 +9,13 @@ export type CollectorAttempt = {
   detail: string;
 };
 
+export type ManualEvidenceReport = {
+  applied: number;
+  skipped_stale_or_older: number;
+  awaiting_verification: number;
+  details: string[];
+};
+
 export type RefreshReport = {
   checked_at: string;
   succeeded: number;
@@ -17,7 +24,11 @@ export type RefreshReport = {
   human_review: number;
   unchanged: number;
   attempts: CollectorAttempt[];
+  manual_evidence?: ManualEvidenceReport;
 };
+
+export const B2_SLOW_SIGNAL_IDS = [4, 7, 5] as const;
+export const B2_FAST_SIGNAL_IDS = [2, 3, 9] as const;
 
 export type ObservationStatus = "VALID" | "STALE" | "UNKNOWN";
 
@@ -78,4 +89,34 @@ export function freshnessFromObservationStatus(status: ObservationStatus): "LIVE
   if (status === "VALID") return "CURRENT";
   if (status === "STALE") return "STALE";
   return "UNKNOWN";
+}
+
+export type RetainedObservation = {
+  observed_at?: string;
+  checked_at?: string;
+  expires_at?: string;
+  effective_at: string;
+  retrieved_at: string;
+  cadence: string;
+  freshness?: string;
+  evidence_path?: EvidencePath;
+};
+
+export function evaluateRetainedObservationStatus(signal: RetainedObservation, now: string): ObservationStatus {
+  const observedAt = signal.observed_at || signal.effective_at;
+  const checkedAt = signal.checked_at || signal.retrieved_at;
+  if (!observedAt || Number.isNaN(new Date(observedAt).getTime())) return "UNKNOWN";
+  if (!checkedAt || Number.isNaN(new Date(checkedAt).getTime())) return "UNKNOWN";
+  if (isFutureObservation(observedAt, now)) return "UNKNOWN";
+  const expires = signal.expires_at && !Number.isNaN(new Date(signal.expires_at).getTime())
+    ? signal.expires_at
+    : expiresAt(checkedAt, signal.cadence);
+  return new Date(now).getTime() > new Date(expires).getTime() ? "STALE" : "VALID";
+}
+
+export function evidenceCanConfirmGate(signal: RetainedObservation | undefined, now: string): boolean {
+  if (!signal) return false;
+  if (signal.freshness === "UNKNOWN" || signal.freshness === "MANUAL") return false;
+  if (signal.evidence_path === "NOT_IMPLEMENTED") return false;
+  return evaluateRetainedObservationStatus(signal, now) === "VALID";
 }

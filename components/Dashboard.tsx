@@ -13,6 +13,7 @@ import { iraViewMode } from "@/lib/ira-view-mode";
 import type { HydrationStatus } from "@/lib/ira-view-mode";
 import { useAppHydration } from "@/lib/use-app-hydration";
 import { decidePosition, type PortfolioPosition } from "@/engine/conviction";
+import type { RefreshReport } from "@/engine/evidence";
 import type { HyperliquidApiResponse, HyperliquidOrder, HyperliquidPosition } from "@/data/hyperliquid";
 import { normalizeManualEvidence, type ManualEvidenceEntry } from "@/manual-evidence/model";
 
@@ -309,7 +310,8 @@ function ManualEvidenceInbox({ signals, entries, setEntries }: { signals: Signal
 }
 
 function RefreshReportCard({ report }: { report: RefreshReport }) {
-  return <article className="refresh-report"><div><span className="eyebrow">LAST MANUAL REFRESH</span><h2>Partial refresh report</h2><p>{fmtTime(report.checked_at)}</p></div><dl><div><dt>Succeeded</dt><dd>{report.succeeded}</dd></div><div><dt>Failed</dt><dd>{report.failed}</dd></div><div><dt>Unavailable</dt><dd>{report.unavailable}</dd></div><div><dt>Human review</dt><dd>{report.human_review}</dd></div><div><dt>Signals unchanged</dt><dd>{report.unchanged}</dd></div></dl><details><summary>Collector-by-collector record</summary><ul>{report.attempts.map((attempt, index) => <li key={`${attempt.collector}-${index}`}><Pill>{attempt.status}</Pill><strong>{attempt.collector}</strong><span>{attempt.detail}</span></li>)}</ul></details></article>;
+  const manual = report.manual_evidence;
+  return <article className="refresh-report"><div><span className="eyebrow">LAST MANUAL REFRESH</span><h2>Partial refresh report</h2><p>{fmtTime(report.checked_at)}</p></div><dl><div><dt>Succeeded</dt><dd>{report.succeeded}</dd></div><div><dt>Failed</dt><dd>{report.failed}</dd></div><div><dt>Unavailable</dt><dd>{report.unavailable}</dd></div><div><dt>Human review</dt><dd>{report.human_review}</dd></div><div><dt>Signals unchanged</dt><dd>{report.unchanged}</dd></div></dl>{manual && <p className="section-intro">Verified evidence: {manual.applied} applied · {manual.skipped_stale_or_older} skipped as stale or older · {manual.awaiting_verification} awaiting verification.</p>}{manual?.details.length ? <ul>{manual.details.map((detail) => <li key={detail}>{detail}</li>)}</ul> : null}<details><summary>Collector-by-collector record</summary><ul>{report.attempts.map((attempt, index) => <li key={`${attempt.collector}-${index}`}><Pill>{attempt.status}</Pill><strong>{attempt.collector}</strong><span>{attempt.detail}</span></li>)}</ul></details></article>;
 }
 
 function DataView({ snapshot, freshness, openSignal, manualEntries, setManualEntries, go }: { snapshot: Snapshot; freshness: Map<number, EffectiveFreshness>; openSignal: (signal: Signal) => void; manualEntries: ManualEvidenceEntry[]; setManualEntries: (entries: ManualEvidenceEntry[]) => void; go: (view: View) => void }) {

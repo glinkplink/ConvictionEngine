@@ -6,10 +6,12 @@ import { fetchFredSeries, type FredSeries } from "@/collectors/fred";
 import { fetchYahooDaily, type MarketSeries } from "@/collectors/market";
 import { collectorRegistry } from "@/collectors/registry";
 import { canonicalRules, seedSnapshot, type Signal, type Snapshot } from "@/data/canonical";
+import { getAppStateStore } from "@/db/app-state-store";
 import { getSnapshotStore } from "@/db/snapshots-store";
-import { expiresAt, type CollectorAttempt } from "@/engine/evidence";
+import { expiresAt, type CollectorAttempt, type ManualEvidenceReport } from "@/engine/evidence";
 import { applyCanonicalTransition } from "@/engine/macro";
-import { copyForwardSnapshot } from "@/engine/snapshot";
+import { mergeVerifiedManualEvidence } from "@/engine/manual-evidence-merge";
+import { copyForwardSnapshot, rebuildSnapshotDerivedFields } from "@/engine/snapshot";
 
 function percentChange(series: MarketSeries) {
   return series.previous ? ((series.latest / series.previous) - 1) * 100 : 0;
@@ -126,12 +128,38 @@ async function collect(previous: Snapshot): Promise<Snapshot> {
     updatedSignals.add(6);
   }
 
+  const emptyManual: ManualEvidenceReport = { applied: 0, skipped_stale_or_older: 0, awaiting_verification: 0, details: [] };
+  let manualReport = emptyManual;
+  try {
+    const appStateStore = await getAppStateStore();
+    await appStateStore.ensureSchema();
+    const appState = await appStateStore.readState();
+    const merged = mergeVerifiedManualEvidence(next, appState.manual_evidence, checkedAt);
+    attempts.push(...merged.attempts);
+    merged.updatedSignals.forEach((signalId) => updatedSignals.add(signalId));
+    manualReport = {
+      applied: merged.applied,
+      skipped_stale_or_older: merged.skipped_stale_or_older,
+      awaiting_verification: merged.awaiting_verification,
+      details: merged.details,
+    };
+  } catch {
+    attempts.push({
+      collector: "Manual evidence inbox",
+      signal_ids: [],
+      status: "UNAVAILABLE",
+      checked_at: checkedAt,
+      detail: "Application state was unavailable; verified inbox entries were not merged.",
+    });
+  }
+
+  rebuildSnapshotDerivedFields(next, previous);
   const transition = applyCanonicalTransition(next);
   next.what_changed = [
     ...next.what_changed.slice(0, 4),
     ...(transition.changed ? [{ kind: "worse" as const, text: `Canonical transition confirmed through the ${transition.path} path.` }] : [{ kind: "neutral" as const, text: `No deterministic state change: ${next.state.code} remains controlling.` }]),
   ];
-  const humanReview = collectorRegistry.filter((entry) => entry.currentRefreshMethod === "Human verification").length;
+  const humanReview = collectorRegistry.filter((entry) => entry.currentRefreshMethod === "Human verification").length + manualReport.awaiting_verification;
   const unavailable = collectorRegistry.filter((entry) => entry.currentRefreshMethod === "Not implemented").length + attempts.filter((attempt) => attempt.status === "UNAVAILABLE").length;
   next.refresh_report = {
     checked_at: checkedAt,
@@ -141,13 +169,8 @@ async function collect(previous: Snapshot): Promise<Snapshot> {
     human_review: humanReview,
     unchanged: 14 - updatedSignals.size,
     attempts,
+    manual_evidence: manualReport,
   };
-  next.data_quality.live = next.signals.filter((signal) => signal.freshness === "LIVE").length;
-  next.data_quality.current = next.signals.filter((signal) => signal.freshness === "CURRENT").length;
-  next.data_quality.stale = next.signals.filter((signal) => signal.freshness === "STALE").length;
-  next.data_quality.unknown = next.signals.filter((signal) => signal.freshness === "UNKNOWN").length;
-  next.data_quality.manual = next.signals.filter((signal) => signal.freshness === "MANUAL").length;
-  next.data_quality.coverage_pct = Math.round(next.signals.filter((signal) => signal.coverage === "FULL" && ["LIVE", "CURRENT"].includes(signal.freshness)).length / next.signals.length * 100);
   return next;
 }
 
