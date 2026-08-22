@@ -78,8 +78,8 @@ function effectiveFreshness(signal: Signal, now: number): EffectiveFreshness {
   return hours > stale ? "STALE" : hours > aging ? "AGING" : "FRESH";
 }
 
-function Pill({ children, tone }: { children: React.ReactNode; tone?: string }) {
-  return <span className={`pill pill-${tone ?? toneFor(String(children))}`}>{children}</span>;
+function Pill({ children, tone, title }: { children: React.ReactNode; tone?: string; title?: string }) {
+  return <span className={`pill pill-${tone ?? toneFor(String(children))}`} title={title}>{children}</span>;
 }
 
 function InfoTerm({ term, children }: { term: string; children?: React.ReactNode }) {
@@ -159,9 +159,9 @@ function PortfolioPolicy({ snapshot }: { snapshot: Snapshot }) {
     { icon: "+", title: "ADD SELECTIVELY", status: "PERMITTED", text: "Only highest-conviction setups with fresh evidence.", tone: "cyan" },
     { icon: "×", title: "AVOID MARGINAL RISK", status: "ACTIVE", text: "Avoid weak financing, poor structures, and fragile instruments.", tone: "amber" },
     { icon: "$", title: "SAVE PROFITS", status: "UNSET", text: "Move winning profit into the permanent reserve when household policy is set.", tone: "green" },
-    { icon: "↗", title: "B2 PLAN", status: "READY · NOT TRIGGERED", text: "Prepare the sale ladder; do not execute it early.", tone: "purple" },
+    { icon: "↗", title: "B2 PLAN", status: "NOT TRIGGERED", statusTitle: "Ready but not triggered", text: "Prepare the sale ladder; do not execute it early.", tone: "purple" },
   ];
-  return <article className="policy-hero"><div className="policy-hero-heading"><div><span className="eyebrow">CURRENT PORTFOLIO POSTURE</span><h1>{headline}</h1></div><Pill tone={deRisk ? "red" : "green"}>{deRisk ? "Macro override" : "Portfolio-wide policy"}</Pill></div><p className="policy-summary">{summary}</p><div className="parallel-rules">{rules.map((rule) => <section key={rule.title} className={`policy-rule rule-${rule.tone}`}><div><span className={`rule-icon tone-${rule.tone}`}>{rule.icon}</span><Pill tone={rule.tone}>{rule.status}</Pill></div><h3>{rule.title}</h3><p>{rule.text}</p></section>)}</div></article>;
+  return <article className="policy-hero"><div className="policy-hero-heading"><div><span className="eyebrow">CURRENT PORTFOLIO POSTURE</span><h1>{headline}</h1></div><Pill tone={deRisk ? "red" : "green"}>{deRisk ? "Macro override" : "Portfolio-wide policy"}</Pill></div><p className="policy-summary">{summary}</p><div className="parallel-rules">{rules.map((rule) => <section key={rule.title} className={`policy-rule rule-${rule.tone}`}><div><span className={`rule-icon tone-${rule.tone}`}>{rule.icon}</span><Pill tone={rule.tone} title={"statusTitle" in rule ? String(rule.statusTitle) : undefined}>{rule.status}</Pill></div><h3>{rule.title}</h3><p>{rule.text}</p></section>)}</div></article>;
 }
 
 function HomeView({
