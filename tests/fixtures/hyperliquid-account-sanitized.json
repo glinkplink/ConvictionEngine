@@ -1,6 +1,16 @@
 {
   "master": "0x1111111111111111111111111111111111111111",
   "subaccount": "0x2222222222222222222222222222222222222222",
+  "userAbstraction": "unifiedAccount",
+  "spotStates": {
+    "master": {"balances": [
+      {"coin": "USDC", "token": 0, "total": "2000", "hold": "100", "entryNtl": "0"},
+      {"coin": "PURR", "token": 1, "total": "2000", "hold": "0", "entryNtl": "1234.56"},
+      {"coin": "HYPE", "token": 150, "total": "10", "hold": "0", "entryNtl": "50"},
+      {"coin": "CATBAL", "token": 76, "total": "8", "hold": "0", "entryNtl": "40"}
+    ]},
+    "subaccount": {"balances": []}
+  },
   "perpDexs": [null, {"name": "xyz", "fullName": "XYZ perp DEX"}],
   "subAccounts": [{"name": "Research", "subAccountUser": "0x2222222222222222222222222222222222222222", "master": "0x1111111111111111111111111111111111111111", "clearinghouseState": {"marginSummary": {"accountValue": "0.0", "totalNtlPos": "0.0", "totalRawUsd": "0.0", "totalMarginUsed": "0.0"}, "crossMarginSummary": {"accountValue": "0.0", "totalNtlPos": "0.0", "totalRawUsd": "0.0", "totalMarginUsed": "0.0"}, "crossMaintenanceMarginUsed": "0.0", "withdrawable": "0.0", "assetPositions": [], "time": 1735689600000}}],
   "states": {

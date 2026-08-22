@@ -2,6 +2,7 @@ import {
   HYPERLIQUID_CANDLE_INTERVALS,
   type HyperliquidAccount,
   type HyperliquidAccountSnapshot,
+  type HyperliquidAccountSummary,
   type HyperliquidCandle,
   type HyperliquidCandleInterval,
   type HyperliquidDex,
@@ -15,6 +16,7 @@ import {
   type HyperliquidOrder,
   type HyperliquidOrderKind,
   type HyperliquidPosition,
+  type HyperliquidSpotUsdc,
 } from "@/data/hyperliquid";
 
 const INFO_URL = "https://api.hyperliquid.xyz/info";
@@ -161,6 +163,23 @@ function normalizeHistory(raw: unknown): HyperliquidHistory {
     dayPnl: value("day"), weekPnl: value("week"), monthPnl: value("month"), allTimePnl: value("allTime"),
     perpDayPnl: value("perpDay"), perpWeekPnl: value("perpWeek"), perpMonthPnl: value("perpMonth"), perpAllTimePnl: value("perpAllTime"),
   };
+}
+
+function isUnifiedAbstraction(value: unknown): boolean {
+  return value === "unifiedAccount" || value === "portfolioMargin";
+}
+
+function normalizeUsdc(raw: unknown, accountId: string): HyperliquidSpotUsdc {
+  const state = asRecord(raw, "spot clearinghouse state");
+  const balances = asArray(state.balances, "spot balances");
+  for (const entry of balances) {
+    const balance = asRecord(entry, "spot balance");
+    if (stringOrNull(balance.coin) !== "USDC" && numberOrNull(balance.token) !== 0) continue;
+    const total = numberOrNull(balance.total) ?? 0;
+    const hold = numberOrNull(balance.hold) ?? 0;
+    return { accountId, coin: "USDC", total, available: total - hold };
+  }
+  return { accountId, coin: "USDC", total: 0, available: 0 };
 }
 
 function normalizeState(raw: unknown): RawState {
@@ -349,6 +368,14 @@ export class HyperliquidClient {
     return normalizeHistory(await this.info({ type: "portfolio", user: normalizeHyperliquidAddress(address) }));
   }
 
+  async getUserAbstraction(address: string): Promise<unknown> {
+    return this.info({ type: "userAbstraction", user: normalizeHyperliquidAddress(address) });
+  }
+
+  async getSpotUsdc(address: string, accountId: string): Promise<HyperliquidSpotUsdc> {
+    return normalizeUsdc(await this.info({ type: "spotClearinghouseState", user: normalizeHyperliquidAddress(address) }), accountId);
+  }
+
   async getMarketContexts(dex = ""): Promise<Map<string, HyperliquidMarketContext>> {
     return normalizeContexts(await this.info({ type: "metaAndAssetCtxs", dex }), dex);
   }
@@ -386,11 +413,18 @@ export class HyperliquidClient {
 
   async getAccountSnapshot(masterAddress: string): Promise<HyperliquidAccountSnapshot> {
     const [accounts, dexes] = await Promise.all([this.getAccounts(masterAddress), this.getPerpDexes()]);
-    const states = await Promise.allSettled(accounts.flatMap((account) => dexes.map(async (dex) => ({ account, dex, state: await this.getAccountState(account.address, dex.id) }))));
+    const [states, equitySettled] = await Promise.all([
+      Promise.allSettled(accounts.flatMap((account) => dexes.map(async (dex) => ({ account, dex, state: await this.getAccountState(account.address, dex.id) })))),
+      Promise.allSettled(accounts.map(async (account) => ({ accountId: account.id, abstraction: await this.getUserAbstraction(account.address), spot: await this.getSpotUsdc(account.address, account.id) }))),
+    ]);
     const successfulStates = states.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
     if (!successfulStates.length) throw new HyperliquidApiError("Hyperliquid returned no usable account state.");
-    const skippedRequests = states.flatMap((result) => result.status === "rejected" ? [result.reason instanceof Error ? result.reason.message : "Account-state request failed"] : []);
+    const skippedRequests = [
+      ...states.flatMap((result) => result.status === "rejected" ? [result.reason instanceof Error ? result.reason.message : "Account-state request failed"] : []),
+      ...equitySettled.flatMap((result) => result.status === "rejected" ? [result.reason instanceof Error ? result.reason.message : "Spot-balance request failed"] : []),
+    ];
     if (skippedRequests.length) throw new HyperliquidApiError("Hyperliquid account state is incomplete; retaining the last complete snapshot.");
+    const equity = equitySettled.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
     const activeStateKeys = new Set(successfulStates.filter(({ state }) => state.positions.some(({ position }) => numberOrNull(position.szi) !== 0)).map(({ account, dex }) => `${account.id}:${dex.id}`));
     const activeDexes = [...new Set(successfulStates.filter(({ account, dex }) => activeStateKeys.has(`${account.id}:${dex.id}`)).map(({ dex }) => dex.id))];
     const contextsSettled = await Promise.allSettled(activeDexes.map(async (dex) => [dex, await this.getMarketContexts(dex)] as const));
@@ -428,10 +462,27 @@ export class HyperliquidClient {
       const normalized = normalizePosition({ raw: position, account, dex: dex.id, accountValue: state.accountValue, context: contexts.get(marketId(dex.id, String(position.coin ?? ""))), orders: ordersByState.get(`${account.id}:${dex.id}`) ?? [], fills: fillsByAccount.get(account.id) ?? [] });
       return normalized ? [normalized] : [];
     }));
+    const abstractionByAccount = new Map(equity.map((item) => [item.accountId, item.abstraction]));
+    const spotUsdc = equity.map((item) => item.spot);
+    const accountSummaries: HyperliquidAccountSummary[] = accounts.map((account) => {
+      const native = accountStates.find((state) => state.accountId === account.id && state.dex === "");
+      const accountPositions = positions.filter((position) => position.accountId === account.id);
+      const nativePnl = sum(accountPositions.filter((position) => !position.dex).map((position) => position.unrealizedPnl));
+      const usdc = spotUsdc.find((item) => item.accountId === account.id);
+      const unified = isUnifiedAbstraction(abstractionByAccount.get(account.id));
+      return {
+        accountId: account.id,
+        accountValue: unified ? (usdc?.total ?? 0) + nativePnl : (native?.accountValue ?? 0),
+        totalNotional: sum(accountStates.filter((state) => state.accountId === account.id).map((state) => state.totalNotional)),
+        totalMarginUsed: sum(accountStates.filter((state) => state.accountId === account.id).map((state) => state.totalMarginUsed)),
+        withdrawable: unified ? (usdc?.available ?? 0) : (native?.withdrawable ?? 0),
+        openPositions: accountPositions.length,
+      };
+    });
     return {
       version: "hyperliquid-account-snapshot/1", source: "HYPERLIQUID", masterAddress: normalizeHyperliquidAddress(masterAddress), refreshedAt: new Date().toISOString(),
-      accounts, dexes, accountStates, positions, histories,
-      overview: { accountValue: sum(accountStates.map((state) => state.accountValue)), totalNotional: sum(accountStates.map((state) => state.totalNotional)), totalMarginUsed: sum(accountStates.map((state) => state.totalMarginUsed)), withdrawable: sum(accountStates.map((state) => state.withdrawable)), unrealizedPnl: sum(positions.map((position) => position.unrealizedPnl)), openPositions: positions.length },
+      accounts, dexes, accountStates, accountSummaries, spotUsdc, positions, histories,
+      overview: { accountValue: sum(accountSummaries.map((item) => item.accountValue)), totalNotional: sum(accountStates.map((state) => state.totalNotional)), totalMarginUsed: sum(accountStates.map((state) => state.totalMarginUsed)), withdrawable: sum(accountSummaries.map((item) => item.withdrawable)), unrealizedPnl: sum(positions.map((position) => position.unrealizedPnl)), openPositions: positions.length },
       diagnostics: { dexesChecked: dexes.map((dex) => dex.id || "standard"), skippedRequests },
     };
   }

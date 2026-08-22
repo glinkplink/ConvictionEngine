@@ -19,6 +19,8 @@ function fixtureFetch(overrides: Partial<Record<string, unknown>> = {}) {
     let payload: unknown;
     if (key === "userRole") payload = { role: "user" };
     else if (key === "subAccounts") payload = fixture.subAccounts;
+    else if (key === "userAbstraction") payload = fixture.userAbstraction;
+    else if (key === "spotClearinghouseState") payload = body.user === fixture.master ? fixture.spotStates.master : fixture.spotStates.subaccount;
     else if (key === "perpDexs") payload = fixture.perpDexs;
     else if (key === "clearinghouseState") payload = fixture.states[stateKey(body.user, body.dex)];
     else if (key === "metaAndAssetCtxs") payload = fixture.contexts[body.dex || "standard"];
@@ -47,6 +49,30 @@ test("normalizes long, short, subaccount, standard, and HIP-3 positions without 
   assert.equal(sol.recentFills.length, 1);
   assert.equal(snapshot.overview.openPositions, 3);
   assert.equal(snapshot.histories[`master:${fixture.master}`].perpDayPnl, 20);
+});
+
+test("unified-account overview uses USDC equity, not summed HIP-3 DEX clearinghouse balances", async () => {
+  const snapshot = await new HyperliquidClient(fixtureFetch()).getAccountSnapshot(fixture.master);
+  assert.equal(snapshot.overview.accountValue, 2000);
+  assert.equal(snapshot.overview.withdrawable, 1900);
+  assert.equal(snapshot.overview.unrealizedPnl, 5);
+  assert.equal(snapshot.overview.openPositions, 3);
+  assert.ok(snapshot.spotUsdc);
+  assert.ok(snapshot.spotUsdc.every((item) => item.coin === "USDC"));
+  assert.equal(snapshot.spotUsdc.find((item) => item.accountId === `master:${fixture.master}`)?.total, 2000);
+  assert.equal(snapshot.spotUsdc.find((item) => item.accountId === `master:${fixture.master}`)?.available, 1900);
+  assert.ok(snapshot.accountSummaries);
+  const masterSummary = snapshot.accountSummaries.find((item) => item.accountId === `master:${fixture.master}`);
+  assert.equal(masterSummary?.accountValue, 2000);
+  assert.equal(masterSummary?.withdrawable, 1900);
+});
+
+test("standard-account overview uses native perp balances and still ignores HIP-3 DEX equity", async () => {
+  const snapshot = await new HyperliquidClient(fixtureFetch({ userAbstraction: false })).getAccountSnapshot(fixture.master);
+  assert.equal(snapshot.overview.accountValue, 1000);
+  assert.equal(snapshot.overview.withdrawable, 850);
+  assert.equal(snapshot.overview.unrealizedPnl, 5);
+  assert.equal(snapshot.positions.length, 3);
 });
 
 test("handles an empty account and keeps multiple DEX discovery intact", async () => {

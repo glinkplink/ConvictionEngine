@@ -43,7 +43,14 @@ subaccounts use the `subAccountUser` address returned by Hyperliquid for every
 subsequent account query. The adapter never substitutes an agent wallet.
 
 Each account is queried across the standard perp DEX and every DEX named by
-`perpDexs`. A position preserves all of:
+`perpDexs` so HIP-3 **positions** keep a namespaced market identity. Overview
+equity does **not** sum HIP-3 DEX clearinghouse balances. Unified and
+portfolio-margin accounts use `spotClearinghouseState` USDC `total` plus native
+perp unrealized P/L as portfolio value, and USDC `total - hold` as
+withdrawable. Non-USDC spot tokens are ignored. Standard-mode accounts use the
+native (empty-string DEX) clearinghouse only.
+
+A position preserves all of:
 
 - account identity and name;
 - DEX;
@@ -107,8 +114,9 @@ append-only collector can retain their history without changing
 ## Known limitations
 
 - Polling is HTTP, not WebSocket, so numbers can move between refreshes.
-- Portfolio P/L history is retained per actual account; overview account values
-  are aggregated only with the full account/DEX breakdown shown alongside.
+- Portfolio P/L history is retained per actual account. Overview portfolio value
+  and withdrawable use unified USDC equity rather than summed HIP-3 DEX
+  clearinghouse states.
 - The current page queries open orders for DEX/account pairs with non-zero
   positions, because the page is an open-position risk surface rather than an
   order-entry blotter.

@@ -120,6 +120,22 @@ export type HyperliquidDexAccountState = {
   positions: number;
 };
 
+export type HyperliquidSpotUsdc = {
+  accountId: string;
+  coin: "USDC";
+  total: number;
+  available: number;
+};
+
+export type HyperliquidAccountSummary = {
+  accountId: string;
+  accountValue: number;
+  totalNotional: number;
+  totalMarginUsed: number;
+  withdrawable: number;
+  openPositions: number;
+};
+
 export type HyperliquidHistory = {
   dayPnl: number | null;
   weekPnl: number | null;
@@ -139,6 +155,8 @@ export type HyperliquidAccountSnapshot = {
   accounts: HyperliquidAccount[];
   dexes: HyperliquidDex[];
   accountStates: HyperliquidDexAccountState[];
+  accountSummaries?: HyperliquidAccountSummary[];
+  spotUsdc?: HyperliquidSpotUsdc[];
   positions: HyperliquidPosition[];
   histories: Record<string, HyperliquidHistory>;
   overview: {
