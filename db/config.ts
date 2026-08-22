@@ -4,7 +4,7 @@ import path from "node:path";
 
 export type PersistenceMode = "sqlite" | "d1";
 
-const DEFAULT_DB_RELATIVE = path.join("data", "conviction-engine", "db", "conviction.sqlite");
+export const DEFAULT_DB_PATH = "/home/q/Documents/Data/conviction-engine-v4/db/conviction.sqlite";
 
 function expandHome(value: string): string {
   if (value === "~") {
@@ -21,7 +21,7 @@ export function resolveDbPath(): string {
   if (configured) {
     return path.resolve(expandHome(configured));
   }
-  return path.join(os.homedir(), ...DEFAULT_DB_RELATIVE.split("/"));
+  return DEFAULT_DB_PATH;
 }
 
 export function getPersistenceMode(): PersistenceMode {

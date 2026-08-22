@@ -6,6 +6,15 @@ import * as schema from "./schema";
 let sqlite: Database.Database | null = null;
 let db: BetterSQLite3Database<typeof schema> | null = null;
 let activeDbPath: string | null = null;
+let loggedDbPath: string | null = null;
+
+function logDbPath(dbPath: string): void {
+  if (loggedDbPath === dbPath) {
+    return;
+  }
+  loggedDbPath = dbPath;
+  console.info(`[conviction-engine] SQLite database: ${dbPath}`);
+}
 
 export function getSqliteDatabase(): Database.Database {
   const dbPath = resolveDbPath();
@@ -18,6 +27,7 @@ export function getSqliteDatabase(): Database.Database {
     db = null;
   }
   ensureDbParentDirectory(dbPath);
+  logDbPath(dbPath);
   sqlite = new Database(dbPath);
   activeDbPath = dbPath;
   return sqlite;
@@ -36,5 +46,6 @@ export function closeSqliteConnection(): void {
     sqlite = null;
     db = null;
     activeDbPath = null;
+    loggedDbPath = null;
   }
 }
