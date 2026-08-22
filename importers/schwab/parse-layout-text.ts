@@ -198,20 +198,15 @@ function parseOptionBlock(
     return { holding: null, next: i, ignored: 1 };
   }
 
-  let quantity: number;
-  let currentPrice: number;
-  let marketValue: number;
-  let averageCost: number;
-
   const qtyMatch = dataLine.match(/\d{2}\/\d{2}\/\d{4}\s+([\d,.]+)/);
   const monies = extractMoneyValues(dataLine);
   if (!qtyMatch || monies.length < 3) {
     return { holding: null, next: i, ignored: 1 };
   }
-  quantity = parseMoney(qtyMatch[1]);
-  currentPrice = monies[0];
-  marketValue = monies[1];
-  averageCost = monies[2];
+  const quantity = parseMoney(qtyMatch[1]);
+  const currentPrice = monies[0];
+  const marketValue = monies[1];
+  const averageCost = monies[2];
 
   const unrealizedPnl = marketValue - averageCost;
   const unrealizedPnlPct = averageCost > 0 ? (unrealizedPnl / averageCost) * 100 : null;

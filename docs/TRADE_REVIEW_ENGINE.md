@@ -1,84 +1,58 @@
 # Trade Review Engine
 
-## Purpose and boundary
+Trade Review is the deterministic process-learning layer for the sealed Perps sleeve. It uses one strategy evaluator for live decisions and historical replay. It never executes orders, calls an LLM, infers intent from P/L, or converts missing evidence into compliance.
 
-Trade Review is Conviction Engine's deterministic Perps process-review layer. It evaluates observed actions against versioned CE recommendations recorded at the time. It does not infer intent from P/L, use an LLM, or edit `PERP_STRATEGY_CANON.md`.
+## Evidence modes
 
-```text
-Hyperliquid fills + stored CE recommendations
-  -> deterministic campaign reconstruction
-  -> reason codes and fixed values
-  -> persisted review
-  -> fixed UI templates
+| Mode | Evidence |
+|---|---|
+| `CONTEMPORANEOUS` | An immutable, direction-matched CE decision was valid before every material action. |
+| `RECONSTRUCTED` | The versioned strategy was replayed at each action using only candles closed by that timestamp, and minimum rule coverage was met. |
+| `PARTIAL_RECONSTRUCTED` | Causal replay was possible, but open policy, missing data, or pre-coverage origin prevented a full letter grade. |
+| `NOT_GRADABLE` | There was not enough data for meaningful causal replay. |
+
+No contemporaneous recommendation is required for reconstructed review. It is only required for the highest-confidence contemporaneous label.
+
+## Campaign and event model
+
+A campaign is exact `account + market + side`. Fill `startPosition`, fill side, and size reconstruct `ENTRY`, `ADD`, `PARTIAL`, `EXIT`, and reversals. A non-zero first observed position marks the campaign as beginning before fill coverage.
+
+Every material event receives its own market snapshot and strategy evaluation. The campaign result aggregates those event reviews; campaign P/L is not an input to compliance.
+
+## Coverage and grades
+
+Every rule family is one of:
+
+`GRADED_COMPLIANT`, `GRADED_DEVIATION`, `POLICY_OPEN`, `DATA_MISSING`, `IMPLEMENTATION_MISSING`, or `NOT_APPLICABLE`.
+
+Missing categories never count as compliant. A letter grade requires at least 50% of applicable rule families to be graded. Below that threshold, the UI shows `PARTIAL REVIEW`; it does not display a misleading letter.
+
+Current `ce-perps-v1` deliberately leaves HTF classification, ATR/no-chase thresholds, swing acceptance, R:R, partial requirements, runner exits, risk caps, and macro mapping open in the Canon. Historical replay records causal market features now, but those families remain `POLICY_OPEN` until a versioned policy decision exists.
+
+## Outcome classes
+
+- `VALID_LOSS`
+- `COMPLIANT_WIN`
+- `PROCESS_VIOLATION_PROFITABLE_OUTCOME`
+- `PROCESS_VIOLATION_LOSING_OUTCOME`
+
+Only fully gradeable reviews receive these classifications. Partial reviews keep outcome and process coverage separate.
+
+## Versioning and persistence
+
+Fills, candles, decisions, links, and reviews are distinct persisted objects. `trade_reviews_v2` is append-only and keyed by strategy version, review-engine version, and a deterministic input fingerprint, so recomputing `ce-perps-v2` does not overwrite `ce-perps-v1`.
+
+Run:
+
+```bash
+npm run trade-review:replay
+npm run trade-review:verify
 ```
 
-Observed fills, recorded recommendations, and review conclusions are separate persisted objects. A later result never rewrites the action or recommendation that existed at the time.
+The first command fetches missing public candle windows, persists them, replays every stored campaign, and prints exact coverage. Add `-- --no-fetch` to recompute only from persisted candles.
 
-## Campaign reconstruction
+## Analytics
 
-A campaign is one account + exact Hyperliquid market identity + direction. It starts when a fill changes a signed position from flat to long or short and ends when it returns to flat or reverses. Entries, adds, partials, exits, and reversals derive from Hyperliquid `startPosition`, fill side, and size.
+The dashboard aggregates deviations and strengths only from rule-eligible samples. MAE/MFE use campaign-period 15-minute candles; percentage and ATR normalization are shown where defensible. R normalization is withheld without a historical stop-distance risk unit. Process leak remains null unless a rule-defined counterfactual genuinely traded inside its valid window.
 
-When the first available fill has a non-zero `startPosition`, the engine marks the campaign as starting before coverage. It remains partial rather than being falsely presented as a complete thesis. HIP-3 market names remain namespaced; the importer does not associate a closed fill with a current lookalike symbol.
-
-## Historical coverage
-
-The importer uses the official `userFills` newest page plus one `userFillsByTime` page immediately before it. Each response is capped at 2,000 fills, so V1 imports at most two pages per discovered master/subaccount. A full older page is recorded as partial coverage, not all-time history.
-
-Hyperliquid retains only the newest 10,000 fills through the timed endpoint. Historical orders are a separate capped endpoint and are not used as a stand-in for stop-change history. The adapter has candle access, but V1 does not persist campaign-period candles.
-
-## Contemporary versus reconstructed review
-
-`CONTEMPORANEOUS` requires every material campaign action to match a stored CE recommendation with one strategy version. These campaigns can receive a process grade.
-
-`RECONSTRUCTED` means fills were rebuilt after the fact. Without a stored recommendation, state, stop, risk policy, and market state, it cannot prove compliance or non-compliance. It displays `INSUFFICIENT HISTORICAL CONTEXT` and `NOT GRADED`.
-
-## Recommendation record
-
-The future recommendation engine writes an immutable structured record with account/market identity, strategy version, timestamp and expiry, official action, setup class, entry zone, structural stop, risk values where adopted, macro state, reason codes, and response window. Missing values stay missing; the review never substitutes generic 1%/2% risk or ATR assumptions.
-
-## V1 deterministic taxonomy
-
-| Classification | Required evidence |
-|---|---|
-| `CHASED_ENTRY` / `CHASED_ADD` | Entry/add against `HOLD / NO ADD`, `HOLD / ADD BLOCKED`, or outside a stored `BID RETEST` zone |
-| `ADDED_WITHOUT_REPAIR` | Add plus stored `STRUCTURAL_REPAIR_REQUIRED` reason code |
-| `IGNORED_INVALIDATION` | Stored `EXIT / INVALIDATED` and no campaign exit inside its response window |
-| `VALID_STRUCTURAL_ENTRY` | Entry/add follows stored `ADD NOW` or `MOMENTUM ADD` context |
-| `GOOD_RETEST_ENTRY` / `GOOD_SWEEP_RECLAIM_ENTRY` | Stored setup class plus compliant entry/add |
-| `GOOD_RISK_CONTROL` | Stored action includes a structural stop and entry-risk value |
-| `GOOD_PARTIAL` / `RESPECTED_INVALIDATION` | Matching stored `TAKE PARTIAL` or `EXIT / INVALIDATED` action |
-| `VALID_LOSS` | Full recommendation coverage, no deviations, closed negative-result campaign |
-
-The model reserves the full Canon taxonomy, including stop-tightening, risk, R:R, runner, HTF, macro-veto, and protection classes. V1 does not emit them until the Canon's open numeric rules and required historical observations exist.
-
-## Grade, adherence, and strategy health
-
-| Grade | Meaning |
-|---|---|
-| A | No deterministic deviations |
-| B | One deviation |
-| C | Two deviations |
-| D | Three deviations |
-| F | Four or more deviations |
-| NOT GRADED | Missing context, recommendation coverage, or one strategy version |
-
-Rule adherence shows eligible events, compliant events, and deviations; it never shows a denominator-free percentage. Rule performance aggregates fully reviewed, compliant campaigns by stored setup class. Negative average R is a `POSSIBLE STRATEGY PROBLEM` only at ten or more compliant campaigns and never auto-tunes the strategy.
-
-## Process leak, MAE, and MFE
-
-V1 intentionally withholds estimated process leak. It has no rule-defined counterfactual market replay or persisted campaign-period candle history, so a number would be hindsight. MAE/MFE are similarly unavailable until the appropriate candles are persisted and linked to each campaign interval.
-
-## Persistence and recomputation
-
-SQLite/D1 tables retain normalized fills, reconstructed campaigns, recommendations, reviews, and a sync audit log. Campaigns and reviews are derived and replaced after a requested history import or recommendation write. Historical recommendations retain their strategy version, so a later version cannot silently rewrite prior compliance.
-
-## No-LLM verification
-
-There is no model call, prompt, generated prose, or autonomous execution path in the importer, reconstruction engine, review engine, API, or UI. Human explanations are fixed templates driven by reason codes and stored values.
-
-## V1 limits
-
-- No historical CE recommendation store existed before this feature, so legacy behavior is normally reconstructed and ungraded.
-- Existing Hyperliquid integration retained one current account snapshot; this importer is the first durable fill-history collector.
-- Historical orders, stop amendments, account equity at each fill, HTF state, macro permission at each fill, and candle replay are not backfilled.
-- Numeric risk caps, extension/ATR threshold, stop volatility tolerance, required partials, runner rules, and macro-perp mapping remain open policy questions in `PERP_STRATEGY_CANON.md`.
+See [Historical Perp Replay](./HISTORICAL_PERP_REPLAY.md) and [Perp Decision Journal](./PERP_DECISION_JOURNAL.md).

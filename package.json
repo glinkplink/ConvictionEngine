@@ -16,6 +16,8 @@
     "test": "npm run build && node --experimental-strip-types --import ./tests/alias-loader.mjs --test tests/*.test.mjs tests/*.test.mts",
     "validate:artifact": "bash scripts/validate-artifact.sh",
     "lint": "bash scripts/sites-env.sh -- eslint . --ignore-pattern dist --ignore-pattern .next",
+    "trade-review:replay": "CE_PERSISTENCE=sqlite node --experimental-strip-types --import ./tests/alias-loader.mjs scripts/run-trade-review-replay.ts",
+    "trade-review:verify": "CE_PERSISTENCE=sqlite node --experimental-strip-types --import ./tests/alias-loader.mjs scripts/verify-trade-review.ts",
     "db:generate": "bash scripts/sites-env.sh -- drizzle-kit generate"
   },
   "dependencies": {

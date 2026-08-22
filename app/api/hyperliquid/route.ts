@@ -2,6 +2,7 @@ import type { HyperliquidApiResponse } from "@/data/hyperliquid";
 import { getAppStateStore } from "@/db/app-state-store";
 import { normalizeHyperliquidAddress } from "@/lib/hyperliquid-client";
 import { refreshHyperliquidAccount } from "@/lib/hyperliquid-service";
+import { recordLiveSnapshotDecisions } from "@/lib/trade-review-service";
 
 function environmentAddress(): string | null {
   const value = process.env.HL_MASTER_ADDRESS ?? process.env.HYPERLIQUID_MASTER_ADDRESS ?? process.env.HYPERLIQUID_WALLET_ADDRESS;
@@ -14,12 +15,20 @@ async function load(): Promise<HyperliquidApiResponse> {
   const saved = stored.masterAddress.trim();
   const configured = saved || environmentAddress();
   if (!configured) return { configured: false, masterAddress: null, configurationSource: null, status: null, snapshot: null };
-  return refreshHyperliquidAccount({
+  const result = await refreshHyperliquidAccount({
     address: configured,
     configurationSource: saved ? "SAVED" : "ENVIRONMENT",
     stored,
     store,
   });
+  if (result.status === "LIVE" && result.snapshot) {
+    try {
+      await recordLiveSnapshotDecisions(result.snapshot);
+    } catch (error) {
+      console.error("[conviction-engine] Decision Journal write failed:", error);
+    }
+  }
+  return result;
 }
 
 export async function GET() {

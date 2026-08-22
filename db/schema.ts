@@ -140,3 +140,49 @@ export const tradeReviewSyncLog = sqliteTable("trade_review_sync_log", {
   fillsSeen: integer("fills_seen").notNull(),
   detailsJson: text("details_json").notNull(),
 });
+
+export const tradeReviewCandles = sqliteTable("trade_review_candles", {
+  marketId: text("market_id").notNull(),
+  interval: text("interval").notNull(),
+  startedAt: text("started_at").notNull(),
+  closedAt: text("closed_at").notNull(),
+  payloadJson: text("payload_json").notNull(),
+  importedAt: text("imported_at").notNull(),
+});
+
+export const perpDecisionJournal = sqliteTable("perp_decision_journal", {
+  decisionId: text("decision_id").primaryKey(),
+  accountAddress: text("account_address").notNull(),
+  marketId: text("market_id").notNull(),
+  side: text("side").notNull(),
+  campaignId: text("campaign_id"),
+  recordedAt: text("recorded_at").notNull(),
+  validFrom: text("valid_from").notNull(),
+  expiresAt: text("expires_at"),
+  strategyVersion: text("strategy_version").notNull(),
+  strategyConfigVersion: text("strategy_config_version").notNull(),
+  action: text("action").notNull(),
+  fingerprint: text("fingerprint").notNull(),
+  payloadJson: text("payload_json").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+export const tradeReviewsV2 = sqliteTable("trade_reviews_v2", {
+  reviewId: text("review_id").primaryKey(),
+  campaignId: text("campaign_id").notNull(),
+  reviewedAt: text("reviewed_at").notNull(),
+  strategyVersion: text("strategy_version"),
+  strategyConfigVersion: text("strategy_config_version"),
+  reviewType: text("review_type").notNull(),
+  processClassification: text("process_classification").notNull(),
+  processGrade: text("process_grade").notNull(),
+  dataCompleteness: text("data_completeness").notNull(),
+  inputFingerprint: text("input_fingerprint").notNull(),
+  payloadJson: text("payload_json").notNull(),
+});
+
+export const tradeReviewEventLinks = sqliteTable("trade_review_event_links", {
+  tradeEventId: text("trade_event_id").primaryKey(),
+  recommendationId: text("recommendation_id").notNull(),
+  linkedAt: text("linked_at").notNull(),
+});

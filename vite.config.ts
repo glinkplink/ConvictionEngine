@@ -56,6 +56,22 @@ export default defineConfig(async () => {
     ssr: {
       external: ["better-sqlite3"],
     },
+    ...(isNativeLocalRuntime
+      ? {
+          environments: {
+            rsc: {
+              resolve: {
+                external: ["better-sqlite3", "cloudflare:workers"],
+              },
+            },
+            ssr: {
+              resolve: {
+                external: ["better-sqlite3", "cloudflare:workers"],
+              },
+            },
+          },
+        }
+      : {}),
     plugins: [
       vinext(),
       sites(),

@@ -41,7 +41,8 @@ export async function PUT(request: Request) {
       return Response.json({ error: "Provide one or more structured recommendations." }, { status: 400 });
     }
     const recommendations = payload.recommendations.map(parseTradeReviewRecommendation);
-    return Response.json(await recordTradeReviewRecommendations(recommendations), { headers: { "cache-control": "no-store" } });
+    const result = await recordTradeReviewRecommendations(recommendations);
+    return Response.json({ ...result.dashboard, journal: result.journal }, { headers: { "cache-control": "no-store" } });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "Failed to record Trade Review recommendation history." }, { status: 400 });
   }

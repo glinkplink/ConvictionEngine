@@ -1,131 +1,241 @@
 import type {
-  TradeReviewDashboard,
-  TradeReviewFill,
-  TradeReviewRecommendation,
+  ReplayCandle, ReplayInterval, ReviewSide, TradeEventDecisionLink, TradeReviewCampaign,
+  TradeReviewDashboard, TradeReviewFill, TradeReviewRecommendation,
 } from "@/data/trade-review";
-import { buildTradeReviewDashboard, reconstructCampaigns, reviewCampaign } from "@/engine/trade-review";
-import { getTradeReviewStore, type TradeReviewStore } from "@/db/trade-review-store";
+import type { HyperliquidAccountSnapshot } from "@/data/hyperliquid";
+import { PERP_STRATEGY_CONFIG_VERSION } from "@/data/trade-review";
+import { buildTradeReviewDashboard, reconstructCampaigns, reviewCampaign, stableFingerprint } from "@/engine/trade-review";
+import { buildReplayMarketState, decisionIsValid, evaluatePerpState, REPLAY_INTERVALS } from "@/engine/perp-strategy";
+import { getTradeReviewStore, type JournalWriteResult, type TradeReviewStore } from "@/db/trade-review-store";
 import { HyperliquidClient, normalizeHyperliquidAddress } from "@/lib/hyperliquid-client";
 
+const INTERVAL_MS: Record<ReplayInterval, number> = {
+  "15m": 15 * 60_000, "30m": 30 * 60_000, "1h": 60 * 60_000, "4h": 4 * 60 * 60_000,
+  "1d": 24 * 60 * 60_000, "1w": 7 * 24 * 60 * 60_000,
+};
+const LOOKBACK_BARS = 120;
+const MAX_CANDLES_PER_REQUEST = 4_000;
+
 function finiteTime(value: string | null): number | null {
-  if (!value) return null;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : null;
+  if (!value) return null; const parsed = Date.parse(value); return Number.isFinite(parsed) ? parsed : null;
 }
-
 function toReviewFill(fill: Awaited<ReturnType<HyperliquidClient["getHistoricalFills"]>>[number]): TradeReviewFill {
-  return {
-    id: fill.id, accountAddress: fill.accountAddress, marketId: fill.marketId, marketIdentityStatus: fill.marketIdentityStatus,
+  return { id: fill.id, accountAddress: fill.accountAddress, marketId: fill.marketId, marketIdentityStatus: fill.marketIdentityStatus,
     coin: fill.coin, side: fill.side, direction: fill.direction, price: fill.price, size: fill.size, startPosition: fill.startPosition,
-    closedPnl: fill.closedPnl, fee: fill.fee, feeToken: fill.feeToken, occurredAt: fill.timestamp, source: "HYPERLIQUID",
-  };
+    closedPnl: fill.closedPnl, fee: fill.fee, feeToken: fill.feeToken, occurredAt: fill.timestamp, source: "HYPERLIQUID" };
 }
-
 function range(fills: TradeReviewFill[]) {
   const times = fills.map((fill) => finiteTime(fill.occurredAt)).filter((value): value is number => value !== null);
   return { oldest: times.length ? new Date(Math.min(...times)).toISOString() : null, newest: times.length ? new Date(Math.max(...times)).toISOString() : null };
 }
+function toReplayCandle(candle: Awaited<ReturnType<HyperliquidClient["getCandles"]>>[number]): ReplayCandle {
+  return { marketId: candle.marketId, interval: candle.interval as ReplayInterval, startedAt: candle.startedAt, closedAt: candle.closedAt,
+    open: candle.open, high: candle.high, low: candle.low, close: candle.close, volume: candle.volume, trades: candle.trades };
+}
+
+type Window = { market: string; interval: ReplayInterval; start: number; end: number };
+function mergeWindows(windows: Window[]): Window[] {
+  const sorted = windows.slice().sort((a, b) => `${a.market}:${a.interval}:${String(a.start).padStart(16, "0")}`.localeCompare(`${b.market}:${b.interval}:${String(b.start).padStart(16, "0")}`));
+  const merged: Window[] = [];
+  for (const item of sorted) {
+    const previous = merged.at(-1); const adjacency = INTERVAL_MS[item.interval] * LOOKBACK_BARS;
+    if (previous && previous.market === item.market && previous.interval === item.interval && item.start <= previous.end + adjacency) previous.end = Math.max(previous.end, item.end);
+    else merged.push({ ...item });
+  }
+  return merged.flatMap((item) => {
+    const maxSpan = INTERVAL_MS[item.interval] * MAX_CANDLES_PER_REQUEST; const chunks: Window[] = [];
+    for (let start = item.start; start <= item.end; start += maxSpan) chunks.push({ ...item, start, end: Math.min(item.end, start + maxSpan - 1) });
+    return chunks;
+  });
+}
+
+export function historicalReplayWindows(campaigns: TradeReviewCampaign[], existing: ReplayCandle[] = []): Window[] {
+  const windows: Window[] = [];
+  const existingKeys = new Set(existing.map((candle) => `${candle.marketId}:${candle.interval}:${candle.startedAt}`));
+  for (const campaign of campaigns) {
+    for (const event of campaign.events.filter((item) => ["ENTRY", "ADD", "PARTIAL", "EXIT"].includes(item.kind))) {
+      const at = Date.parse(event.occurredAt); if (!Number.isFinite(at)) continue;
+      for (const interval of REPLAY_INTERVALS) {
+        const recentStart = at - INTERVAL_MS[interval] * 20;
+        const hasRecent = existing.some((candle) => candle.marketId === campaign.marketId && candle.interval === interval
+          && Date.parse(candle.closedAt) <= at && Date.parse(candle.closedAt) >= recentStart);
+        if (!hasRecent) windows.push({ market: campaign.marketId, interval, start: Math.max(0, at - INTERVAL_MS[interval] * LOOKBACK_BARS), end: at });
+      }
+    }
+    const opened = Date.parse(campaign.openedAt); const closed = campaign.closedAt ? Date.parse(campaign.closedAt) : Date.now();
+    const hasExcursion = existing.some((candle) => candle.marketId === campaign.marketId && candle.interval === "15m"
+      && existingKeys.has(`${candle.marketId}:${candle.interval}:${candle.startedAt}`) && Date.parse(candle.closedAt) >= opened && Date.parse(candle.startedAt) <= closed);
+    if (Number.isFinite(opened) && Number.isFinite(closed) && !hasExcursion) windows.push({ market: campaign.marketId, interval: "15m", start: Math.max(0, opened - INTERVAL_MS["15m"] * LOOKBACK_BARS), end: closed });
+  }
+  return mergeWindows(windows);
+}
+
+export async function syncHistoricalReplayCandles(campaigns: TradeReviewCampaign[], store: TradeReviewStore, client = new HyperliquidClient()) {
+  const existing = (await store.readData()).candles; const windows = historicalReplayWindows(campaigns, existing);
+  let imported = 0; const failures: Array<{ market: string; interval: ReplayInterval; start: string; end: string; error: string }> = [];
+  const pause = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+  for (const window of windows) {
+    let completed = false; let finalError = "request failed";
+    for (let attempt = 0; attempt < 5 && !completed; attempt += 1) {
+      try {
+        const candles = (await client.getCandles(window.market, window.interval, window.start, window.end)).map(toReplayCandle);
+        await store.upsertCandles(candles); imported += candles.length; completed = true;
+      } catch (error) {
+        finalError = error instanceof Error ? error.message : "request failed";
+        if (!finalError.includes("429") || attempt === 4) break;
+        await pause(1_000 * (attempt + 1));
+      }
+    }
+    if (!completed) failures.push({ market: window.market, interval: window.interval, start: new Date(window.start).toISOString(), end: new Date(window.end).toISOString(), error: finalError });
+    await pause(350);
+  }
+  return { requestedWindows: windows.length, importedCandles: imported, failures };
+}
+
+function recommendationForEvent(campaign: TradeReviewCampaign, event: TradeReviewCampaign["events"][number], recommendations: TradeReviewRecommendation[]) {
+  return recommendations.filter((item) => item.accountAddress === campaign.accountAddress && item.marketId === campaign.marketId
+    && item.side === campaign.side && decisionIsValid(item, campaign.side, event.occurredAt))
+    .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))[0] ?? null;
+}
+function linkEvents(campaigns: TradeReviewCampaign[], recommendations: TradeReviewRecommendation[]): TradeEventDecisionLink[] {
+  const linkedAt = new Date().toISOString(); const links: TradeEventDecisionLink[] = [];
+  for (const campaign of campaigns) for (const event of campaign.events) {
+    const recommendation = recommendationForEvent(campaign, event, recommendations);
+    if (recommendation) links.push({ tradeEventId: event.fillId, recommendationId: recommendation.id, linkedAt });
+  }
+  return links;
+}
 
 async function writeDerivedState(store: TradeReviewStore): Promise<TradeReviewDashboard> {
-  const data = await store.readData();
-  const campaigns = reconstructCampaigns(data.fills);
-  const reviews = campaigns.map((campaign) => reviewCampaign(campaign, data.recommendations));
-  await store.replaceCampaigns(campaigns);
-  await store.replaceReviews(reviews);
+  const data = await store.readData(); const campaigns = reconstructCampaigns(data.fills); const reviewedAt = new Date().toISOString();
+  const reviews = campaigns.map((campaign) => reviewCampaign(campaign, data.recommendations, { candles: data.candles, reviewedAt }));
+  await store.replaceCampaigns(campaigns); await store.insertReviews(reviews); await store.insertLinks(linkEvents(campaigns, data.recommendations));
   const refreshed = await store.readData();
   return buildTradeReviewDashboard(refreshed.campaigns, refreshed.reviews, refreshed.recommendations, refreshed.lastSyncedAt);
 }
 
+export async function replayStoredTradeReview(store?: TradeReviewStore): Promise<TradeReviewDashboard> {
+  return writeDerivedState(store ?? await getTradeReviewStore());
+}
 export async function readTradeReviewDashboard(store?: TradeReviewStore): Promise<TradeReviewDashboard> {
-  const source = store ?? await getTradeReviewStore();
-  const data = await source.readData();
+  const source = store ?? await getTradeReviewStore(); const data = await source.readData();
   return buildTradeReviewDashboard(data.campaigns, data.reviews, data.recommendations, data.lastSyncedAt);
 }
 
-/**
- * Import the two most recent official pages per account. Each page is capped
- * by Hyperliquid at 2,000 fills. A saturated second page is explicitly logged
- * as partial coverage instead of being called all-time history.
- */
-export async function syncTradeReviewHistory({
-  masterAddress,
-  store = undefined as TradeReviewStore | undefined,
-  client = new HyperliquidClient(),
-}: {
-  masterAddress: string;
-  store?: TradeReviewStore;
-  client?: HyperliquidClient;
+/** Imports the two existing official fill pages, then replays all reconstructed campaigns. */
+export async function syncTradeReviewHistory({ masterAddress, store, client = new HyperliquidClient() }: {
+  masterAddress: string; store?: TradeReviewStore; client?: HyperliquidClient;
 }): Promise<TradeReviewDashboard> {
-  const destination = store ?? await getTradeReviewStore();
-  const normalizedMaster = normalizeHyperliquidAddress(masterAddress);
-  const accounts = await client.getAccounts(normalizedMaster);
-  const all: TradeReviewFill[] = [];
+  const destination = store ?? await getTradeReviewStore(); const master = normalizeHyperliquidAddress(masterAddress);
+  const accounts = await client.getAccounts(master); const all: TradeReviewFill[] = [];
   const accountCoverage: Array<{ fills: number; oldest: string | null; newest: string | null; coverage: "FULL_AVAILABLE_WINDOW" | "PARTIAL_AVAILABLE_WINDOW" }> = [];
-
   for (const account of accounts) {
-    const latest = (await client.getHistoricalFills(account.address)).map(toReviewFill);
-    let imported = latest;
-    const firstRange = range(latest);
-    let coverage: "FULL_AVAILABLE_WINDOW" | "PARTIAL_AVAILABLE_WINDOW" = latest.length === 2_000 ? "PARTIAL_AVAILABLE_WINDOW" : "FULL_AVAILABLE_WINDOW";
+    const latest = (await client.getHistoricalFills(account.address)).map(toReviewFill); let imported = latest;
+    const firstRange = range(latest); let coverage: "FULL_AVAILABLE_WINDOW" | "PARTIAL_AVAILABLE_WINDOW" = latest.length === 2_000 ? "PARTIAL_AVAILABLE_WINDOW" : "FULL_AVAILABLE_WINDOW";
     const oldest = firstRange.oldest ? Date.parse(firstRange.oldest) : NaN;
     if (latest.length === 2_000 && Number.isFinite(oldest) && oldest > 0) {
       const prior = (await client.getHistoricalFillsByTime(account.address, 0, oldest - 1)).map(toReviewFill);
-      imported = [...latest, ...prior];
-      coverage = prior.length === 2_000 ? "PARTIAL_AVAILABLE_WINDOW" : "FULL_AVAILABLE_WINDOW";
+      imported = [...latest, ...prior]; coverage = prior.length === 2_000 ? "PARTIAL_AVAILABLE_WINDOW" : "FULL_AVAILABLE_WINDOW";
     }
-    const unique = [...new Map(imported.map((fill) => [fill.id, fill])).values()];
-    all.push(...unique);
-    const observed = range(unique);
-    accountCoverage.push({ fills: unique.length, oldest: observed.oldest, newest: observed.newest, coverage });
+    const unique = [...new Map(imported.map((fill) => [fill.id, fill])).values()]; all.push(...unique);
+    const observed = range(unique); accountCoverage.push({ fills: unique.length, oldest: observed.oldest, newest: observed.newest, coverage });
   }
-
-  await destination.upsertFills(all);
-  await destination.recordSync({ source: "HYPERLIQUID", fillsSeen: all.length, details: { accountCoverage, pageLimit: 2_000, maximumPagesImportedPerAccount: 2 } });
+  await destination.upsertFills(all); const campaigns = reconstructCampaigns((await destination.readData()).fills);
+  await destination.replaceCampaigns(campaigns); const replayCoverage = await syncHistoricalReplayCandles(campaigns, destination, client);
+  await destination.recordSync({ source: "HYPERLIQUID_REPLAY", fillsSeen: all.length, details: { accountCoverage, pageLimit: 2_000, maximumPagesImportedPerAccount: 2, replayCoverage } });
   return writeDerivedState(destination);
 }
 
 function validAction(value: unknown): value is TradeReviewRecommendation["action"] {
-  return typeof value === "string" && ["ADD_NOW", "BID_RETEST", "MOMENTUM_ADD", "HOLD", "HOLD_NO_ADD", "PROTECT", "TAKE_PARTIAL", "REDUCE_RISK", "EXIT_INVALIDATED", "HOLD_ADD_BLOCKED", "MANUAL_REVIEW"].includes(value);
+  return typeof value === "string" && ["ADD_NOW","BID_RETEST","MOMENTUM_ADD","HOLD","HOLD_NO_ADD","PROTECT","TAKE_PARTIAL","REDUCE_RISK","EXIT_INVALIDATED","HOLD_ADD_BLOCKED","MANUAL_REVIEW"].includes(value);
 }
-
 function validSetup(value: unknown): value is TradeReviewRecommendation["setupClass"] {
-  return value === null || value === "RETEST_HOLD" || value === "BREAKOUT_ACCEPTANCE" || value === "SWEEP_RECLAIM" || value === "STRUCTURAL_REPAIR";
+  return value === null || ["RETEST_HOLD","BREAKOUT_ACCEPTANCE","SWEEP_RECLAIM","STRUCTURAL_REPAIR"].includes(String(value));
 }
-
-function finiteOrNull(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+function finiteOrNull(value: unknown): number | null { return typeof value === "number" && Number.isFinite(value) ? value : null; }
+function iso(value: unknown, required: boolean): string | null {
+  if ((value === null || value === undefined) && !required) return null;
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
 }
+function strings(value: unknown): string[] { return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []; }
 
-/** Parse an externally supplied recommendation without filling any missing policy values. */
+/** Strict parser: account + market + side + version + validity are required identity. */
 export function parseTradeReviewRecommendation(value: unknown): TradeReviewRecommendation {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Recommendation must be an object.");
-  const raw = value as Record<string, unknown>;
-  const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : null;
+  const raw = value as Record<string, unknown>; const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : null;
   const accountAddress = typeof raw.accountAddress === "string" ? normalizeHyperliquidAddress(raw.accountAddress) : null;
   const marketId = typeof raw.marketId === "string" && raw.marketId.trim() ? raw.marketId.trim() : null;
-  const recordedAt = typeof raw.recordedAt === "string" && Number.isFinite(Date.parse(raw.recordedAt)) ? new Date(raw.recordedAt).toISOString() : null;
-  const expiresAt = raw.expiresAt === null || raw.expiresAt === undefined ? null : typeof raw.expiresAt === "string" && Number.isFinite(Date.parse(raw.expiresAt)) ? new Date(raw.expiresAt).toISOString() : null;
-  const strategyVersion = typeof raw.strategyVersion === "string" && raw.strategyVersion.trim() ? raw.strategyVersion.trim() : null;
+  const side: ReviewSide | null = raw.side === "LONG" || raw.side === "SHORT" ? raw.side : null;
+  const recordedAt = iso(raw.recordedAt, true); const validFrom = iso(raw.validFrom ?? raw.recordedAt, true); const expiresAt = iso(raw.expiresAt, false);
+  const cancelledAt = iso(raw.cancelledAt, false); const strategyVersion = typeof raw.strategyVersion === "string" && raw.strategyVersion.trim() ? raw.strategyVersion.trim() : null;
+  const strategyConfigVersion = typeof raw.strategyConfigVersion === "string" && raw.strategyConfigVersion.trim() ? raw.strategyConfigVersion.trim() : PERP_STRATEGY_CONFIG_VERSION;
   const setupClass = raw.setupClass ?? null;
-  if (!id || !accountAddress || !marketId || !recordedAt || !strategyVersion || !validAction(raw.action) || !validSetup(setupClass)) {
-    throw new Error("Recommendation requires id, accountAddress, marketId, recordedAt, strategyVersion, and a canonical action.");
-  }
-  const zone = raw.entryZone;
-  const entryZone = zone && typeof zone === "object" && !Array.isArray(zone) && finiteOrNull((zone as Record<string, unknown>).low) !== null && finiteOrNull((zone as Record<string, unknown>).high) !== null
-    ? { low: finiteOrNull((zone as Record<string, unknown>).low)!, high: finiteOrNull((zone as Record<string, unknown>).high)! }
-    : null;
+  if (!id || !accountAddress || !marketId || !side || !recordedAt || !validFrom || !strategyVersion || !validAction(raw.action) || !validSetup(setupClass)) throw new Error("Recommendation requires id, accountAddress, marketId, side, recordedAt, validFrom, strategyVersion, strategyConfigVersion, and a canonical action.");
+  if (Date.parse(validFrom) < Date.parse(recordedAt)) throw new Error("validFrom cannot precede recordedAt.");
+  if (expiresAt && Date.parse(expiresAt) < Date.parse(validFrom)) throw new Error("expiresAt cannot precede validFrom.");
+  const zone = raw.entryZone; const entryZone = zone && typeof zone === "object" && !Array.isArray(zone)
+    && finiteOrNull((zone as Record<string, unknown>).low) !== null && finiteOrNull((zone as Record<string, unknown>).high) !== null
+    ? { low: finiteOrNull((zone as Record<string, unknown>).low)!, high: finiteOrNull((zone as Record<string, unknown>).high)! } : null;
   if (entryZone && entryZone.low > entryZone.high) throw new Error("Recommendation entryZone.low must not exceed entryZone.high.");
-  return {
-    id, accountAddress, marketId, recordedAt, expiresAt, strategyVersion, action: raw.action, setupClass, entryZone,
-    structuralStop: finiteOrNull(raw.structuralStop), entryRisk: finiteOrNull(raw.entryRisk), campaignRisk: finiteOrNull(raw.campaignRisk),
-    bookRisk: finiteOrNull(raw.bookRisk), macroState: typeof raw.macroState === "string" ? raw.macroState : null,
-    reasonCodes: Array.isArray(raw.reasonCodes) ? raw.reasonCodes.filter((item): item is string => typeof item === "string") : [],
+  const recommendation: Omit<TradeReviewRecommendation, "fingerprint"> = {
+    id, accountAddress, marketId, side, campaignId: typeof raw.campaignId === "string" ? raw.campaignId : null,
+    recordedAt, validFrom, expiresAt, cancelledAt, strategyVersion, strategyConfigVersion, action: raw.action, setupClass, entryZone,
+    momentumTrigger: typeof raw.momentumTrigger === "string" ? raw.momentumTrigger : null,
+    structuralStop: finiteOrNull(raw.structuralStop), structuralInvalidation: typeof raw.structuralInvalidation === "string" ? raw.structuralInvalidation : null,
+    targets: Array.isArray(raw.targets) ? raw.targets.filter((item): item is number => typeof item === "number" && Number.isFinite(item)) : [],
+    partialPct: finiteOrNull(raw.partialPct), accountValue: finiteOrNull(raw.accountValue), positionRisk: finiteOrNull(raw.positionRisk),
+    entryRisk: finiteOrNull(raw.entryRisk), campaignRisk: finiteOrNull(raw.campaignRisk), bookRisk: finiteOrNull(raw.bookRisk),
+    incrementalRisk: finiteOrNull(raw.incrementalRisk), macroState: typeof raw.macroState === "string" ? raw.macroState : null,
+    marketContext: raw.marketContext && typeof raw.marketContext === "object" ? raw.marketContext as TradeReviewRecommendation["marketContext"] : null,
+    reasonCodes: strings(raw.reasonCodes), blockingReasonCodes: strings(raw.blockingReasonCodes), cancellationConditions: strings(raw.cancellationConditions),
     responseWindowMs: finiteOrNull(raw.responseWindowMs),
   };
+  const fingerprint = stableFingerprint({
+    accountAddress, marketId, side, campaignId: recommendation.campaignId, strategyVersion, strategyConfigVersion,
+    action: recommendation.action, setupClass, entryZone, momentumTrigger: recommendation.momentumTrigger,
+    structuralStop: recommendation.structuralStop, structuralInvalidation: recommendation.structuralInvalidation,
+    targets: recommendation.targets, partialPct: recommendation.partialPct, positionRisk: recommendation.positionRisk,
+    entryRisk: recommendation.entryRisk, campaignRisk: recommendation.campaignRisk, bookRisk: recommendation.bookRisk,
+    incrementalRisk: recommendation.incrementalRisk, macroState: recommendation.macroState, reasonCodes: recommendation.reasonCodes,
+    blockingReasonCodes: recommendation.blockingReasonCodes, cancellationConditions: recommendation.cancellationConditions,
+    responseWindowMs: recommendation.responseWindowMs,
+  });
+  return { ...recommendation, fingerprint };
 }
 
-export async function recordTradeReviewRecommendations(recommendations: TradeReviewRecommendation[], store?: TradeReviewStore): Promise<TradeReviewDashboard> {
+export async function recordTradeReviewRecommendations(recommendations: TradeReviewRecommendation[], store?: TradeReviewStore): Promise<{ dashboard: TradeReviewDashboard; journal: JournalWriteResult }> {
+  const destination = store ?? await getTradeReviewStore(); const journal = await destination.insertRecommendations(recommendations);
+  return { dashboard: await writeDerivedState(destination), journal };
+}
+
+/**
+ * Journals the shared evaluator's current position decisions after a successful
+ * live account refresh. Open v1 policy produces an honest MANUAL_REVIEW record;
+ * identical polls are suppressed by the journal fingerprint.
+ */
+export async function recordLiveSnapshotDecisions(snapshot: HyperliquidAccountSnapshot, store?: TradeReviewStore): Promise<JournalWriteResult> {
   const destination = store ?? await getTradeReviewStore();
-  await destination.upsertRecommendations(recommendations);
-  return writeDerivedState(destination);
+  const recordedAt = snapshot.refreshedAt;
+  const expiresAt = new Date(Date.parse(recordedAt) + 5 * 60_000).toISOString();
+  const recommendations = snapshot.positions.map((position) => {
+    const marketState = buildReplayMarketState([], recordedAt);
+    const decision = evaluatePerpState({
+      side: position.side, eventKind: "ADD", eventPrice: position.markPrice, lastEntryPrice: position.entryPrice,
+      marketState, positionBefore: position.side === "LONG" ? position.size : -position.size,
+      accountValue: snapshot.accountStates.find((state) => state.accountId === position.accountId)?.accountValue ?? null,
+      positionRisk: null, campaignRisk: null, bookRisk: null, macroState: null,
+    });
+    return parseTradeReviewRecommendation({
+      id: `decision:${position.accountAddress}:${position.marketId}:${position.side}:${recordedAt}`,
+      accountAddress: position.accountAddress, marketId: position.marketId, side: position.side, campaignId: null,
+      recordedAt, validFrom: recordedAt, expiresAt, strategyVersion: decision.strategyVersion,
+      strategyConfigVersion: decision.strategyConfigVersion, action: decision.action, setupClass: decision.setupClass,
+      entryZone: decision.entryZone, structuralStop: decision.structuralStop, targets: decision.targets,
+      partialPct: decision.partialPct, accountValue: snapshot.accountStates.find((state) => state.accountId === position.accountId)?.accountValue ?? null,
+      positionRisk: null, entryRisk: null, campaignRisk: null, bookRisk: null, incrementalRisk: null, macroState: null,
+      marketContext: decision.marketState, reasonCodes: decision.reasonCodes, blockingReasonCodes: decision.blockingReasonCodes,
+      cancellationConditions: decision.cancellationConditions, responseWindowMs: null,
+    });
+  });
+  return destination.insertRecommendations(recommendations);
 }
