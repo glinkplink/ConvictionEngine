@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { HyperliquidApiError, HyperliquidClient } from "../lib/hyperliquid-client.ts";
+import { refreshHyperliquidAccount } from "../lib/hyperliquid-service.ts";
+
+const fixture = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "fixtures/hyperliquid-account-sanitized.json"), "utf8"));
+
+function stateKey(user: string, dex: string) {
+  return `${user === fixture.master ? "master" : "subaccount"}:${dex || "standard"}`;
+}
+
+function fixtureFetch(overrides: Partial<Record<string, unknown>> = {}) {
+  return async (_input: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    const key = body.type as string;
+    if (Object.hasOwn(overrides, key)) return new Response(JSON.stringify(overrides[key]), { status: 200 });
+    let payload: unknown;
+    if (key === "userRole") payload = { role: "user" };
+    else if (key === "subAccounts") payload = fixture.subAccounts;
+    else if (key === "perpDexs") payload = fixture.perpDexs;
+    else if (key === "clearinghouseState") payload = fixture.states[stateKey(body.user, body.dex)];
+    else if (key === "metaAndAssetCtxs") payload = fixture.contexts[body.dex || "standard"];
+    else if (key === "frontendOpenOrders") payload = fixture.orders[stateKey(body.user, body.dex)];
+    else if (key === "userFills") payload = body.user === fixture.master ? fixture.fills : [];
+    else if (key === "portfolio") payload = fixture.portfolio;
+    else if (key === "candleSnapshot") payload = fixture.candles;
+    else if (key === "l2Book") payload = fixture.l2Book;
+    else if (key === "recentTrades") payload = fixture.recentTrades;
+    else return new Response("unknown request", { status: 400 });
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+  };
+}
+
+test("normalizes long, short, subaccount, standard, and HIP-3 positions without collapsing market identity", async () => {
+  const snapshot = await new HyperliquidClient(fixtureFetch()).getAccountSnapshot(fixture.master);
+  assert.equal(snapshot.accounts.length, 2);
+  assert.equal(snapshot.accounts[1].kind, "SUBACCOUNT");
+  assert.equal(snapshot.positions.length, 3);
+  assert.deepEqual(snapshot.positions.map((position) => position.marketId).sort(), ["ETH", "SOL", "xyz:XYZ100"]);
+  assert.equal(snapshot.positions.find((position) => position.marketId === "SOL")?.side, "LONG");
+  assert.equal(snapshot.positions.find((position) => position.marketId === "ETH")?.side, "SHORT");
+  const sol = snapshot.positions.find((position) => position.marketId === "SOL")!;
+  assert.equal(sol.orders.find((order) => order.id === "1")?.kind, "STOP_LOSS");
+  assert.equal(sol.orders.find((order) => order.id === "2")?.kind, "TAKE_PROFIT");
+  assert.equal(sol.recentFills.length, 1);
+  assert.equal(snapshot.overview.openPositions, 3);
+  assert.equal(snapshot.histories[`master:${fixture.master}`].perpDayPnl, 20);
+});
+
+test("handles an empty account and keeps multiple DEX discovery intact", async () => {
+  const states = structuredClone(fixture.states);
+  for (const key of Object.keys(states)) states[key].assetPositions = [];
+  const fetchEmpty = async (_input: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.type === "clearinghouseState") return new Response(JSON.stringify(states[stateKey(body.user, body.dex)]));
+    return fixtureFetch()(_input, init);
+  };
+  const snapshot = await new HyperliquidClient(fetchEmpty).getAccountSnapshot(fixture.master);
+  assert.equal(snapshot.positions.length, 0);
+  assert.deepEqual(snapshot.dexes.map((dex) => dex.id), ["", "xyz"]);
+});
+
+test("exposes future candle, L2 book, and recent-market-trade access without changing the position model", async () => {
+  const client = new HyperliquidClient(fixtureFetch());
+  const candles = await client.getCandles("xyz:XYZ100", "15m", 1735688700000, 1735689600000);
+  const book = await client.getL2Book("SOL");
+  const trades = await client.getRecentTrades("SOL");
+  assert.equal(candles[0].marketId, "xyz:XYZ100");
+  assert.equal(book.bids[0].price, 109.9);
+  assert.equal(trades[0].side, "BUY");
+});
+
+test("rejects malformed account-state responses instead of treating them as an empty portfolio", async () => {
+  const client = new HyperliquidClient(fixtureFetch({ clearinghouseState: { marginSummary: [], assetPositions: [] } }));
+  await assert.rejects(() => client.getAccountSnapshot(fixture.master), HyperliquidApiError);
+});
+
+test("API failure preserves a matching last-good snapshot", async () => {
+  const cached = await new HyperliquidClient(fixtureFetch()).getAccountSnapshot(fixture.master);
+  const failed = new HyperliquidClient(async () => { throw new Error("offline"); });
+  const result = await refreshHyperliquidAccount({
+    address: fixture.master, configurationSource: "SAVED", stored: { masterAddress: fixture.master, lastGoodSnapshot: cached },
+    store: { saveHyperliquidLastGoodSnapshot() {} }, client: failed,
+  });
+  assert.equal(result.status, "STALE");
+  assert.equal(result.snapshot?.positions.length, 3);
+});

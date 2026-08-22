@@ -3,6 +3,8 @@ import {
   type AppState,
   type AppStateMigrationMeta,
   type LegacyBrowserState,
+  type HyperliquidAccountSnapshot,
+  type HyperliquidStoredState,
   defaultAppState,
   hasMeaningfulAppState,
   hasMeaningfulLegacyState,
@@ -26,6 +28,9 @@ export interface AppStateStore {
     state: AppState;
     migration: AppStateMigrationMeta;
   }>;
+  readHyperliquidState(): HyperliquidStoredState | Promise<HyperliquidStoredState>;
+  setHyperliquidMasterAddress(address: string): void | Promise<void>;
+  saveHyperliquidLastGoodSnapshot(snapshot: HyperliquidAccountSnapshot): void | Promise<void>;
 }
 
 let activeStore: AppStateStore | null = null;

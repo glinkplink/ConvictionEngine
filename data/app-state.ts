@@ -1,5 +1,6 @@
 import type { PortfolioPosition } from "@/engine/conviction";
 import type { ManualEvidenceEntry } from "@/manual-evidence/model";
+import type { HyperliquidAccountSnapshot, HyperliquidStoredState } from "@/data/hyperliquid";
 
 export const APP_STATE_SCHEMA_VERSION = "conviction-engine/app-state/1";
 export const LEGACY_BROWSER_MIGRATION_VERSION = "ce-v4-localstorage-1";
@@ -8,6 +9,8 @@ export const APP_STATE_KEYS = {
   swvxxPct: "swvxx_pct",
   positions: "positions",
   manualEvidence: "manual_evidence",
+  hyperliquidMasterAddress: "hyperliquid_master_address",
+  hyperliquidLastGoodSnapshot: "hyperliquid_last_good_snapshot",
   legacyMigratedAt: "_meta.legacy_browser_migrated_at",
   legacyMigrationVersion: "_meta.legacy_browser_migration_version",
 } as const;
@@ -35,6 +38,13 @@ export const defaultAppState = (): AppState => ({
   positions: [],
   manual_evidence: [],
 });
+
+export const defaultHyperliquidStoredState = (): HyperliquidStoredState => ({
+  masterAddress: "",
+  lastGoodSnapshot: null,
+});
+
+export type { HyperliquidAccountSnapshot, HyperliquidStoredState };
 
 export function hasMeaningfulAppState(state: AppState): boolean {
   return Boolean(

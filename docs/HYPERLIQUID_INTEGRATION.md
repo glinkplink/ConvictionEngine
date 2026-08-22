@@ -1,0 +1,117 @@
+# Hyperliquid read-only integration
+
+## Security and configuration
+
+Conviction Engine uses only a public Hyperliquid account address. It never reads
+or requests a private key, seed phrase, agent key, signing authority, or any
+trading permission. The integration contains no endpoint or UI control for
+orders, cancellations, leverage changes, transfers, withdrawals, or TP/SL
+modification.
+
+The Perps tab accepts a 42-character Ethereum-style public address and stores
+it server-side in the existing `application_state` SQLite/D1 table under
+`hyperliquid_master_address`. For local bootstrap only, it also recognizes
+`HL_MASTER_ADDRESS`, `HYPERLIQUID_MASTER_ADDRESS`, or
+`HYPERLIQUID_WALLET_ADDRESS`; a saved address takes precedence over that
+environment fallback. The public address is configuration, not a repository
+secret, but `.env` remains untracked.
+
+## Official API boundary
+
+All live reads are HTTPS `POST` requests to Hyperliquid's official
+`https://api.hyperliquid.xyz/info` endpoint. The server-side adapter uses:
+
+- `userRole` to reject an agent-wallet address;
+- `subAccounts` to discover actual account addresses automatically;
+- `perpDexs`, `clearinghouseState`, and `metaAndAssetCtxs` for standard and
+  HIP-3 account/market facts;
+- `frontendOpenOrders` for existing limit, reduce-only, trigger, TP, SL, and
+  position-TP/SL orders;
+- `userFills` and `portfolio` for limited recent context and available account
+  P/L periods;
+- `candleSnapshot` for a future deterministic action engine; and
+- typed `l2Book` and `recentTrades` methods for future market-microstructure
+  ingestion.
+
+The React UI receives only normalized facts. Raw request/response shapes remain
+inside `lib/hyperliquid-client.ts`, rather than becoming a UI contract.
+
+## Accounts, DEXes, and market identity
+
+The configured address is treated as the master account. Discovered
+subaccounts use the `subAccountUser` address returned by Hyperliquid for every
+subsequent account query. The adapter never substitutes an agent wallet.
+
+Each account is queried across the standard perp DEX and every DEX named by
+`perpDexs`. A position preserves all of:
+
+- account identity and name;
+- DEX;
+- Hyperliquid coin;
+- canonical CE market ID; and
+- display symbol.
+
+For a HIP-3 DEX, the canonical market ID is namespaced, for example
+`xyz:XYZ100`. This makes equal display symbols on different DEXes distinct and
+is also the identifier supplied to `candleSnapshot` for HIP-3 candles.
+
+## Normalized facts
+
+The current snapshot contains account value, notional, margin used,
+withdrawable balance, open-position count, positions, DEX/account breakdown,
+current market context, account P/L history, associated orders, and recent
+unambiguous fills. A position carries its signed direction, absolute size,
+entry, mark, value, unrealized P/L, return on equity, leverage/margin mode,
+liquidation price, funding, open interest, previous-day price, daily notional
+volume, and fact-derived risk display metrics.
+
+Open order labels rely on Hyperliquid's explicit `isTrigger`,
+`triggerCondition`, and `isPositionTpsl` fields. The adapter does not guess a
+stop merely from price direction. Fill association fails closed when a
+non-namespaced symbol is ambiguous across DEXes.
+
+These data are account facts only. They do not invent CE Theme, Asset,
+Position-state, or Action conclusions. A later deterministic engine can attach
+those judgments to the stable account/DEX/market identity without changing the
+position model.
+
+## Refresh, cache, and status
+
+The Perps tab reads on entry, provides a manual **Refresh Hyperliquid** button,
+and polls every 30 seconds only while that tab is active. It does not poll from
+other tabs.
+
+Every successful normalized snapshot is stored in `application_state` as
+`hyperliquid_last_good_snapshot`. If a subsequent API request fails, the API
+returns that matching-account snapshot as `STALE`, with the failure explanation
+and the last successful refresh time. A failure never replaces a non-empty
+cache with an empty or incomplete portfolio: failure to retrieve any required
+account/DEX state falls back to the last complete snapshot. With no cache, the
+Perps UI reports `ERROR` and does not render fake values.
+
+`LIVE` means the current request normalized successfully. `STALE` means cached
+facts are shown after a failed fresh read. `ERROR` means no usable live or
+cached account snapshot exists.
+
+## WebSocket and future market feeds
+
+This phase intentionally uses HTTP first; no WebSocket subscription is active.
+The next optimization can add Hyperliquid's account/order/fill/context streams
+behind the same normalized adapter.
+
+`HyperliquidClient.getL2Book()` emits a time-stamped normalized bid/ask
+snapshot, and `getRecentTrades()` emits normalized public trade facts. A later
+append-only collector can retain their history without changing
+`HyperliquidPosition`; order-book strategy logic is deliberately out of scope.
+
+## Known limitations
+
+- Polling is HTTP, not WebSocket, so numbers can move between refreshes.
+- Portfolio P/L history is retained per actual account; overview account values
+  are aggregated only with the full account/DEX breakdown shown alongside.
+- The current page queries open orders for DEX/account pairs with non-zero
+  positions, because the page is an open-position risk surface rather than an
+  order-entry blotter.
+- Fills are useful recent context, not a rebuilt accounting or tax-lot engine.
+- No trade recommendation, position sizing, stress scenario, or action state
+  is generated from this integration.

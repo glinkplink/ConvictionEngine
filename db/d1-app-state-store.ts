@@ -1,5 +1,7 @@
 import {
   APP_STATE_KEYS,
+  type HyperliquidAccountSnapshot,
+  type HyperliquidStoredState,
   type AppState,
   type AppStateMigrationMeta,
   type LegacyBrowserState,
@@ -61,6 +63,13 @@ function rowsToMigration(rows: Map<string, string>): AppStateMigrationMeta {
   };
 }
 
+function rowsToHyperliquidState(rows: Map<string, string>): HyperliquidStoredState {
+  return {
+    masterAddress: parseJson(rows.get(APP_STATE_KEYS.hyperliquidMasterAddress), ""),
+    lastGoodSnapshot: parseJson<HyperliquidAccountSnapshot | null>(rows.get(APP_STATE_KEYS.hyperliquidLastGoodSnapshot), null),
+  };
+}
+
 export function createD1AppStateStore(): AppStateStore {
   return {
     async ensureSchema() {
@@ -94,6 +103,25 @@ export function createD1AppStateStore(): AppStateStore {
       if (patch.positions !== undefined) await upsertKey(APP_STATE_KEYS.positions, next.positions);
       if (patch.manual_evidence !== undefined) await upsertKey(APP_STATE_KEYS.manualEvidence, next.manual_evidence);
       return next;
+    },
+
+    async readHyperliquidState() {
+      await this.ensureSchema();
+      return rowsToHyperliquidState(await readRows());
+    },
+
+    async setHyperliquidMasterAddress(address) {
+      await this.ensureSchema();
+      const current = rowsToHyperliquidState(await readRows());
+      if (current.masterAddress !== address) {
+        await upsertKey(APP_STATE_KEYS.hyperliquidMasterAddress, address);
+        await upsertKey(APP_STATE_KEYS.hyperliquidLastGoodSnapshot, null);
+      }
+    },
+
+    async saveHyperliquidLastGoodSnapshot(snapshot) {
+      await this.ensureSchema();
+      await upsertKey(APP_STATE_KEYS.hyperliquidLastGoodSnapshot, snapshot);
     },
 
     async importLegacyState(legacy: LegacyBrowserState) {

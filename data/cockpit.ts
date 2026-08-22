@@ -113,23 +113,6 @@ export const iraDemo = {
   ],
 };
 
-export const perpsDemo = {
-  label: "DUMMY / PLACEHOLDER DATA", accountValue: 1000, upnl: 180, upnlPct: 18, marginUsage: 42, notional: 4100,
-  stopRisk: 86, stopRiskPct: 8.6, afterTpRisk: 51, correlatedHeat: "ELEVATED",
-  clusters: [{ name: "Crypto beta", risk: 58 }, { name: "Metals", risk: 26 }, { name: "Other", risk: 16 }],
-  positions: [
-    { symbol: "EXAMPLE · SOL", role: "TACTICAL" as PositionRole, entry: "$80.00", mark: "$92.00", leverage: "4×", liquidation: "$61.00", stop: "$84.00", tp: "$96 / $108", risk: "$44 · 4.4% AV", notional: "$1,800", cluster: "Crypto beta" },
-    { symbol: "EXAMPLE · GOLD", role: "CORE" as PositionRole, entry: "$4,100", mark: "$4,260", leverage: "3×", liquidation: "$3,520", stop: "$4,090", tp: "$4,450", risk: "$24 · 2.4% AV", notional: "$1,500", cluster: "Metals" },
-    { symbol: "EXAMPLE · BNB", role: "TACTICAL" as PositionRole, entry: "$640", mark: "$656", leverage: "3×", liquidation: "$500", stop: "$632", tp: "$690", risk: "$18 · 1.8% AV", notional: "$800", cluster: "Crypto beta" },
-  ],
-  scenarios: [
-    { name: "All current stops hit", navAfter: 914, lossPct: 8.6, permanent: 0, largest: "Crypto beta" },
-    { name: "Stops + 35% slippage", navAfter: 884, lossPct: 11.6, permanent: 0, largest: "Gap/slippage" },
-    { name: "Crypto cluster liquidates", navAfter: 580, lossPct: 42, permanent: 0, largest: "Crypto beta" },
-    { name: "Partial TPs, then stops", navAfter: 1029, lossPct: -2.9, permanent: 0, largest: "Residual stop risk" },
-  ],
-};
-
 export const convictionExamples = [
   { asset: "EXAMPLE · USAS", macro: "B1", theme: "TH-GREEN", assetState: "AF-GREEN", position: "PS-GREEN", action: "HOLD / ADD-ELIGIBLE", tone: "green", reasons: ["Macro permits risk", "Precious-metals theme intact", "Asset financing intact", "Position can survive thesis window"] },
   { asset: "EXAMPLE · MOS", macro: "B1", theme: "TH-GREEN", assetState: "AF-GREEN", position: "PS-YELLOW", action: "HOLD · NO CHASE", tone: "amber", reasons: ["Macro permits risk", "Theme intact", "Asset proof pending", "Options sizing near sleeve limit"] },

@@ -1,0 +1,394 @@
+import {
+  HYPERLIQUID_CANDLE_INTERVALS,
+  type HyperliquidAccount,
+  type HyperliquidAccountSnapshot,
+  type HyperliquidCandle,
+  type HyperliquidCandleInterval,
+  type HyperliquidDex,
+  type HyperliquidDexAccountState,
+  type HyperliquidFill,
+  type HyperliquidHistory,
+  type HyperliquidL2Book,
+  type HyperliquidMarketContext,
+  type HyperliquidMarketTrade,
+  type HyperliquidOrder,
+  type HyperliquidOrderKind,
+  type HyperliquidPosition,
+} from "@/data/hyperliquid";
+
+const INFO_URL = "https://api.hyperliquid.xyz/info";
+const ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
+
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+type RecordValue = Record<string, unknown>;
+type RawState = { raw: RecordValue; accountValue: number | null; totalNotional: number | null; totalMarginUsed: number | null; withdrawable: number | null; positions: Array<{ raw: RecordValue; position: RecordValue }> };
+
+export class HyperliquidApiError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "HyperliquidApiError";
+  }
+}
+
+export function isHyperliquidAddress(value: unknown): value is string {
+  return typeof value === "string" && ADDRESS_RE.test(value.trim());
+}
+
+export function normalizeHyperliquidAddress(value: string): string {
+  const address = value.trim();
+  if (!isHyperliquidAddress(address)) throw new HyperliquidApiError("Enter a valid 42-character Ethereum-style public wallet address.");
+  return address.toLowerCase();
+}
+
+function asRecord(value: unknown, description: string): RecordValue {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new HyperliquidApiError(`Malformed Hyperliquid ${description}.`);
+  return value as RecordValue;
+}
+
+function asArray(value: unknown, description: string): unknown[] {
+  if (!Array.isArray(value)) throw new HyperliquidApiError(`Malformed Hyperliquid ${description}.`);
+  return value;
+}
+
+function numberOrNull(value: unknown): number | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value : null;
+}
+
+function boolean(value: unknown): boolean {
+  return value === true;
+}
+
+function timestamp(value: unknown): string | null {
+  const numeric = numberOrNull(value);
+  if (numeric === null) return null;
+  const date = new Date(numeric);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function sum(values: Array<number | null>): number {
+  return values.reduce<number>((total, value) => total + (value ?? 0), 0);
+}
+
+function marketId(dex: string, coin: string): string {
+  if (!dex) return coin;
+  return coin.startsWith(`${dex}:`) ? coin : `${dex}:${coin}`;
+}
+
+function displaySymbol(coin: string): string {
+  return coin.includes(":") ? coin.slice(coin.indexOf(":") + 1) : coin;
+}
+
+function side(value: unknown): "BUY" | "SELL" | "UNKNOWN" {
+  return value === "B" || value === "BUY" ? "BUY" : value === "A" || value === "SELL" ? "SELL" : "UNKNOWN";
+}
+
+function orderKind(order: RecordValue): HyperliquidOrderKind {
+  const explicitType = `${String(order.orderType ?? "")} ${String(order.triggerCondition ?? "")}`.toLowerCase();
+  if (explicitType.includes("take profit")) return "TAKE_PROFIT";
+  if (explicitType.includes("stop loss") || explicitType.includes("stop market")) return "STOP_LOSS";
+  if (!boolean(order.isTrigger)) return boolean(order.reduceOnly) ? "REDUCE_ONLY" : "LIMIT";
+  if (boolean(order.isPositionTpsl)) return "POSITION_TPSL";
+  return "TRIGGER";
+}
+
+function normalizeOrder(raw: unknown, dex: string): HyperliquidOrder | null {
+  const order = asRecord(raw, "open order");
+  const coin = stringOrNull(order.coin);
+  const id = order.oid ?? order.cloid;
+  if (!coin || (typeof id !== "string" && typeof id !== "number")) return null;
+  return {
+    id: String(id), marketId: marketId(dex, coin), coin, kind: orderKind(order), side: side(order.side),
+    limitPrice: numberOrNull(order.limitPx), triggerPrice: numberOrNull(order.triggerPx),
+    triggerCondition: stringOrNull(order.triggerCondition), orderType: stringOrNull(order.orderType),
+    size: numberOrNull(order.sz), originalSize: numberOrNull(order.origSz), reduceOnly: boolean(order.reduceOnly),
+    isTrigger: boolean(order.isTrigger), isPositionTpsl: boolean(order.isPositionTpsl), timestamp: timestamp(order.timestamp),
+  };
+}
+
+function normalizeFill(raw: unknown, knownMarkets: Map<string, string[]>): HyperliquidFill | null {
+  const fill = asRecord(raw, "fill");
+  const coin = stringOrNull(fill.coin);
+  if (!coin) return null;
+  const exact = knownMarkets.get(coin);
+  const candidates = exact?.length === 1 ? exact : knownMarkets.get(displaySymbol(coin));
+  return {
+    id: String(fill.tid ?? fill.hash ?? `${coin}:${fill.time ?? "unknown"}`), marketId: candidates?.length === 1 ? candidates[0] : null,
+    coin, direction: stringOrNull(fill.dir), side: side(fill.side), price: numberOrNull(fill.px), size: numberOrNull(fill.sz),
+    closedPnl: numberOrNull(fill.closedPnl), fee: numberOrNull(fill.fee), feeToken: stringOrNull(fill.feeToken), timestamp: timestamp(fill.time),
+  };
+}
+
+function normalizeHistory(raw: unknown): HyperliquidHistory {
+  const entries = asArray(raw, "portfolio history");
+  const value = (name: string): number | null => {
+    const entry = entries.find((item) => Array.isArray(item) && item[0] === name);
+    if (!entry || !Array.isArray(entry) || entry.length < 2) return null;
+    const details = asRecord(entry[1], "portfolio history entry");
+    const pnl = asArray(details.pnlHistory ?? [], "portfolio P&L history");
+    const last = pnl.at(-1);
+    return Array.isArray(last) ? numberOrNull(last[1]) : null;
+  };
+  return {
+    dayPnl: value("day"), weekPnl: value("week"), monthPnl: value("month"), allTimePnl: value("allTime"),
+    perpDayPnl: value("perpDay"), perpWeekPnl: value("perpWeek"), perpMonthPnl: value("perpMonth"), perpAllTimePnl: value("perpAllTime"),
+  };
+}
+
+function normalizeState(raw: unknown): RawState {
+  const state = asRecord(raw, "clearinghouse state");
+  const marginSummary = asRecord(state.marginSummary, "margin summary");
+  const assetPositions = asArray(state.assetPositions, "asset positions");
+  const positions = assetPositions.flatMap((entry) => {
+    const entryRecord = asRecord(entry, "asset position");
+    const position = asRecord(entryRecord.position, "position");
+    return [{ raw: entryRecord, position }];
+  });
+  return {
+    raw: state,
+    accountValue: numberOrNull(marginSummary.accountValue), totalNotional: numberOrNull(marginSummary.totalNtlPos),
+    totalMarginUsed: numberOrNull(marginSummary.totalMarginUsed), withdrawable: numberOrNull(state.withdrawable), positions,
+  };
+}
+
+function normalizeContexts(raw: unknown, dex: string): Map<string, HyperliquidMarketContext> {
+  const response = asArray(raw, "market contexts");
+  if (response.length !== 2) throw new HyperliquidApiError("Malformed Hyperliquid market contexts.");
+  const meta = asRecord(response[0], "market metadata");
+  const universe = asArray(meta.universe, "market universe");
+  const contexts = asArray(response[1], "market context entries");
+  const normalized = new Map<string, HyperliquidMarketContext>();
+  universe.forEach((asset, index) => {
+    const descriptor = asRecord(asset, "market descriptor");
+    const coin = stringOrNull(descriptor.name);
+    const context = contexts[index] ? asRecord(contexts[index], "market context") : null;
+    if (!coin || !context) return;
+    const id = marketId(dex, coin);
+    normalized.set(id, {
+      marketId: id, coin, dex, markPrice: numberOrNull(context.markPx), midPrice: numberOrNull(context.midPx),
+      funding: numberOrNull(context.funding), openInterest: numberOrNull(context.openInterest),
+      previousDayPrice: numberOrNull(context.prevDayPx), dayNotionalVolume: numberOrNull(context.dayNtlVlm),
+    });
+  });
+  return normalized;
+}
+
+function distanceToLiquidation(sideOfPosition: "LONG" | "SHORT", mark: number | null, liquidation: number | null): number | null {
+  if (mark === null || liquidation === null || mark === 0) return null;
+  const raw = sideOfPosition === "LONG" ? (mark - liquidation) / mark : (liquidation - mark) / mark;
+  return Number.isFinite(raw) ? raw * 100 : null;
+}
+
+function percentage(value: number | null, total: number | null): number | null {
+  if (value === null || total === null || total === 0) return null;
+  return (value / total) * 100;
+}
+
+function normalizePosition({ raw, account, dex, accountValue, context, orders, fills }: {
+  raw: RecordValue; account: HyperliquidAccount; dex: string; accountValue: number | null; context: HyperliquidMarketContext | undefined; orders: HyperliquidOrder[]; fills: HyperliquidFill[];
+}): HyperliquidPosition | null {
+  const coin = stringOrNull(raw.coin);
+  const size = numberOrNull(raw.szi);
+  if (!coin || size === null || size === 0) return null;
+  const positionSide = size > 0 ? "LONG" : "SHORT" as const;
+  const id = marketId(dex, coin);
+  const leverageRecord = raw.leverage && typeof raw.leverage === "object" && !Array.isArray(raw.leverage) ? raw.leverage as RecordValue : null;
+  const mark = context?.markPrice ?? null;
+  const liquidation = numberOrNull(raw.liquidationPx);
+  const unrealizedPnl = numberOrNull(raw.unrealizedPnl);
+  const funding = raw.cumFunding && typeof raw.cumFunding === "object" && !Array.isArray(raw.cumFunding) ? raw.cumFunding as RecordValue : null;
+  return {
+    id: `${account.id}:${id}`, accountId: account.id, accountAddress: account.address, accountName: account.name, dex, marketId: id,
+    coin, displaySymbol: displaySymbol(coin), side: positionSide, size: Math.abs(size), entryPrice: numberOrNull(raw.entryPx), markPrice: mark,
+    positionValue: numberOrNull(raw.positionValue), unrealizedPnl, returnOnEquity: numberOrNull(raw.returnOnEquity),
+    leverage: leverageRecord ? numberOrNull(leverageRecord.value) : null, marginMode: leverageRecord ? stringOrNull(leverageRecord.type) : null,
+    marginUsed: numberOrNull(raw.marginUsed), liquidationPrice: liquidation, fundingSinceOpen: funding ? numberOrNull(funding.sinceOpen) : null,
+    fundingAllTime: funding ? numberOrNull(funding.allTime) : null, funding: context?.funding ?? null, openInterest: context?.openInterest ?? null,
+    previousDayPrice: context?.previousDayPrice ?? null, dayNotionalVolume: context?.dayNotionalVolume ?? null,
+    distanceToLiquidationPct: distanceToLiquidation(positionSide, mark, liquidation),
+    notionalToAccountValuePct: percentage(numberOrNull(raw.positionValue), accountValue), unrealizedPnlToAccountValuePct: percentage(unrealizedPnl, accountValue),
+    orders: orders.filter((order) => order.marketId === id), recentFills: fills.filter((fill) => fill.marketId === id).slice(0, 8),
+  };
+}
+
+export class HyperliquidClient {
+  private readonly fetcher: FetchLike;
+  private readonly endpoint: string;
+
+  constructor(fetcher: FetchLike = fetch, endpoint = INFO_URL) {
+    this.fetcher = fetcher;
+    this.endpoint = endpoint;
+  }
+
+  private async info(body: RecordValue): Promise<unknown> {
+    let response: Response;
+    try {
+      response = await this.fetcher(this.endpoint, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), cache: "no-store",
+      });
+    } catch (error) {
+      throw new HyperliquidApiError(`Hyperliquid API unavailable: ${error instanceof Error ? error.message : "request failed"}`);
+    }
+    if (!response.ok) throw new HyperliquidApiError(`Hyperliquid API returned ${response.status}.`);
+    try {
+      return await response.json();
+    } catch {
+      throw new HyperliquidApiError("Hyperliquid API returned invalid JSON.");
+    }
+  }
+
+  async getAccounts(masterAddress: string): Promise<HyperliquidAccount[]> {
+    const master = normalizeHyperliquidAddress(masterAddress);
+    const role = asRecord(await this.info({ type: "userRole", user: master }), "user role");
+    if (role.role === "agent") throw new HyperliquidApiError("Configured address is an agent wallet, not an account or subaccount address.");
+    const rawSubaccounts = asArray(await this.info({ type: "subAccounts", user: master }), "subaccounts");
+    const accounts: HyperliquidAccount[] = [{ id: `master:${master}`, address: master, kind: "MASTER", name: "Master account" }];
+    for (const raw of rawSubaccounts) {
+      const subaccount = asRecord(raw, "subaccount");
+      const address = stringOrNull(subaccount.subAccountUser);
+      if (!address || !isHyperliquidAddress(address)) continue;
+      const normalizedAddress = normalizeHyperliquidAddress(address);
+      if (normalizedAddress === master || accounts.some((account) => account.address === normalizedAddress)) continue;
+      accounts.push({ id: `subaccount:${normalizedAddress}`, address: normalizedAddress, kind: "SUBACCOUNT", name: stringOrNull(subaccount.name) });
+    }
+    return accounts;
+  }
+
+  async getPerpDexes(): Promise<HyperliquidDex[]> {
+    const response = asArray(await this.info({ type: "perpDexs" }), "perpetual DEX metadata");
+    const dexes: HyperliquidDex[] = [{ id: "", name: "Hyperliquid", fullName: "Hyperliquid perps" }];
+    for (const raw of response) {
+      if (raw === null) continue;
+      const dex = asRecord(raw, "perpetual DEX");
+      const name = stringOrNull(dex.name);
+      if (!name || dexes.some((item) => item.id === name)) continue;
+      dexes.push({ id: name, name, fullName: stringOrNull(dex.fullName) });
+    }
+    return dexes;
+  }
+
+  async getAccountState(address: string, dex = ""): Promise<RawState> {
+    return normalizeState(await this.info({ type: "clearinghouseState", user: normalizeHyperliquidAddress(address), dex }));
+  }
+
+  async getOpenOrders(address: string, dex = ""): Promise<HyperliquidOrder[]> {
+    const raw = asArray(await this.info({ type: "frontendOpenOrders", user: normalizeHyperliquidAddress(address), dex }), "frontend open orders");
+    return raw.flatMap((order) => {
+      try {
+        const normalized = normalizeOrder(order, dex);
+        return normalized ? [normalized] : [];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  async getRecentFills(address: string, knownMarkets: Map<string, string[]>): Promise<HyperliquidFill[]> {
+    const raw = asArray(await this.info({ type: "userFills", user: normalizeHyperliquidAddress(address), aggregateByTime: true }), "user fills");
+    return raw.flatMap((fill) => {
+      try {
+        const normalized = normalizeFill(fill, knownMarkets);
+        return normalized ? [normalized] : [];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  async getPortfolioHistory(address: string): Promise<HyperliquidHistory> {
+    return normalizeHistory(await this.info({ type: "portfolio", user: normalizeHyperliquidAddress(address) }));
+  }
+
+  async getMarketContexts(dex = ""): Promise<Map<string, HyperliquidMarketContext>> {
+    return normalizeContexts(await this.info({ type: "metaAndAssetCtxs", dex }), dex);
+  }
+
+  async getCandles(market: string, interval: HyperliquidCandleInterval, startTime: number, endTime = Date.now()): Promise<HyperliquidCandle[]> {
+    if (!HYPERLIQUID_CANDLE_INTERVALS.includes(interval)) throw new HyperliquidApiError(`Unsupported Hyperliquid candle interval: ${interval}.`);
+    const raw = asArray(await this.info({ type: "candleSnapshot", req: { coin: market, interval, startTime, endTime } }), "candles");
+    return raw.flatMap((entry) => {
+      const candle = asRecord(entry, "candle");
+      const startedAt = timestamp(candle.t); const closedAt = timestamp(candle.T);
+      if (!startedAt || !closedAt) return [];
+      return [{ marketId: market, interval, startedAt, closedAt, open: numberOrNull(candle.o), high: numberOrNull(candle.h), low: numberOrNull(candle.l), close: numberOrNull(candle.c), volume: numberOrNull(candle.v), trades: numberOrNull(candle.n) }];
+    });
+  }
+
+  /** Current L2 snapshot. A future collector can persist this time-stamped type unchanged. */
+  async getL2Book(market: string): Promise<HyperliquidL2Book> {
+    const raw = asRecord(await this.info({ type: "l2Book", coin: market }), "L2 book");
+    const levels = asArray(raw.levels, "L2 book levels");
+    const normalizeLevels = (entries: unknown): Array<{ price: number; size: number; orders: number | null }> => asArray(entries, "L2 price levels").flatMap((entry) => {
+      const level = asRecord(entry, "L2 price level"); const price = numberOrNull(level.px); const size = numberOrNull(level.sz);
+      return price === null || size === null ? [] : [{ price, size, orders: numberOrNull(level.n) }];
+    });
+    return { marketId: market, observedAt: timestamp(raw.time) ?? new Date().toISOString(), bids: normalizeLevels(levels[0] ?? []), asks: normalizeLevels(levels[1] ?? []) };
+  }
+
+  /** Public market-trade feed extension point; no strategy logic belongs here. */
+  async getRecentTrades(market: string): Promise<HyperliquidMarketTrade[]> {
+    const raw = asArray(await this.info({ type: "recentTrades", coin: market }), "recent trades");
+    return raw.flatMap((entry) => {
+      const trade = asRecord(entry, "market trade");
+      return [{ marketId: market, side: side(trade.side), price: numberOrNull(trade.px), size: numberOrNull(trade.sz), timestamp: timestamp(trade.time), hash: stringOrNull(trade.hash) }];
+    });
+  }
+
+  async getAccountSnapshot(masterAddress: string): Promise<HyperliquidAccountSnapshot> {
+    const [accounts, dexes] = await Promise.all([this.getAccounts(masterAddress), this.getPerpDexes()]);
+    const states = await Promise.allSettled(accounts.flatMap((account) => dexes.map(async (dex) => ({ account, dex, state: await this.getAccountState(account.address, dex.id) }))));
+    const successfulStates = states.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+    if (!successfulStates.length) throw new HyperliquidApiError("Hyperliquid returned no usable account state.");
+    const skippedRequests = states.flatMap((result) => result.status === "rejected" ? [result.reason instanceof Error ? result.reason.message : "Account-state request failed"] : []);
+    if (skippedRequests.length) throw new HyperliquidApiError("Hyperliquid account state is incomplete; retaining the last complete snapshot.");
+    const activeStateKeys = new Set(successfulStates.filter(({ state }) => state.positions.some(({ position }) => numberOrNull(position.szi) !== 0)).map(({ account, dex }) => `${account.id}:${dex.id}`));
+    const activeDexes = [...new Set(successfulStates.filter(({ account, dex }) => activeStateKeys.has(`${account.id}:${dex.id}`)).map(({ dex }) => dex.id))];
+    const contextsSettled = await Promise.allSettled(activeDexes.map(async (dex) => [dex, await this.getMarketContexts(dex)] as const));
+    const contexts = new Map<string, HyperliquidMarketContext>();
+    contextsSettled.forEach((result) => {
+      if (result.status === "fulfilled") result.value[1].forEach((context, id) => contexts.set(id, context));
+      else skippedRequests.push(result.reason instanceof Error ? result.reason.message : "Market-context request failed");
+    });
+    const knownMarkets = new Map<string, string[]>();
+    successfulStates.forEach(({ dex, state }) => state.positions.forEach(({ position }) => {
+      const coin = stringOrNull(position.coin); if (!coin || numberOrNull(position.szi) === 0) return;
+      const id = marketId(dex.id, coin); const keys = new Set([id, coin, displaySymbol(coin)]);
+      keys.forEach((key) => knownMarkets.set(key, [...(knownMarkets.get(key) ?? []), id]));
+    }));
+    const ordersSettled = await Promise.allSettled(successfulStates.filter(({ account, dex }) => activeStateKeys.has(`${account.id}:${dex.id}`)).map(async ({ account, dex }) => [`${account.id}:${dex.id}`, await this.getOpenOrders(account.address, dex.id)] as const));
+    const ordersByState = new Map<string, HyperliquidOrder[]>();
+    ordersSettled.forEach((result) => {
+      if (result.status === "fulfilled") ordersByState.set(result.value[0], result.value[1]);
+      else skippedRequests.push(result.reason instanceof Error ? result.reason.message : "Open-orders request failed");
+    });
+    const fillsSettled = await Promise.allSettled(accounts.map(async (account) => [account.id, await this.getRecentFills(account.address, knownMarkets)] as const));
+    const fillsByAccount = new Map<string, HyperliquidFill[]>();
+    fillsSettled.forEach((result) => {
+      if (result.status === "fulfilled") fillsByAccount.set(result.value[0], result.value[1]);
+      else skippedRequests.push(result.reason instanceof Error ? result.reason.message : "Fills request failed");
+    });
+    const historiesSettled = await Promise.allSettled(accounts.map(async (account) => [account.id, await this.getPortfolioHistory(account.address)] as const));
+    const histories: Record<string, HyperliquidHistory> = {};
+    historiesSettled.forEach((result) => {
+      if (result.status === "fulfilled") histories[result.value[0]] = result.value[1];
+      else skippedRequests.push(result.reason instanceof Error ? result.reason.message : "Portfolio-history request failed");
+    });
+    const accountStates: HyperliquidDexAccountState[] = successfulStates.map(({ account, dex, state }) => ({ accountId: account.id, dex: dex.id, accountValue: state.accountValue, totalNotional: state.totalNotional, totalMarginUsed: state.totalMarginUsed, withdrawable: state.withdrawable, positions: state.positions.filter(({ position }) => numberOrNull(position.szi) !== 0).length }));
+    const positions = successfulStates.flatMap(({ account, dex, state }) => state.positions.flatMap(({ position }) => {
+      const normalized = normalizePosition({ raw: position, account, dex: dex.id, accountValue: state.accountValue, context: contexts.get(marketId(dex.id, String(position.coin ?? ""))), orders: ordersByState.get(`${account.id}:${dex.id}`) ?? [], fills: fillsByAccount.get(account.id) ?? [] });
+      return normalized ? [normalized] : [];
+    }));
+    return {
+      version: "hyperliquid-account-snapshot/1", source: "HYPERLIQUID", masterAddress: normalizeHyperliquidAddress(masterAddress), refreshedAt: new Date().toISOString(),
+      accounts, dexes, accountStates, positions, histories,
+      overview: { accountValue: sum(accountStates.map((state) => state.accountValue)), totalNotional: sum(accountStates.map((state) => state.totalNotional)), totalMarginUsed: sum(accountStates.map((state) => state.totalMarginUsed)), withdrawable: sum(accountStates.map((state) => state.withdrawable)), unrealizedPnl: sum(positions.map((position) => position.unrealizedPnl)), openPositions: positions.length },
+      diagnostics: { dexesChecked: dexes.map((dex) => dex.id || "standard"), skippedRequests },
+    };
+  }
+}

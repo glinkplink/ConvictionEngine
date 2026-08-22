@@ -89,6 +89,34 @@ test("application state survives database reopen", async () => {
   });
 });
 
+test("Hyperliquid last-good account snapshots survive database reopen", async () => {
+  await withTempDb(async (dbPath) => {
+    try {
+      const store = await getAppStateStore();
+      const snapshot = {
+        version: "hyperliquid-account-snapshot/1" as const,
+        source: "HYPERLIQUID" as const,
+        masterAddress: "0x1111111111111111111111111111111111111111",
+        refreshedAt: "2026-08-22T00:00:00.000Z",
+        accounts: [], dexes: [], accountStates: [], positions: [], histories: {},
+        overview: { accountValue: 0, totalNotional: 0, totalMarginUsed: 0, withdrawable: 0, unrealizedPnl: 0, openPositions: 0 },
+        diagnostics: { dexesChecked: ["standard"], skippedRequests: [] },
+      };
+      await store.setHyperliquidMasterAddress(snapshot.masterAddress);
+      await store.saveHyperliquidLastGoodSnapshot(snapshot);
+
+      closeSqliteConnection();
+      resetAppStateStore();
+      const reopened = await getAppStateStore();
+      const state = await reopened.readHyperliquidState();
+      assert.equal(state.masterAddress, snapshot.masterAddress);
+      assert.equal(state.lastGoodSnapshot?.refreshedAt, snapshot.refreshedAt);
+    } finally {
+      cleanupTempDb(dbPath);
+    }
+  });
+});
+
 test("legacy browser state imports only when server state is empty", async () => {
   await withTempDb(async (dbPath) => {
     try {

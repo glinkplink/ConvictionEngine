@@ -1,5 +1,7 @@
 import {
   APP_STATE_KEYS,
+  type HyperliquidAccountSnapshot,
+  type HyperliquidStoredState,
   type AppState,
   type AppStateMigrationMeta,
   defaultAppState,
@@ -62,6 +64,13 @@ function rowsToMigration(rows: Map<string, string>): AppStateMigrationMeta {
   };
 }
 
+function rowsToHyperliquidState(rows: Map<string, string>): HyperliquidStoredState {
+  return {
+    masterAddress: parseJson(rows.get(APP_STATE_KEYS.hyperliquidMasterAddress), ""),
+    lastGoodSnapshot: parseJson<HyperliquidAccountSnapshot | null>(rows.get(APP_STATE_KEYS.hyperliquidLastGoodSnapshot), null),
+  };
+}
+
 export function createSqliteAppStateStore(): AppStateStore {
   return {
     ensureSchema() {
@@ -90,6 +99,25 @@ export function createSqliteAppStateStore(): AppStateStore {
       if (patch.positions !== undefined) upsertKey(APP_STATE_KEYS.positions, next.positions);
       if (patch.manual_evidence !== undefined) upsertKey(APP_STATE_KEYS.manualEvidence, next.manual_evidence);
       return next;
+    },
+
+    readHyperliquidState() {
+      this.ensureSchema();
+      return rowsToHyperliquidState(readRows());
+    },
+
+    setHyperliquidMasterAddress(address) {
+      this.ensureSchema();
+      const current = rowsToHyperliquidState(readRows());
+      if (current.masterAddress !== address) {
+        upsertKey(APP_STATE_KEYS.hyperliquidMasterAddress, address);
+        upsertKey(APP_STATE_KEYS.hyperliquidLastGoodSnapshot, null);
+      }
+    },
+
+    saveHyperliquidLastGoodSnapshot(snapshot) {
+      this.ensureSchema();
+      upsertKey(APP_STATE_KEYS.hyperliquidLastGoodSnapshot, snapshot);
     },
 
     async importLegacyState(legacy) {
