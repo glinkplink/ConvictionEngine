@@ -15,6 +15,13 @@
       "when": 1786587527530,
       "tag": "0001_snapshots_snapshot_at_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1786587527531,
+      "tag": "0002_application_state",
+      "breakpoints": true
     }
   ]
 }

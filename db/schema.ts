@@ -8,3 +8,9 @@ export const snapshots = sqliteTable("snapshots", {
   payloadJson: text("payload_json").notNull(),
   createdAt: text("created_at").notNull(),
 });
+
+export const applicationState = sqliteTable("application_state", {
+  key: text("key").primaryKey(),
+  valueJson: text("value_json").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
