@@ -1,0 +1,28 @@
+import type { EvidencePath } from "../engine/evidence";
+
+export type CollectorRegistryEntry = {
+  signalId: number;
+  targetCadence: string;
+  currentRefreshMethod: "Manual refresh" | "Human verification" | "Not implemented";
+  evidencePath: EvidencePath;
+  implementation: string;
+};
+
+export const collectorRegistry: CollectorRegistryEntry[] = [
+  { signalId: 1, targetCadence: "Monthly", currentRefreshMethod: "Human verification", evidencePath: "HUMAN_VERIFIED", implementation: "FINRA release review" },
+  { signalId: 2, targetCadence: "Daily close; hourly target later", currentRefreshMethod: "Manual refresh", evidencePath: "PARTIAL", implementation: "USDJPY + VIX public-market adapter" },
+  { signalId: 3, targetCadence: "Daily", currentRefreshMethod: "Manual refresh", evidencePath: "PARTIAL", implementation: "SOFR + IORB automated; facilities, fails and dealer facts incomplete" },
+  { signalId: 4, targetCadence: "Daily; Friday sequence freeze", currentRefreshMethod: "Manual refresh", evidencePath: "AUTOMATED", implementation: "Portable QQQ/SOXX OHLCV calculator" },
+  { signalId: 5, targetCadence: "Daily; weekly confirmation", currentRefreshMethod: "Manual refresh", evidencePath: "AUTOMATED", implementation: "Portable 13/26-week RSP/SPY calculator" },
+  { signalId: 6, targetCadence: "Daily, T+1", currentRefreshMethod: "Manual refresh", evidencePath: "AUTOMATED", implementation: "FRED credit-series adapter" },
+  { signalId: 7, targetCadence: "Daily and event-driven", currentRefreshMethod: "Human verification", evidencePath: "PARTIAL", implementation: "Frozen issuer panel not yet complete" },
+  { signalId: 8, targetCadence: "Event, monthly and quarterly", currentRefreshMethod: "Human verification", evidencePath: "HUMAN_VERIFIED", implementation: "Structured filing/tender review" },
+  { signalId: 9, targetCadence: "Event and quarterly", currentRefreshMethod: "Human verification", evidencePath: "HUMAN_VERIFIED", implementation: "Structured credit-agreement review" },
+  { signalId: 10, targetCadence: "Weekly and event-driven", currentRefreshMethod: "Human verification", evidencePath: "PARTIAL", implementation: "Second comparable dataset still required" },
+  { signalId: 11, targetCadence: "Quarterly", currentRefreshMethod: "Human verification", evidencePath: "HUMAN_VERIFIED", implementation: "CBRE/JLL report review" },
+  { signalId: 12, targetCadence: "Hourly, daily and weekly", currentRefreshMethod: "Manual refresh", evidencePath: "PARTIAL", implementation: "BTC spot works; ETF and derivatives panel incomplete" },
+  { signalId: 13, targetCadence: "Hourly peg; daily supply", currentRefreshMethod: "Not implemented", evidencePath: "NOT_IMPLEMENTED", implementation: "Issuer supply + two-venue peg adapter required" },
+  { signalId: 14, targetCadence: "Daily and event-driven", currentRefreshMethod: "Human verification", evidencePath: "HUMAN_VERIFIED", implementation: "Official release review; no announcement-only promotion" },
+];
+
+export const collectorFor = (signalId: number) => collectorRegistry.find((entry) => entry.signalId === signalId)!;

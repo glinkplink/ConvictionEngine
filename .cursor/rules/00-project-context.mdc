@@ -1,0 +1,8 @@
+---
+description: Canonical project context entry point for Conviction Engine
+alwaysApply: true
+---
+
+Before performing any project task, read and follow the root `/AGENTS.md`. `AGENTS.md` is the canonical project instruction and context document. If duplicated project guidance conflicts, `AGENTS.md` wins.
+
+Context hierarchy: `AGENTS.md` → `docs/CANON.md` → `docs/1929_2026_THESIS.md`. Do not duplicate Canon, Thesis, or full project instructions in Cursor rule files.

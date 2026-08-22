@@ -1,0 +1,341 @@
+"use client";
+
+/* eslint-disable react-hooks/set-state-in-effect */
+
+import { useEffect, useMemo, useState } from "react";
+import { collectorFor, collectorRegistry } from "@/collectors/registry";
+import type { Signal, Snapshot } from "@/data/canonical";
+import { clearingClock, knownEvents } from "@/data/canonical";
+import { capitalPolicy, dataDebt, iraDemo, maniaPillars, perpsDemo, researchInputs } from "@/data/cockpit";
+import { decidePosition, type HumanLayerState, type PortfolioPosition, type PositionStructureState } from "@/engine/conviction";
+import type { RefreshReport } from "@/engine/evidence";
+import { normalizeManualEvidence, type ManualEvidenceEntry } from "@/manual-evidence/model";
+
+type View = "home" | "regime" | "mania" | "conviction" | "ira" | "perps" | "capital" | "data" | "research";
+type EffectiveFreshness = "FRESH" | "AGING" | "STALE" | "UNKNOWN";
+type HistoryItem = { id: number; snapshot_at: string; trigger: string; snapshot: Snapshot };
+
+const GLOSSARY = [
+  { term: "B1", name: "Risk-on with warnings", definition: "The boom remains investable, but specific warnings remove permission to add marginal or fragile risk. Stay invested in intact leaders and prepare the B2 sale plan." },
+  { term: "B2", name: "Confirmed deterioration", definition: "A deterministic transition where a complete slow-distribution or fast-shock path activates staged portfolio monetization." },
+  { term: "T0", name: "No transmission break", definition: "Stress has not spread through AI or private-credit channels strongly enough to qualify as a transmission event." },
+  { term: "C-M", name: "Market liquidation", definition: "A sector or market liquidation can destroy concentrated wealth even if systemwide funding still functions." },
+  { term: "C-S", name: "Systemic liquidation", definition: "Funding or credit stress has joined confirmed market-structure failure and observable forced flow." },
+  { term: "Canonical", name: "Rule-confirmed", definition: "Produced by the frozen thresholds, source hierarchy, confirmation rules, vetoes, and hysteresis—not narrative judgment." },
+  { term: "Fresh", name: "Current enough to use", definition: "The source was actually checked recently enough for its target cadence. It may count if its deterministic threshold is satisfied." },
+  { term: "Aging", name: "Refresh soon", definition: "Still usable, but approaching its expiry boundary." },
+  { term: "Stale", name: "Too old to confirm", definition: "The evidence is beyond its allowed window and cannot cast a positive vote." },
+  { term: "Unknown", name: "No valid conclusion", definition: "Required evidence is missing, incomplete, or awaiting human verification. Unknown is not healthy." },
+  { term: "qVWAP", name: "Quarterly volume-weighted price", definition: "A frozen split-adjusted daily OHLCV calculation. Failure requires a sequence across QQQ and SOXX—not one intraday break." },
+  { term: "Transition gate", name: "Required regime evidence", definition: "A precise condition that must be satisfied before the engine may promote the macro state." },
+  { term: "Position state", name: "Exact instrument health", definition: "Whether this strike, expiry, entry, leverage, sizing, and invalidation can survive the thesis window." },
+  { term: "SWVXX", name: "One-way cash reserve", definition: "Permanent portfolio cash with a 15% minimum. It grows from realized winning profits and is not recycled into ordinary bull-market trades." },
+] as const;
+
+const fmtTime = (iso?: string) => {
+  if (!iso || Number.isNaN(new Date(iso).getTime())) return "Not recorded";
+  return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short", timeZone: "America/New_York" }).format(new Date(iso));
+};
+const money = (value: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(value);
+const toneFor = (value: string) => {
+  const text = value.toLowerCase();
+  if (text.includes("green") || text.includes("fresh") || text.includes("healthy") || text.includes("intact") || text.includes("permitted") || text.includes("active")) return "green";
+  if (text.includes("amber") || text.includes("yellow") || text.includes("watch") || text.includes("aging") || text.includes("caution") || text.includes("selective")) return "amber";
+  if (text.includes("red") || text.includes("fail") || text.includes("danger") || text.includes("broken") || text.includes("exit") || text.includes("prohibited")) return "red";
+  if (text.includes("unknown") || text.includes("stale") || text.includes("missing") || text.includes("waiting") || text.includes("not implemented")) return "slate";
+  if (text.includes("mania") || text.includes("specul")) return "purple";
+  return "cyan";
+};
+
+function effectiveFreshness(signal: Signal, now: number): EffectiveFreshness {
+  if (signal.freshness === "UNKNOWN" || signal.freshness === "MANUAL") return "UNKNOWN";
+  const checked = signal.checked_at ?? signal.retrieved_at;
+  const checkedTime = new Date(checked).getTime();
+  if (!Number.isFinite(checkedTime)) return "UNKNOWN";
+  const explicitExpiry = signal.expires_at ? new Date(signal.expires_at).getTime() : Number.NaN;
+  if (Number.isFinite(explicitExpiry)) {
+    if (now > explicitExpiry) return "STALE";
+    const elapsed = now - checkedTime;
+    const window = explicitExpiry - checkedTime;
+    return elapsed > window * 0.7 ? "AGING" : "FRESH";
+  }
+  const hours = Math.max(0, (now - checkedTime) / 3_600_000);
+  const cadence = signal.cadence.toLowerCase();
+  let aging = 30; let stale = 72;
+  if (cadence.includes("hourly")) { aging = 4; stale = 12; }
+  else if (cadence.includes("weekly")) { aging = 168; stale = 240; }
+  else if (cadence.includes("monthly")) { aging = 840; stale = 1_080; }
+  else if (cadence.includes("quarterly")) { aging = 2_160; stale = 3_000; }
+  else if (cadence.includes("event")) { aging = 240; stale = 336; }
+  return hours > stale ? "STALE" : hours > aging ? "AGING" : "FRESH";
+}
+
+function Pill({ children, tone }: { children: React.ReactNode; tone?: string }) {
+  return <span className={`pill pill-${tone ?? toneFor(String(children))}`}>{children}</span>;
+}
+
+function InfoTerm({ term, children }: { term: string; children?: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const item = GLOSSARY.find((entry) => entry.term.toLowerCase() === term.toLowerCase());
+  if (!item) return <>{children ?? term}</>;
+  return <span className={`info-term ${open ? "is-open" : ""}`}>
+    <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}>{children ?? item.term}</button>
+    <span className="term-popover" role="tooltip"><strong>{item.name}</strong><small>{item.term}</small>{item.definition}</span>
+  </span>;
+}
+
+function GlossaryPanel({ onClose }: { onClose: () => void }) {
+  return <div className="drawer-backdrop" onMouseDown={onClose} role="presentation"><aside className="drawer" onMouseDown={(event) => event.stopPropagation()} aria-label="Conviction Engine glossary">
+    <button className="drawer-close" onClick={onClose} aria-label="Close glossary">×</button>
+    <span className="eyebrow">PLAIN-LANGUAGE REFERENCE</span><h2>Glossary</h2>
+    <p className="drawer-intro">The human conclusion is always primary. These definitions preserve exact traceability when you want it.</p>
+    <div className="glossary-list">{GLOSSARY.map((item) => <article key={item.term}><div><strong>{item.name}</strong><span>{item.term}</span></div><p>{item.definition}</p></article>)}</div>
+  </aside></div>;
+}
+
+function freshnessLabel(value: EffectiveFreshness) {
+  return value === "FRESH" ? "Fresh" : value === "AGING" ? "Aging" : value === "STALE" ? "Stale" : "Unknown";
+}
+
+function gateLabel(state: string, freshness: EffectiveFreshness) {
+  if (freshness === "STALE") return "Stale evidence";
+  if (freshness === "UNKNOWN") return "Waiting for data";
+  if (state === "SATISFIED") return "Confirmed";
+  if (state === "WATCH") return "Watching";
+  return "Not triggered";
+}
+
+function signalConclusion(signal: Signal) {
+  const status = signal.status.toUpperCase();
+  if (status.includes("RED")) return "Broken";
+  if (status.includes("YELLOW") || status.includes("WATCH")) return "Watch";
+  if (status.includes("CLEAR") || status.includes("INTACT") || status.includes("SCARCITY")) return "Healthy / intact";
+  if (status.includes("STALE")) return "No current conclusion";
+  if (status.includes("NONE")) return "Not triggered";
+  return signal.status.replaceAll("—", " · ").toLowerCase().replace(/^./, (character) => character.toUpperCase());
+}
+
+function SignalDrawer({ signal, freshness, onClose }: { signal: Signal; freshness: EffectiveFreshness; onClose: () => void }) {
+  const collector = collectorFor(signal.signal_id);
+  return <div className="drawer-backdrop" onMouseDown={onClose} role="presentation"><aside className="drawer" onMouseDown={(event) => event.stopPropagation()} aria-label={`${signal.name} evidence`}>
+    <button className="drawer-close" onClick={onClose} aria-label="Close signal details">×</button>
+    <span className="eyebrow">SIGNAL {String(signal.signal_id).padStart(2, "0")} · {signal.domain}</span><h2>{signal.name}</h2>
+    <div className="pill-row"><Pill>{signalConclusion(signal)}</Pill><Pill>{freshnessLabel(freshness)}</Pill><Pill>{collector.evidencePath.replaceAll("_", " ")}</Pill></div>
+    {freshness !== "FRESH" && <div className="neutral-warning"><strong>No new positive confirmation.</strong> This evidence cannot promote a healthier state until it is checked again.</div>}
+    <section className="drawer-section"><span className="label">Current conclusion</span><strong className="drawer-value">{signal.current_value}</strong><p>{signal.explanation}</p></section>
+    <section className="drawer-section rule-box"><span className="label">Exact deterministic rule</span><p>{signal.threshold}</p></section>
+    <dl className="metadata-grid">
+      <div><dt>Target cadence</dt><dd>{collector.targetCadence}</dd></div><div><dt>Current refresh method</dt><dd>{collector.currentRefreshMethod}</dd></div>
+      <div><dt>Observed</dt><dd>{fmtTime(signal.observed_at ?? signal.effective_at)}</dd></div><div><dt>Last actual check</dt><dd>{fmtTime(signal.checked_at ?? signal.retrieved_at)}</dd></div>
+      <div><dt>Evidence expires</dt><dd>{fmtTime(signal.expires_at)}</dd></div><div><dt>Coverage</dt><dd>{collector.implementation}</dd></div>
+      <div><dt>Source</dt><dd><a href={signal.source_url} target="_blank" rel="noreferrer">{signal.source} ↗</a></dd></div><div><dt>Engine vote</dt><dd>{signal.state_vote}</dd></div>
+    </dl>
+  </aside></div>;
+}
+
+function freshnessCounts(freshness: Map<number, EffectiveFreshness>) {
+  return [...freshness.values()].reduce((counts, value) => ({ ...counts, [value]: counts[value] + 1 }), { FRESH: 0, AGING: 0, STALE: 0, UNKNOWN: 0 });
+}
+
+function PortfolioPolicy({ snapshot }: { snapshot: Snapshot }) {
+  const b1 = snapshot.state.code === "B1";
+  const deRisk = snapshot.state.code === "B2" || snapshot.state.code.startsWith("C");
+  const headline = deRisk ? "MONETIZE · PROTECT LIQUIDITY" : b1 ? "RISK-ON · SELECTIVE ADDS" : "RISK-ON · ADD WITH EVIDENCE";
+  const summary = deRisk ? "The macro override controls. Position-level conviction cannot justify waiting through a confirmed deterioration state." : "Stay invested in intact leaders. New risk is allowed only in highest-conviction setups with fresh evidence.";
+  const rules = deRisk ? [
+    { icon: "↓", title: "STAGED SALES", status: "ACTIVE", text: "Monetize while orderly liquidity still exists.", tone: "red" },
+    { icon: "×", title: "NEW ADDS", status: "PROHIBITED", text: "Macro deterioration blocks position-level adds.", tone: "red" },
+    { icon: "$", title: "PRESERVE", status: "ACTIVE", text: "Route proceeds through the capital waterfall.", tone: "green" },
+  ] : [
+    { icon: "✓", title: "STAY INVESTED", status: "ACTIVE", text: "Keep intact leaders.", tone: "green" },
+    { icon: "+", title: "ADD SELECTIVELY", status: "PERMITTED", text: "Only highest-conviction setups with fresh evidence.", tone: "cyan" },
+    { icon: "×", title: "AVOID MARGINAL RISK", status: "ACTIVE", text: "Avoid weak financing, poor structures, and fragile instruments.", tone: "amber" },
+    { icon: "$", title: "SAVE PROFITS", status: "25%", text: "Move winning profit into the permanent reserve.", tone: "green" },
+    { icon: "↗", title: "B2 PLAN", status: "READY · NOT TRIGGERED", text: "Prepare the sale ladder; do not execute it early.", tone: "purple" },
+  ];
+  return <article className="policy-hero"><div className="policy-hero-heading"><div><span className="eyebrow">CURRENT PORTFOLIO POSTURE</span><h1>{headline}</h1></div><Pill tone={deRisk ? "red" : "green"}>{deRisk ? "Macro override" : "Portfolio-wide policy"}</Pill></div><p className="policy-summary">{summary}</p><div className="parallel-rules">{rules.map((rule) => <section key={rule.title} className={`policy-rule rule-${rule.tone}`}><div><span className={`rule-icon tone-${rule.tone}`}>{rule.icon}</span><Pill tone={rule.tone}>{rule.status}</Pill></div><h3>{rule.title}</h3><p>{rule.text}</p></section>)}</div></article>;
+}
+
+function HomeView({ snapshot, freshness, go }: { snapshot: Snapshot; freshness: Map<number, EffectiveFreshness>; go: (view: View) => void }) {
+  const counts = freshnessCounts(freshness);
+  const slowIds = [4, 7, 5];
+  const slowConfirmed = snapshot.b2.slow.filter((gate, index) => gate.state === "SATISFIED" && freshness.get(slowIds[index]) === "FRESH").length;
+  const fastConfirmed = (snapshot.b2.fast[0].state === "SATISFIED" && snapshot.b2.fast[1].state === "SATISFIED") || snapshot.b2.fast[2].state === "SATISFIED";
+  const limited = counts.STALE + counts.UNKNOWN > 0;
+  return <section className="home-view">
+    <div className="home-primary">
+      <article className="regime-hero"><div className="card-heading"><span className="eyebrow">WHERE WE ARE</span><Pill tone="green">Risk permitted</Pill></div><h1>{snapshot.state.posture}</h1><InfoTerm term={snapshot.state.code}><span className="regime-code">{snapshot.state.code} · warnings present</span></InfoTerm><p>{snapshot.state.interpretation}</p><div className="regime-bottom"><span className="status-dot tone-amber"/><strong>Stable with warnings</strong><span>No rule-confirmed transition</span></div></article>
+      <PortfolioPolicy snapshot={snapshot}/>
+    </div>
+    <div className="home-secondary">
+      <article className="answer-card transition-card"><div className="answer-heading"><span className="eyebrow">WHAT CHANGES THE REGIME</span><Pill>Not confirmed</Pill></div><h2><InfoTerm term="B1">B1</InfoTerm> → <InfoTerm term="B2">B2</InfoTerm></h2><div className="transition-count"><strong>{slowConfirmed} / 3</strong><span>slow-path gates confirmed</span></div><div className="mini-gates">{snapshot.b2.slow.map((gate, index) => { const value = freshness.get(slowIds[index]) ?? "UNKNOWN"; return <div key={gate.condition}><span className={`status-dot tone-${toneFor(gateLabel(gate.state, value))}`}/><strong>{index === 0 ? "Equity structure" : index === 1 ? "Financing / fundamentals" : "Breadth / forced flow"}</strong><span>{gateLabel(gate.state, value)}</span></div>; })}</div><p>{fastConfirmed ? "Fast-shock path confirmed." : "Fast path also remains unconfirmed: coupled market/funding stress or a discrete forced-flow event is required."}</p><button className="text-button" onClick={() => go("regime")}>Open transition logic →</button></article>
+      <article className={`answer-card evidence-summary ${limited ? "limited" : "strong"}`}><div className="answer-heading"><span className="eyebrow">EVIDENCE CONFIDENCE</span><Pill>{limited ? "Limited" : "Strong"}</Pill></div><h2>{counts.FRESH} of 14 inputs fresh</h2><div className="health-strip"><i className="fresh" style={{ flex: counts.FRESH }}/><i className="aging" style={{ flex: counts.AGING }}/><i className="stale" style={{ flex: counts.STALE + counts.UNKNOWN }}/></div><dl className="count-grid"><div><dt>Fresh</dt><dd>{counts.FRESH}</dd></div><div><dt>Aging</dt><dd>{counts.AGING}</dd></div><div><dt>Stale</dt><dd>{counts.STALE}</dd></div><div><dt>Unknown</dt><dd>{counts.UNKNOWN}</dd></div></dl><p>{limited ? "The current state is held. Weak evidence blocks a new positive confirmation; it does not prove deterioration." : "Evidence is current enough to evaluate new confirmations."}</p><button className="text-button" onClick={() => go("data")}>See what limits confidence →</button></article>
+      <article className="answer-card changed-card"><div className="answer-heading"><span className="eyebrow">WHAT CHANGED</span><Pill>No state change</Pill></div><h2>Since the last verified snapshot</h2><div className="change-list">{snapshot.what_changed.slice(0, 4).map((change) => <div key={change.text}><span className={`delta delta-${change.kind}`}>{change.kind === "better" ? "↑" : change.kind === "worse" ? "↓" : "—"}</span><p>{change.text}</p></div>)}</div></article>
+    </div>
+  </section>;
+}
+
+function GateRow({ name, signal, gate, freshness }: { name: string; signal: Signal; gate: Snapshot["b2"]["slow"][number]; freshness: EffectiveFreshness }) {
+  const label = gateLabel(gate.state, freshness);
+  return <details className="gate-row"><summary><span className={`status-dot tone-${toneFor(label)}`}/><div><strong>{name}</strong><small>{gate.nearest}</small></div><Pill>{label}</Pill><b>＋</b></summary><div className="gate-detail"><section><span>Current evidence</span><strong>{signal.current_value}</strong></section><section><span>Exact rule</span><strong>{signal.threshold}</strong></section><section><span>What is still needed</span><strong>{freshness === "STALE" || freshness === "UNKNOWN" ? "A valid source check before this gate can count." : gate.nearest}</strong></section></div></details>;
+}
+
+function RegimeView({ snapshot, freshness, go }: { snapshot: Snapshot; freshness: Map<number, EffectiveFreshness>; go: (view: View) => void }) {
+  const signal = (id: number) => snapshot.signals.find((item) => item.signal_id === id)!;
+  const path = (title: string, condition: string, entries: Array<[number, string]>, gates: Snapshot["b2"]["slow"]) => <article className="panel path-card"><div className="card-heading"><div><span className="eyebrow">{condition}</span><h2>{title}</h2></div><Pill>{gates.filter((gate) => gate.state === "SATISFIED").length} confirmed</Pill></div><ol>{entries.map(([id, label], index) => <li key={id}><span>{index + 1}</span><div><strong>{label}</strong><small>{gates[index].nearest}</small></div><Pill>{gateLabel(gates[index].state, freshness.get(id) ?? "UNKNOWN")}</Pill></li>)}</ol></article>;
+  return <section className="page-view"><div className="page-heading"><div><span className="eyebrow">PORTFOLIO-WIDE MACRO PERMISSION</span><h1>Conditions that force a regime change</h1><p>B1 remains risk-on. Selling begins only when a complete canonical path is confirmed; stale evidence never helps a gate pass.</p></div><div className="state-summary"><div><strong>Strongly risk-on</strong><span>{snapshot.state.code} · state held</span></div><Pill>Selective adds</Pill></div></div>
+    <div className="two-col regime-context"><article className="panel"><span className="eyebrow">WHY RISK IS STILL PERMITTED</span><ul>{snapshot.why_still_long.map((reason) => <li key={reason}>{reason}</li>)}</ul></article><article className="panel warning-panel"><span className="eyebrow">WHY B1 WARNINGS ARE ACTIVE</span><ul>{snapshot.why_b1.map((reason) => <li key={reason}>{reason}</li>)}</ul></article></div>
+    <div className="two-col path-overview">{path("Slow distribution", "ALL THREE REQUIRED", [[4, "QQQ/SOXX structure fails"], [7, "Financing or fundamentals break"], [5, "Breadth or forced flow confirms"]], snapshot.b2.slow)}{path("Fast shock", "MARKET + FUNDING, OR DISCRETE EVENT", [[2, "Yen and volatility shock"], [3, "Actual funding stress"], [9, "Discrete financing or margin event"]], snapshot.b2.fast)}</div>
+    <div className="two-col gate-details"><article className="panel"><div className="card-heading"><div><span className="eyebrow">SLOW PATH · EXACT EVIDENCE</span><h2>Distribution gates</h2></div></div><GateRow name="Equity structure failure" signal={signal(4)} gate={snapshot.b2.slow[0]} freshness={freshness.get(4) ?? "UNKNOWN"}/><GateRow name="Financing or fundamental anchor" signal={signal(7)} gate={snapshot.b2.slow[1]} freshness={freshness.get(7) ?? "UNKNOWN"}/><GateRow name="Breadth or forced-flow confirmation" signal={signal(5)} gate={snapshot.b2.slow[2]} freshness={freshness.get(5) ?? "UNKNOWN"}/></article><article className="panel"><div className="card-heading"><div><span className="eyebrow">FAST PATH · EXACT EVIDENCE</span><h2>Shock gates</h2></div></div><GateRow name="Yen plus volatility shock" signal={signal(2)} gate={snapshot.b2.fast[0]} freshness={freshness.get(2) ?? "UNKNOWN"}/><GateRow name="Actual funding stress" signal={signal(3)} gate={snapshot.b2.fast[1]} freshness={freshness.get(3) ?? "UNKNOWN"}/><GateRow name="Discrete forced-flow event" signal={signal(9)} gate={snapshot.b2.fast[2]} freshness={freshness.get(9) ?? "UNKNOWN"}/></article></div>
+    <div className="integrity-note"><div><strong>Full 14-signal board</strong><p>Source age, refresh method, coverage, exact thresholds, and engineering blockers live on Data.</p></div><button className="text-button" onClick={() => go("data")}>Open Data →</button></div>
+  </section>;
+}
+
+function ManiaView() {
+  return <section className="page-view"><div className="page-heading"><div><span className="eyebrow">SPECULATION AFFECTS PROFIT SAVING—NOT THE MACRO STATE</span><h1>When more winning profit becomes permanent</h1><p>Mania Heat determines whether broad speculative excess is mature enough to raise the SWVXX saving rate.</p></div><div className="heat-summary"><span>CURRENT RATE</span><strong>25%</strong><small>Mania evidence incomplete</small></div></div>
+    <div className="mania-policy"><article className="current"><span>NORMAL / UNCLASSIFIED</span><strong>25%</strong><small>Current</small></article><i>↓</i><article><span>MANIA BROADENING</span><strong>33%</strong><small>At least 3 of 5 eligible pillars</small></article><i>↓</i><article><span>LATE / EUPHORIC</span><strong>50%</strong><small>Euphoria plus distribution evidence</small></article><i>↓</i><article className="override"><span>B2 REGIME OVERRIDE</span><strong>SELL PLAN</strong><small>Active monetization replaces the ordinary ratchet</small></article></div>
+    <div className="section-heading"><div><span className="eyebrow">CURRENT LIMIT</span><h2>Zero of five pillars have valid observations</h2></div><Pill>Unknown ≠ calm</Pill></div>
+    <div className="mania-list compact">{maniaPillars.map((pillar, index) => { const source = researchInputs.find((item) => item.id === pillar.sourceId)!; return <details key={pillar.id}><summary><span>{index + 1}</span><strong>{pillar.label}</strong><Pill>Not implemented</Pill><b>＋</b></summary><div><p>{pillar.note}</p><dl><section><dt>Decision question</dt><dd>{source.decisionQuestion}</dd></section><section><dt>Candidate source</dt><dd><a href={source.sourceUrl} target="_blank" rel="noreferrer">{source.source} ↗</a></dd></section><section><dt>Target cadence</dt><dd>{source.cadence}</dd></section><section><dt>Main failure mode</dt><dd>{source.failureModes}</dd></section></dl></div></details>; })}</div>
+    <div className="integrity-note"><div><strong>No score is safer than a fake score.</strong><p>Until at least three pillars are eligible, the base 25% rule remains active and no claim about market calm is made.</p></div></div>
+  </section>;
+}
+
+const newPosition = (): PortfolioPosition => ({ id: "", account: "IRA", symbol: "", instrument: "", theme: "", themeState: "HEALTHY", assetState: "HEALTHY", positionState: "HEALTHY", evidenceFreshness: "UNKNOWN", highestConviction: false, nextProof: "", invalidation: "" });
+
+function ConvictionView({ snapshot, positions, setPositions }: { snapshot: Snapshot; positions: PortfolioPosition[]; setPositions: (positions: PortfolioPosition[]) => void }) {
+  const [draft, setDraft] = useState<PortfolioPosition>(newPosition());
+  const [selectedId, setSelectedId] = useState<string | null>(positions[0]?.id ?? null);
+  const selected = positions.find((position) => position.id === selectedId) ?? null;
+  const selectedDecision = selected ? decidePosition(selected, snapshot.state.code) : null;
+  const add = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!draft.symbol.trim() || !draft.instrument.trim() || !draft.theme.trim()) return;
+    const position = { ...draft, id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}` };
+    const next = [...positions, position];
+    setPositions(next); setSelectedId(position.id); setDraft(newPosition());
+  };
+  return <section className="page-view"><div className="page-heading"><div><span className="eyebrow">POSITION-SPECIFIC DECISIONS</span><h1>Action for each position</h1><p>The macro regime sets portfolio permission. Theme, asset, and exact instrument evidence determine the action for each holding.</p></div><div className="state-summary"><div><strong>Selective adds permitted</strong><span>{snapshot.state.code} macro permission</span></div><Pill>Manual inputs</Pill></div></div>
+    {positions.length === 0 ? <div className="empty-state"><span className="eyebrow">NO ACTUAL POSITIONS ENTERED</span><h2>Add a position to generate a deterministic advisory</h2><p>No demo holding is used here. The first local-capable version intentionally works from cheap, manually maintained facts and does not require a brokerage API or an LLM.</p></div> : <div className="decision-layout"><div className="matrix-wrap"><table className="matrix decision-table"><thead><tr><th>Position</th><th>Account</th><th>Thesis</th><th>Instrument</th><th>Macro permission</th><th>Action</th></tr></thead><tbody>{positions.map((position) => { const decision = decidePosition(position, snapshot.state.code); return <tr key={position.id} tabIndex={0} onClick={() => setSelectedId(position.id)} onKeyDown={(event) => { if (event.key === "Enter") setSelectedId(position.id); }} className={selectedId === position.id ? "selected" : ""}><td><strong>{position.symbol}</strong><small>{position.instrument}</small></td><td>{position.account}</td><td>{position.themeState === "HEALTHY" || position.themeState === "STRENGTHENING" ? "Healthy" : position.themeState === "CAUTION" ? "Caution" : "Failed"}</td><td>{position.positionState === "STRONG" || position.positionState === "HEALTHY" ? "Healthy" : position.positionState === "CAUTION" ? "Caution" : "Failed"}</td><td>{decision.macroPermission}</td><td><strong className={`text-${decision.tone}`}>{decision.action}</strong></td></tr>; })}</tbody></table></div>{selected && selectedDecision && <aside className="position-detail"><span className="eyebrow">WHY {selected.symbol} IS {selectedDecision.action}</span><h2>{selected.symbol} · {selected.instrument}</h2><div className="decision-layers"><article><span>Macro environment</span><strong>{selectedDecision.macroPermission}</strong><p>The portfolio-wide regime controls what lower layers are allowed to do.</p></article><article><span>Theme</span><strong>{selected.themeState.toLowerCase()}</strong><p>{selected.theme}: manually maintained thesis state.</p></article><article><span>Asset</span><strong>{selected.assetState.toLowerCase()}</strong><p>The specific company or token is judged separately from the theme.</p></article><article><span>Exact position</span><strong>{selected.positionState.toLowerCase()}</strong><p>{selected.instrument}; evidence is {selected.evidenceFreshness.toLowerCase()}.</p></article></div><div className={`decision-result result-${selectedDecision.tone}`}><span>RESULT</span><strong>{selectedDecision.action}</strong>{selectedDecision.why.map((reason) => <p key={reason}>{reason}</p>)}</div><h3>Conditions that change this decision</h3><ul className="change-conditions">{selectedDecision.changes.map((change) => <li key={change.action}><strong>{change.action}</strong><span>{change.condition}</span></li>)}</ul><button className="danger-link" onClick={() => { const next = positions.filter((position) => position.id !== selected.id); setPositions(next); setSelectedId(next[0]?.id ?? null); }}>Remove position</button></aside>}</div>}
+    <details className="input-panel" open={positions.length === 0}><summary><div><span className="eyebrow">MANUAL POSITION INPUT</span><h2>Add an actual IRA or Perps position</h2></div><b>＋</b></summary><form className="position-form" onSubmit={add}><label><span>Account</span><select value={draft.account} onChange={(event) => setDraft({ ...draft, account: event.target.value as "IRA" | "PERPS" })}><option>IRA</option><option>PERPS</option></select></label><label><span>Symbol / position</span><input value={draft.symbol} onChange={(event) => setDraft({ ...draft, symbol: event.target.value })} placeholder="MOS" required/></label><label><span>Exact instrument</span><input value={draft.instrument} onChange={(event) => setDraft({ ...draft, instrument: event.target.value })} placeholder="Jan 2028 $50 call" required/></label><label><span>Theme</span><input value={draft.theme} onChange={(event) => setDraft({ ...draft, theme: event.target.value })} placeholder="Phosphate scarcity" required/></label><LayerSelect label="Theme state" value={draft.themeState} onChange={(value) => setDraft({ ...draft, themeState: value as HumanLayerState })}/><LayerSelect label="Asset state" value={draft.assetState} onChange={(value) => setDraft({ ...draft, assetState: value as HumanLayerState })}/><label><span>Position state</span><select value={draft.positionState} onChange={(event) => setDraft({ ...draft, positionState: event.target.value as PositionStructureState })}><option>STRONG</option><option>HEALTHY</option><option>CAUTION</option><option>FAILED</option></select></label><label><span>Evidence freshness</span><select value={draft.evidenceFreshness} onChange={(event) => setDraft({ ...draft, evidenceFreshness: event.target.value as PortfolioPosition["evidenceFreshness"] })}><option>FRESH</option><option>AGING</option><option>STALE</option><option>UNKNOWN</option></select></label><label><span>Next proof / review</span><input value={draft.nextProof} onChange={(event) => setDraft({ ...draft, nextProof: event.target.value })} placeholder="Next earnings"/></label><label><span>Invalidation</span><input value={draft.invalidation} onChange={(event) => setDraft({ ...draft, invalidation: event.target.value })} placeholder="Financing or thesis break"/></label><label className="checkbox-field"><input type="checkbox" checked={draft.highestConviction} onChange={(event) => setDraft({ ...draft, highestConviction: event.target.checked })}/><span>Highest-conviction setup</span></label><button className="primary-button" type="submit">Add position</button></form></details>
+    <details className="documentation"><summary><div><span className="eyebrow">EXPLANATORY DOCUMENTATION</span><h2>How Conviction decisions work</h2></div><b>＋</b></summary><div className="layer-definitions">{[{ t: "Macro", d: "Overall environment and portfolio-wide risk permission." }, { t: "Theme", d: "Health of the broader investment thesis." }, { t: "Asset", d: "Ability of the company or token to capture and finance the theme." }, { t: "Position", d: "Survival of the exact instrument through the thesis window." }, { t: "Action", d: "The current portfolio instruction." }].map((item) => <article key={item.t}><h3>{item.t}</h3><p>{item.d}</p></article>)}</div><p className="architecture-rule">Macro → Theme → Asset → Position → Action. B2/C always overrides position conviction.</p></details>
+  </section>;
+}
+
+function LayerSelect({ label, value, onChange }: { label: string; value: HumanLayerState; onChange: (value: string) => void }) {
+  return <label><span>{label}</span><select value={value} onChange={(event) => onChange(event.target.value)}><option>STRENGTHENING</option><option>HEALTHY</option><option>CAUTION</option><option>FAILED</option></select></label>;
+}
+
+function PlaceholderBanner({ account }: { account: string }) {
+  return <div className="placeholder-banner"><strong>LOCAL-PORT PLACEHOLDER</strong><span>{account} uses obvious demonstration data until a real account adapter is connected. It does not feed Conviction.</span></div>;
+}
+
+function Spark({ values }: { values: number[] }) {
+  const min = Math.min(...values); const max = Math.max(...values); const span = max - min || 1;
+  const points = values.map((value, index) => `${(index / (values.length - 1)) * 100},${28 - ((value - min) / span) * 24}`).join(" ");
+  return <svg className="spark" viewBox="0 0 100 32" role="img" aria-label="Recent trend"><polyline points={points}/></svg>;
+}
+
+function StressTable({ current, scenarios, permanentLabel }: { current: number; scenarios: Array<{ name: string; navAfter: number; lossPct: number; permanent: number; largest: string }>; permanentLabel: string }) {
+  return <div className="matrix-wrap"><table className="matrix"><thead><tr><th>Scenario</th><th>Value after</th><th>Loss</th><th>{permanentLabel}</th><th>Largest driver</th></tr></thead><tbody>{scenarios.map((scenario) => <tr key={scenario.name}><td><strong>{scenario.name}</strong></td><td>{money(scenario.navAfter)}</td><td className={scenario.lossPct < 0 ? "text-green" : "text-red"}>{scenario.lossPct < 0 ? "+" : "−"}{Math.abs(scenario.lossPct)}%</td><td>{money(scenario.permanent)}</td><td>{scenario.largest}</td></tr>)}</tbody></table><div className="table-note">Starting value: {money(current)} · deterministic scenario math</div></div>;
+}
+
+function IRAView() {
+  return <section className="page-view"><PlaceholderBanner account="IRA"/><div className="page-heading compact"><div><span className="eyebrow">FUTURE LOCAL ACCOUNT VIEW</span><h1>IRA risk surface</h1><p>Reserved for allocation, instrument survival, cluster heat, and scenario math once real account data is connected locally.</p></div><Pill>Demo NAV {money(iraDemo.nav)}</Pill></div><div className="metric-grid six"><article><span>NAV</span><strong>{money(iraDemo.nav)}</strong><small>Demo</small></article><article><span>SWVXX reserve</span><strong>{money(iraDemo.swvxx)}</strong><small>{iraDemo.swvxxPct}% · floor {money(iraDemo.floor)}</small></article><article><span>Saved gains</span><strong>{money(iraDemo.banked)}</strong><small>One-way reserve</small></article><article><span>Profit saved</span><strong>{iraDemo.sweepRate}%</strong><small>Base stage</small></article><article><span>Options at risk</span><strong>{money(iraDemo.optionPremiumAtRisk)}</strong><small>Defined loss</small></article><article><span>Pending bids</span><strong>{money(iraDemo.pendingBids)}</strong><small>Not exposure yet</small></article></div><div className="two-col account-panels"><article className="panel"><div className="card-heading"><div><span className="eyebrow">EXPOSURE</span><h2>Capital mix</h2></div><Pill>Demo</Pill></div><div className="allocation-bar"><i style={{ width: "25%" }}/><i style={{ width: "17.5%" }}/><i style={{ width: "24.5%" }}/><i style={{ width: "33%" }}/></div><div className="allocation-legend"><span>Cash 25%</span><span>SWVXX 17.5%</span><span>Equities 24.5%</span><span>Options 33%</span></div></article><article className="panel"><div className="card-heading"><div><span className="eyebrow">CAUSAL CLUSTER HEAT</span><h2>Risk is not ticker count</h2></div><Pill>Demo</Pill></div>{iraDemo.clusters.map((cluster) => <div className="cluster" key={cluster.name}><span>{cluster.name}</span><div><i style={{ width: `${cluster.risk}%` }}/></div><strong>{cluster.risk}%</strong></div>)}</article></div><div className="section-heading"><div><span className="eyebrow">PLACEHOLDER POSITIONS</span><h2>Role, horizon, and instrument survival</h2></div></div><div className="matrix-wrap"><table className="matrix"><thead><tr><th>Example</th><th>Instrument</th><th>Role</th><th>Weight</th><th>Conviction</th><th>Thesis window</th><th>Expiry</th><th>Buffer</th><th>Next proof</th></tr></thead><tbody>{iraDemo.positions.map((position) => <tr key={position.symbol}><td><strong>{position.symbol}</strong></td><td>{position.instrument}</td><td><Pill>{position.role}</Pill></td><td>{position.weight}</td><td>{position.conviction === "GREEN" ? "Healthy" : "Caution"}</td><td>{position.horizon}</td><td>{position.expiry}</td><td>{position.buffer === "INCOMPATIBLE" ? "Danger" : position.buffer === "STRONG" ? "Strong" : "Not applicable"}</td><td>{position.catalyst}</td></tr>)}</tbody></table></div><div className="section-heading"><div><span className="eyebrow">PLACEHOLDER STRESS TEST</span><h2>Capital survival</h2></div></div><StressTable current={iraDemo.nav} scenarios={iraDemo.scenarios} permanentLabel="SWVXX survives"/></section>;
+}
+
+function PerpsView() {
+  return <section className="page-view"><PlaceholderBanner account="Perps / Hyperliquid"/><div className="page-heading compact"><div><span className="eyebrow">FUTURE LOCAL ACCOUNT VIEW</span><h1>Perps risk surface</h1><p>Reserved for public-address positions, stops, liquidation distance, clusters, and deterministic stress. No execution layer.</p></div><Pill>Demo account {money(perpsDemo.accountValue)}</Pill></div><div className="metric-grid six"><article><span>Account value</span><strong>{money(perpsDemo.accountValue)}</strong><small>Demo</small></article><article><span>Unrealized P&amp;L</span><strong className="text-green">+{money(perpsDemo.upnl)}</strong><small>{perpsDemo.upnlPct}% of account</small></article><article><span>Margin used</span><strong>{perpsDemo.marginUsage}%</strong><Spark values={[28, 31, 37, 35, 42]}/></article><article><span>Risk at stops</span><strong>{money(perpsDemo.stopRisk)}</strong><small>{perpsDemo.stopRiskPct}% of account</small></article><article><span>After partial profits</span><strong>{money(perpsDemo.afterTpRisk)}</strong><small>Remaining stop risk</small></article><article><span>Correlated risk</span><strong className="text-amber">{perpsDemo.correlatedHeat}</strong><small>Crypto beta dominates</small></article></div><div className="section-heading"><div><span className="eyebrow">PLACEHOLDER POSITIONS</span><h2>Stops, liquidation, and payoff path</h2></div><Pill>Demo notional {money(perpsDemo.notional)}</Pill></div><div className="matrix-wrap"><table className="matrix"><thead><tr><th>Example</th><th>Role</th><th>Entry</th><th>Mark</th><th>Leverage</th><th>Liquidation</th><th>Stop</th><th>Take profit</th><th>Risk at stop</th><th>Cluster</th></tr></thead><tbody>{perpsDemo.positions.map((position) => <tr key={position.symbol}><td><strong>{position.symbol}</strong></td><td><Pill>{position.role}</Pill></td><td>{position.entry}</td><td>{position.mark}</td><td>{position.leverage}</td><td>{position.liquidation}</td><td>{position.stop}</td><td>{position.tp}</td><td>{position.risk}</td><td>{position.cluster}</td></tr>)}</tbody></table></div><div className="two-col account-panels"><article className="panel"><div className="card-heading"><div><span className="eyebrow">CLUSTER HEAT</span><h2>Risk if stops fail together</h2></div></div>{perpsDemo.clusters.map((cluster) => <div className="cluster" key={cluster.name}><span>{cluster.name}</span><div><i style={{ width: `${cluster.risk}%` }}/></div><strong>{cluster.risk}%</strong></div>)}</article><article className="panel focus-loss"><span className="eyebrow">LARGEST PROFIT CONTRIBUTOR</span><strong>EXAMPLE · SOL</strong><p>A single demo position supplies most unrealized profit and shares a causal cluster with BNB.</p></article></div><div className="section-heading"><div><span className="eyebrow">PLACEHOLDER STRESS TEST</span><h2>Capital survival</h2></div></div><StressTable current={perpsDemo.accountValue} scenarios={perpsDemo.scenarios} permanentLabel="Permanent capital"/></section>;
+}
+
+function CapitalView({ swvxx, setSwvxx }: { swvxx: string; setSwvxx: (value: string) => void }) {
+  const current = swvxx === "" ? null : Number(swvxx); const valid = current !== null && Number.isFinite(current); const buffer = valid ? current - 15 : null; const below = buffer !== null && buffer < 0;
+  return <section className="page-view"><div className="page-heading"><div><span className="eyebrow">PERMANENT CAPITAL POLICY</span><h1>Protect gains without abandoning upside</h1><p>SWVXX moves in one direction. The current regime and Mania stage set the saving rate; your actual allocation determines whether the 15% floor is satisfied.</p></div><div className="policy-lock"><span>ACTIVE PROFIT-SAVING RATE</span><strong>25%</strong><small>Risk-on + Mania unclassified</small></div></div><div className={`reserve-control ${below ? "below-floor" : ""}`}><div><span className="eyebrow">CURRENT SWVXX ALLOCATION</span><h2><InfoTerm term="SWVXX">One-way cash reserve</InfoTerm></h2><p>Enter the real percentage. It is stored on this device and is never inferred from placeholder account data.</p></div><label><span>Current SWVXX</span><div><input aria-label="Current SWVXX percentage" type="number" min="0" max="100" step="0.1" placeholder="18.4" value={swvxx} onChange={(event) => setSwvxx(event.target.value)}/><b>%</b></div><small>of portfolio</small></label><div className="reserve-math"><article><span>Minimum</span><strong>15.0%</strong></article><article><span>Current</span><strong>{valid ? `${current.toFixed(1)}%` : "Not entered"}</strong></article><article><span>Buffer</span><strong className={below ? "text-red" : buffer !== null ? "text-green" : ""}>{buffer === null ? "—" : `${buffer >= 0 ? "+" : ""}${buffer.toFixed(1)}%`}</strong></article></div>{below && <div className="floor-alert"><strong>Below the 15% minimum.</strong><span>Raise SWVXX by {Math.abs(buffer!).toFixed(1)} percentage points.</span></div>}</div><div className="section-heading"><div><span className="eyebrow">SAVE PROFITS</span><h2>Move 25% of realized winning profits into SWVXX</h2></div></div><div className="profit-explainer"><article><span>Trade cost returned</span><strong>$500</strong><small>Remains deployable</small></article><i>＋</i><article><span>Realized profit</span><strong>$1,000</strong><small>Apply 25% here</small></article><i>→</i><article className="saved"><span>Save permanently</span><strong>$250</strong><small>Move to SWVXX</small></article><i>＋</i><article><span>Available to rotate</span><strong>$1,250</strong><small>Principal + remaining profit</small></article></div><div className="section-heading"><div><span className="eyebrow">CAPITAL RATCHET</span><h2>Save more as speculation matures</h2></div><span>B2 is a separate monetization override</span></div><div className="policy-ladder">{capitalPolicy.map((policy, index) => <article className={index === 0 ? "current" : index === 3 ? "override" : ""} key={policy.band}><span>{index === 0 ? "NORMAL / CURRENT" : index === 1 ? "MANIA" : index === 2 ? "LATE MANIA" : "B2 / EXIT MODE"}</span><strong>{policy.sweep}</strong><p>{policy.trigger.replaceAll("A/B1", "Risk-on").replaceAll("B2/C", "Confirmed deterioration")}</p><small>{index === 0 ? "Active now" : "Activates only when the rule is met"}</small></article>)}</div></section>;
+}
+
+const today = () => new Date().toISOString().slice(0, 10);
+const reviewDate = () => new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+const newEvidence = (): ManualEvidenceEntry => ({ id: "", signalId: 9, signalName: "Warehouse / revolver terms", sourceUrl: "", observationDate: today(), checkedDate: today(), conclusion: "UNCLEAR", supportingFact: "", evidenceStatus: "CURRENT", reviewDate: reviewDate(), notes: "", verificationStatus: "DRAFT" });
+
+function ManualEvidenceInbox({ signals, entries, setEntries }: { signals: Signal[]; entries: ManualEvidenceEntry[]; setEntries: (entries: ManualEvidenceEntry[]) => void }) {
+  const [draft, setDraft] = useState<ManualEvidenceEntry>(newEvidence());
+  const add = (event: React.FormEvent) => {
+    event.preventDefault();
+    const selected = signals.find((signal) => signal.signal_id === draft.signalId)!;
+    const entry = { ...draft, id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}`, signalName: selected.name };
+    normalizeManualEvidence(entry);
+    setEntries([entry, ...entries]); setDraft(newEvidence());
+  };
+  return <details className="input-panel manual-inbox"><summary><div><span className="eyebrow">HUMAN-VERIFIED EVIDENCE</span><h2>Manual Evidence Inbox</h2></div><div className="summary-actions"><Pill>{entries.length} entries</Pill><b>＋</b></div></summary><div className="manual-body"><p className="section-intro">Private-credit events, facility amendments, compute renewals, and intervention evidence belong here when automation would be weaker than a sourced human check.</p><form className="evidence-form" onSubmit={add}><label><span>Signal</span><select value={draft.signalId} onChange={(event) => { const signalId = Number(event.target.value); const selected = signals.find((signal) => signal.signal_id === signalId)!; setDraft({ ...draft, signalId, signalName: selected.name }); }}>{signals.map((signal) => <option key={signal.signal_id} value={signal.signal_id}>{signal.signal_id}. {signal.name}</option>)}</select></label><label><span>Source URL</span><input type="url" required value={draft.sourceUrl} onChange={(event) => setDraft({ ...draft, sourceUrl: event.target.value })} placeholder="https://www.sec.gov/..."/></label><label><span>Observation date</span><input type="date" required value={draft.observationDate} onChange={(event) => setDraft({ ...draft, observationDate: event.target.value })}/></label><label><span>Checked date</span><input type="date" required value={draft.checkedDate} onChange={(event) => setDraft({ ...draft, checkedDate: event.target.value })}/></label><label><span>Human conclusion</span><select value={draft.conclusion} onChange={(event) => setDraft({ ...draft, conclusion: event.target.value as ManualEvidenceEntry["conclusion"] })}><option value="NO_EVENT">No qualifying event found</option><option value="WATCH">Watch</option><option value="THRESHOLD_MET">Threshold met</option><option value="UNCLEAR">Unclear</option></select></label><label><span>Evidence status</span><select value={draft.evidenceStatus} onChange={(event) => setDraft({ ...draft, evidenceStatus: event.target.value as ManualEvidenceEntry["evidenceStatus"] })}><option>CURRENT</option><option>STALE</option><option>UNKNOWN</option></select></label><label className="wide"><span>Exact supporting fact</span><textarea required value={draft.supportingFact} onChange={(event) => setDraft({ ...draft, supportingFact: event.target.value })} placeholder="Record the specific sourced fact—never infer calm from silence."/></label><label><span>Automatic review date</span><input type="date" required value={draft.reviewDate} onChange={(event) => setDraft({ ...draft, reviewDate: event.target.value })}/></label><label><span>Verification</span><select value={draft.verificationStatus} onChange={(event) => setDraft({ ...draft, verificationStatus: event.target.value as ManualEvidenceEntry["verificationStatus"] })}><option>DRAFT</option><option>VERIFIED</option></select></label><label className="wide"><span>Notes</span><textarea value={draft.notes} onChange={(event) => setDraft({ ...draft, notes: event.target.value })}/></label><button className="primary-button" type="submit">Save evidence entry</button></form><div className="manual-entries">{entries.length === 0 ? <div className="empty-inline"><strong>No manual evidence recorded on this device.</strong><span>A blank inbox is unknown—not proof that no event occurred.</span></div> : entries.map((entry) => { const normalized = normalizeManualEvidence(entry); return <article key={entry.id}><div><strong>{entry.signalName}</strong><Pill>{entry.verificationStatus}</Pill></div><p>{entry.supportingFact}</p><dl><div><dt>Observed</dt><dd>{fmtTime(normalized.observed_at)}</dd></div><div><dt>Checked</dt><dd>{fmtTime(normalized.checked_at)}</dd></div><div><dt>Review by</dt><dd>{fmtTime(normalized.expires_at)}</dd></div><div><dt>Conclusion</dt><dd>{entry.conclusion.replaceAll("_", " ").toLowerCase()}</dd></div></dl><a href={entry.sourceUrl} target="_blank" rel="noreferrer">Open source ↗</a><button className="danger-link" onClick={() => setEntries(entries.filter((item) => item.id !== entry.id))}>Remove</button></article>; })}</div></div></details>;
+}
+
+function RefreshReportCard({ report }: { report: RefreshReport }) {
+  return <article className="refresh-report"><div><span className="eyebrow">LAST MANUAL REFRESH</span><h2>Partial refresh report</h2><p>{fmtTime(report.checked_at)}</p></div><dl><div><dt>Succeeded</dt><dd>{report.succeeded}</dd></div><div><dt>Failed</dt><dd>{report.failed}</dd></div><div><dt>Unavailable</dt><dd>{report.unavailable}</dd></div><div><dt>Human review</dt><dd>{report.human_review}</dd></div><div><dt>Signals unchanged</dt><dd>{report.unchanged}</dd></div></dl><details><summary>Collector-by-collector record</summary><ul>{report.attempts.map((attempt, index) => <li key={`${attempt.collector}-${index}`}><Pill>{attempt.status}</Pill><strong>{attempt.collector}</strong><span>{attempt.detail}</span></li>)}</ul></details></article>;
+}
+
+function DataView({ snapshot, freshness, openSignal, manualEntries, setManualEntries }: { snapshot: Snapshot; freshness: Map<number, EffectiveFreshness>; openSignal: (signal: Signal) => void; manualEntries: ManualEvidenceEntry[]; setManualEntries: (entries: ManualEvidenceEntry[]) => void }) {
+  const counts = freshnessCounts(freshness); const limited = counts.STALE + counts.UNKNOWN > 0;
+  const limitations = [
+    freshness.get(4) !== "FRESH" ? "Quarterly-VWAP structure needs a successful current calculation." : null,
+    freshness.get(5) !== "FRESH" ? "Breadth confirmation needs a successful current calculation." : null,
+    "Repo funding remains partial: facilities, fails, TGCR distribution, and dealer/prime evidence are incomplete.",
+    `${collectorRegistry.filter((entry) => entry.currentRefreshMethod === "Human verification").length} signals intentionally require human verification.`,
+    collectorRegistry.some((entry) => entry.evidencePath === "NOT_IMPLEMENTED") ? "Stablecoin supply and multi-venue peg collection are not implemented." : null,
+  ].filter(Boolean) as string[];
+  return <section className="page-view"><div className="page-heading"><div><span className="eyebrow">CURRENT CONFIDENCE LIMITS</span><h1>Evidence health</h1><p>Target cadence is separated from actual refresh behavior. Nothing on this Site runs hourly in the background.</p></div><div className={`quality-summary ${limited ? "limited" : "strong"}`}><span>EVIDENCE QUALITY</span><strong>{limited ? "LIMITED" : "STRONG"}</strong><small>{counts.FRESH} fresh · {counts.AGING} aging · {counts.STALE} stale · {counts.UNKNOWN} unknown</small></div></div><div className="data-summary"><article><span className="eyebrow">CURRENT LIMITS</span><ul>{limitations.map((limit) => <li key={limit}>{limit}</li>)}</ul></article><article><span className="eyebrow">STATE CONSEQUENCE</span><strong>Current {snapshot.state.code} state is held.</strong><p>Incomplete evidence cannot confirm B2 and cannot certify improvement. It casts no positive vote.</p></article></div>
+    {snapshot.refresh_report && <RefreshReportCard report={snapshot.refresh_report}/>}<ManualEvidenceInbox signals={snapshot.signals} entries={manualEntries} setEntries={setManualEntries}/>
+    <div className="section-heading"><div><span className="eyebrow">COMPLETE DIAGNOSTIC TABLE</span><h2>Every signal, source check, and implementation path</h2></div><span>Select a row for the exact rule</span></div><div className="matrix-wrap"><table className="matrix data-table"><thead><tr><th>Input</th><th>Conclusion</th><th>Evidence age</th><th>Observed</th><th>Last actual check</th><th>Expires</th><th>Target cadence</th><th>Current refresh method</th><th>Coverage</th></tr></thead><tbody>{snapshot.signals.map((signal) => { const value = freshness.get(signal.signal_id) ?? "UNKNOWN"; const collector = collectorFor(signal.signal_id); return <tr key={signal.signal_id} onClick={() => openSignal(signal)} tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") openSignal(signal); }}><td><strong>{String(signal.signal_id).padStart(2, "0")} · {signal.name}</strong><small>{signal.domain}</small></td><td><Pill>{signalConclusion(signal)}</Pill></td><td><Pill>{freshnessLabel(value)}</Pill></td><td>{fmtTime(signal.observed_at ?? signal.effective_at)}</td><td>{fmtTime(signal.checked_at ?? signal.retrieved_at)}</td><td>{fmtTime(signal.expires_at)}</td><td>{collector.targetCadence}</td><td>{collector.currentRefreshMethod}</td><td><Pill>{collector.evidencePath.replaceAll("_", " ")}</Pill><small>{collector.implementation}</small></td></tr>; })}</tbody></table></div>
+    <details className="documentation"><summary><div><span className="eyebrow">IMPLEMENTATION BACKLOG</span><h2>What data work is worth doing next</h2></div><b>＋</b></summary><div className="debt-list">{dataDebt.map((item) => <article key={item.rank}><span>{String(item.rank).padStart(2, "0")}</span><div><strong>{item.feed}</strong><p>{item.why}</p><small>Next: {item.next}</small></div><Pill>{item.category.replace("AUTOMATED", "Automated").replace("SEMI-AUTO", "Semi-automated")}</Pill><b>{item.score}</b></article>)}</div></details>
+  </section>;
+}
+
+function ResearchView({ snapshot, history }: { snapshot: Snapshot; history: HistoryItem[] }) {
+  const items = history.length ? history : [{ id: 0, snapshot_at: snapshot.snapshot_at, trigger: "seed", snapshot }];
+  const thesisSources = [
+    { claim: "Runnable leverage is extreme, but vulnerability alone cannot trigger an unwind.", source: "FINRA Margin Statistics", url: "https://www.finra.org/rules-guidance/key-topics/margin-accounts/margin-statistics" },
+    { claim: "Broad funding and bank-capital evidence still delay the systemic-break thesis.", source: "Federal Reserve Financial Stability Report", url: "https://www.federalreserve.gov/publications/financial-stability-report.htm" },
+    { claim: "Yen-funded leverage and nonbank amplification can compress the exit window.", source: "BIS Quarterly Review", url: "https://www.bis.org/publ/qtrpdf/r_qt2409.pdf" },
+    { claim: "AI economic clearing is a 2026–32 contract and refinancing process—not a 2029 crash date.", source: "Canonical Operating Model v1.5", url: "https://www.federalreserve.gov/econres/notes/feds-notes/the-ai-buildout-and-the-economy-publicly-available-data-to-assess-ais-impact-20260717.html" },
+  ];
+  return <section className="page-view"><div className="page-heading"><div><span className="eyebrow">THESIS · SOURCES · HISTORY</span><h1>Research library</h1><p>Deep evidence stays accessible and traceable here. Home receives only the resulting state, policy, changes, transition risk, and evidence limits.</p></div><Pill>Canonical v1.5</Pill></div><details className="research-section" open><summary><div><span className="eyebrow">CURRENT THESIS IN HUMAN LANGUAGE</span><h2>Supported, narrowed, and still risk-on</h2></div><b>＋</b></summary><div className="thesis-summary"><article><span>BASE PATH</span><strong>Further melt-up or rolling transition</strong><p>There is no confirmed broad unwind. B1 means prepare without selling intact leaders.</p></article><article><span>PRIMARY FAILURE PATH</span><strong>Funding shock before slow credit clearing</strong><p>Yen, volatility, or an AI financing disappointment could force selling through runnable leverage.</p></article><article><span>LONGER CLOCK</span><strong>2028–30 economic clearing</strong><p>Customer resets, refinancing, residual values, and operating proof matter. The calendar itself casts zero votes.</p></article><article><span>PORTFOLIO IMPLICATION</span><strong>Concentrate payoff—not callability</strong><p>Right-tail risk is permitted; forced-liquidation structures are not the preferred architecture.</p></article></div><div className="source-cards">{thesisSources.map((item) => <article key={item.claim}><p>{item.claim}</p><a href={item.url} target="_blank" rel="noreferrer">{item.source} ↗</a></article>)}</div></details>
+    <details className="research-section"><summary><div><span className="eyebrow">SOURCE ASSESSMENT</span><h2>Candidate inputs and research decisions</h2></div><b>＋</b></summary><div className="matrix-wrap flat"><table className="matrix research-table"><thead><tr><th>Input / question</th><th>Timing</th><th>Source</th><th>Target cadence</th><th>Cost</th><th>Automation</th><th>History / failure modes</th><th>System role</th><th>Decision</th></tr></thead><tbody>{researchInputs.map((input) => <tr key={input.id}><td><strong>{input.name}</strong><small>{input.decisionQuestion}</small></td><td>{input.timing.toLowerCase()}</td><td><a href={input.sourceUrl} target="_blank" rel="noreferrer">{input.source} ↗</a></td><td>{input.cadence}</td><td>{input.cost}</td><td><Pill>{input.automation}</Pill></td><td>{input.history}<small>{input.failureModes}</small></td><td><Pill>{input.systemRole}</Pill></td><td><Pill>{input.disposition}</Pill></td></tr>)}</tbody></table></div></details>
+    <details className="research-section"><summary><div><span className="eyebrow">CALENDAR FIREWALL</span><h2>AI economic-clearing clock</h2></div><b>＋</b></summary><div className="clock-grid">{clearingClock.map((item) => <article className={item.active ? "active" : ""} key={item.dates + item.phase}><span>{item.dates}</span><Pill>{item.active ? "Active window" : "Forward window"}</Pill><h3>{item.phase}</h3><p>{item.tests}</p></article>)}</div><div className="event-list">{knownEvents.map((event) => <div key={event.date}><span>{event.date}</span><Pill>{event.type}</Pill><strong>{event.title}</strong><Pill>{event.status}</Pill></div>)}</div></details>
+    <details className="research-section"><summary><div><span className="eyebrow">APPEND-ONLY DECISION LOG</span><h2>State and evidence history</h2></div><b>＋</b></summary><div className="history-list">{items.map((item, index) => <article key={item.id}><span className="history-dot"/><div><small>{fmtTime(item.snapshot_at)} · {item.trigger.replaceAll("-", " ")}</small><h3>{item.snapshot.state.posture}</h3><span className="internal-code">{item.snapshot.state.code}</span><p>{item.snapshot.state.interpretation}</p></div>{index === 0 && <Pill>Current record</Pill>}</article>)}</div></details>
+    <details className="research-section"><summary><div><span className="eyebrow">PORTABLE ARCHITECTURE</span><h2>What moves cleanly to Linux</h2></div><b>＋</b></summary><div className="portable-grid"><article><strong>Collectors</strong><p>Provider adapters fetch and normalize public data. A future systemd timer calls them; the engine does not know the scheduler.</p></article><article><strong>Calculators</strong><p>Quarterly VWAP and breadth are pure functions with deterministic reason codes.</p></article><article><strong>Engine</strong><p>Canonical macro and conviction precedence stay outside UI components and never require an LLM.</p></article><article><strong>Storage</strong><p>Snapshots are portable JSON. D1 is the current adapter, not a policy dependency.</p></article><article><strong>Manual evidence</strong><p>Human-verified entries normalize to the same observed, checked, expires, source, and status fields.</p></article><article><strong>Remaining coupling</strong><p>D1 persistence, the manual refresh HTTP route, and device-local forms will need local storage adapters during export.</p></article></div></details>
+  </section>;
+}
+
+export default function Dashboard({ initialSnapshot }: { initialSnapshot: Snapshot }) {
+  const [view, setView] = useState<View>("home");
+  const [selectedSignal, setSelectedSignal] = useState<Signal | null>(null);
+  const [glossaryOpen, setGlossaryOpen] = useState(false);
+  const [snapshot, setSnapshot] = useState(initialSnapshot);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
+  const [swvxx, setSwvxxState] = useState("");
+  const [positions, setPositionsState] = useState<PortfolioPosition[]>([]);
+  const [manualEntries, setManualEntriesState] = useState<ManualEvidenceEntry[]>([]);
+  const [referenceTime, setReferenceTime] = useState(() => Date.now());
+  const freshness = useMemo(() => new Map(snapshot.signals.map((signal) => [signal.signal_id, effectiveFreshness(signal, referenceTime)])), [snapshot, referenceTime]);
+  const loadHistory = async () => { const response = await fetch("/api/snapshots", { cache: "no-store" }); const data = await response.json() as { latest?: Snapshot; history?: HistoryItem[] }; if (data.latest) setSnapshot(data.latest); if (data.history) setHistory(data.history); setReferenceTime(Date.now()); };
+  const refresh = async () => { setRefreshing(true); setRefreshError(null); setRefreshNotice(null); try { const response = await fetch("/api/snapshots", { method: "POST" }); const data = await response.json() as { latest?: Snapshot; report?: RefreshReport; error?: string }; if (!response.ok || !data.latest) throw new Error(data.error ?? "Refresh failed"); setSnapshot(data.latest); setReferenceTime(Date.now()); await loadHistory(); const report = data.report; setRefreshNotice(report ? `Refresh complete: ${report.succeeded} collectors succeeded, ${report.failed} failed, ${report.unavailable} unavailable, ${report.human_review} require human review, and ${report.unchanged} signals were preserved unchanged.` : "Refresh complete."); } catch (error) { setRefreshError(error instanceof Error ? error.message : "Refresh failed"); } finally { setRefreshing(false); } };
+  const persist = <T,>(key: string, value: T) => { if (typeof window !== "undefined") window.localStorage.setItem(key, JSON.stringify(value)); };
+  const setSwvxx = (value: string) => { setSwvxxState(value); if (typeof window !== "undefined") window.localStorage.setItem("ce-v4-swvxx-pct", value); };
+  const setPositions = (value: PortfolioPosition[]) => { setPositionsState(value); persist("ce-v4-positions", value); };
+  const setManualEntries = (value: ManualEvidenceEntry[]) => { setManualEntriesState(value); persist("ce-v4-manual-evidence", value); };
+  useEffect(() => {
+    const savedReserve = window.localStorage.getItem("ce-v4-swvxx-pct") ?? window.localStorage.getItem("ce-v3-swvxx-pct"); if (savedReserve !== null) setSwvxxState(savedReserve);
+    try { setPositionsState(JSON.parse(window.localStorage.getItem("ce-v4-positions") ?? "[]") as PortfolioPosition[]); } catch { setPositionsState([]); }
+    try { setManualEntriesState(JSON.parse(window.localStorage.getItem("ce-v4-manual-evidence") ?? "[]") as ManualEvidenceEntry[]); } catch { setManualEntriesState([]); }
+    let active = true; void fetch("/api/snapshots", { cache: "no-store" }).then((response) => response.json()).then((data: { latest?: Snapshot; history?: HistoryItem[] }) => { if (!active) return; if (data.latest) setSnapshot(data.latest); if (data.history) setHistory(data.history); setReferenceTime(Date.now()); }).catch(() => setRefreshError("Stored history is unavailable; the bundled verified snapshot is retained.")); return () => { active = false; };
+  }, []);
+  useEffect(() => { const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { setSelectedSignal(null); setGlossaryOpen(false); } }; window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey); }, []);
+  const nav: Array<{ id: View; label: string; group: string; glyph: string }> = [
+    { id: "home", label: "Home", group: "DAILY", glyph: "⌂" }, { id: "regime", label: "Regime", group: "DAILY", glyph: "R" }, { id: "mania", label: "Mania", group: "DAILY", glyph: "M" },
+    { id: "conviction", label: "Conviction", group: "POSITIONS", glyph: "C" }, { id: "ira", label: "IRA", group: "POSITIONS", glyph: "I" }, { id: "perps", label: "Perps", group: "POSITIONS", glyph: "P" },
+    { id: "capital", label: "Capital", group: "POLICY", glyph: "$" }, { id: "data", label: "Data", group: "REFERENCE", glyph: "D" }, { id: "research", label: "Research", group: "REFERENCE", glyph: "↗" },
+  ];
+  const groups = [...new Set(nav.map((item) => item.group))];
+  return <div className="app-shell"><aside className="sidebar"><button className="brand" onClick={() => setView("home")}><span className="brand-mark"><i/><i/><i/></span><span><strong>CONVICTION</strong><small>ENGINE · V4</small></span></button><div className="side-state"><span>CURRENT REGIME</span><strong>{snapshot.state.posture}</strong><InfoTerm term={snapshot.state.code}><small>{snapshot.state.code} · warnings present</small></InfoTerm></div><nav>{groups.map((group) => <div className="nav-group" key={group}><span>{group}</span>{nav.filter((item) => item.group === group).map((item) => <button key={item.id} className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}><i>{item.glyph}</i>{item.label}{item.id === "data" && <b/>}</button>)}</div>)}</nav><button className="glossary-button" onClick={() => setGlossaryOpen(true)}><strong>Glossary</strong><small>Definitions and engine codes</small></button><div className="side-boundary"><span>ENGINE</span><strong>Evidence → regime</strong><i/><span>PORTFOLIO</span><strong>Regime → action</strong></div></aside><div className="workspace"><header className="topbar"><div className="mobile-brand">CE · V4</div><div className="snapshot"><InfoTerm term="Canonical"><span>Rule set v1.5</span></InfoTerm><i/>Evidence snapshot {fmtTime(snapshot.snapshot_at)}<i/><strong>Manual refresh only</strong></div><div className="top-actions"><button className="glossary-top" onClick={() => setGlossaryOpen(true)}>Glossary</button><span className={refreshError ? "system degraded" : "system"}><i/>{refreshError ? "DATA ISSUE" : "STATE HELD"}</span><button className="refresh-button" onClick={() => void refresh()} disabled={refreshing}>{refreshing ? "Refreshing evidence…" : "Refresh evidence"}</button></div></header><nav className="mobile-nav">{nav.map((item) => <button key={item.id} className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}>{item.label}</button>)}</nav><main className="content">{refreshError && <div className="refresh-message error"><strong>Collector issue.</strong> {refreshError} Prior verified observations remain untouched.</div>}{refreshNotice && <div className="refresh-message success"><strong>Evidence refresh finished.</strong> {refreshNotice}</div>}{view === "home" && <HomeView snapshot={snapshot} freshness={freshness} go={setView}/>} {view === "regime" && <RegimeView snapshot={snapshot} freshness={freshness} go={setView}/>} {view === "mania" && <ManiaView/>} {view === "conviction" && <ConvictionView snapshot={snapshot} positions={positions} setPositions={setPositions}/>} {view === "ira" && <IRAView/>} {view === "perps" && <PerpsView/>} {view === "capital" && <CapitalView swvxx={swvxx} setSwvxx={setSwvxx}/>} {view === "data" && <DataView snapshot={snapshot} freshness={freshness} openSignal={setSelectedSignal} manualEntries={manualEntries} setManualEntries={setManualEntries}/>} {view === "research" && <ResearchView snapshot={snapshot} history={history}/>}</main></div>{selectedSignal && <SignalDrawer signal={selectedSignal} freshness={freshness.get(selectedSignal.signal_id) ?? "UNKNOWN"} onClose={() => setSelectedSignal(null)}/>} {glossaryOpen && <GlossaryPanel onClose={() => setGlossaryOpen(false)}/>}</div>;
+}
