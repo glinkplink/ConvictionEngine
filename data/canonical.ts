@@ -185,7 +185,7 @@ export const seedSignals: Signal[] = seedSignalRecords.map((signal) => ({
   ...signal,
   observed_at: signal.effective_at,
   checked_at: signal.retrieved_at,
-  expires_at: expiresAt(signal.retrieved_at, signal.cadence),
+  expires_at: expiresAt(signal.effective_at, signal.cadence),
   evidence_path: signal.coverage === "FULL" ? "AUTOMATED" : signal.coverage === "MANUAL" ? "HUMAN_VERIFIED" : "PARTIAL",
 }));
 

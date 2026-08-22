@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { seedSnapshot, type Signal, type Snapshot } from "../data/canonical.ts";
+import {
+  evidenceCanConfirmGate,
+  evaluateObservationStatus,
+  evaluateRetainedObservationStatus,
+  expiresAt,
+} from "../engine/evidence.ts";
 import { applyCanonicalTransition } from "../engine/macro.ts";
 import { mergeVerifiedManualEvidence } from "../engine/manual-evidence-merge.ts";
 import { copyForwardSnapshot, rebuildSnapshotDerivedFields } from "../engine/snapshot.ts";
@@ -210,8 +216,8 @@ test("fresh qVWAP RED and broad-credit RED drop conflicting copied-forward veto 
   snapshot.b2.slow[2].state = "MISSING";
   snapshot.state.code = "B1";
 
-  rebuildSnapshotDerivedFields(snapshot, previous);
   const transition = applyCanonicalTransition(snapshot);
+  rebuildSnapshotDerivedFields(snapshot, previous);
 
   assert.equal(transition.changed, false);
   assert.equal(snapshot.state.code, "B1");
@@ -241,4 +247,135 @@ test("data-quality counts do not report unavailable or manual streams as fresh f
 
   const humanOnly = signal(snapshot, 1);
   assert.notEqual(humanOnly.coverage, "FULL");
+});
+
+test("an old observed source fetched today is STALE and cannot satisfy a B2 gate", () => {
+  const snapshot = cloneSnapshot();
+  snapshot.snapshot_at = NOW;
+  snapshot.state.code = "B1";
+  snapshot.b2.slow[0].state = "SATISFIED";
+  snapshot.b2.slow[1].state = "SATISFIED";
+  snapshot.b2.slow[2].state = "SATISFIED";
+  freshChecked(snapshot, [7, 5]);
+  const equity = signal(snapshot, 4);
+  equity.observed_at = "2026-07-01T20:00:00.000Z";
+  equity.effective_at = equity.observed_at;
+  equity.checked_at = NOW;
+  equity.retrieved_at = NOW;
+  equity.expires_at = expiresAt(NOW, equity.cadence);
+  equity.freshness = "CURRENT";
+  equity.status = "RED — CONFIRMED FAILURE";
+  equity.evidence_path = "AUTOMATED";
+
+  assert.equal(evaluateObservationStatus(equity.observed_at!, NOW, equity.cadence), "STALE");
+  assert.equal(evaluateRetainedObservationStatus(equity, NOW), "STALE");
+  assert.equal(evidenceCanConfirmGate(equity, NOW), false);
+
+  const result = applyCanonicalTransition(snapshot);
+  assert.equal(result.changed, false);
+  assert.equal(snapshot.state.code, "B1");
+  assert.notEqual(snapshot.b2.slow[0].state, "SATISFIED");
+});
+
+test("a fresh observed source remains valid after a same-day retrieval", () => {
+  const observedAt = "2026-08-21T20:00:00.000Z";
+  const snapshot = cloneSnapshot();
+  snapshot.snapshot_at = NOW;
+  snapshot.state.code = "B1";
+  snapshot.b2.slow[0].state = "SATISFIED";
+  snapshot.b2.slow[1].state = "SATISFIED";
+  snapshot.b2.slow[2].state = "SATISFIED";
+  freshChecked(snapshot, [4, 7, 5], observedAt);
+  for (const id of [4, 7, 5]) {
+    const item = signal(snapshot, id);
+    item.checked_at = NOW;
+    item.retrieved_at = NOW;
+    item.expires_at = expiresAt(observedAt, item.cadence);
+  }
+  signal(snapshot, 4).status = "RED — CONFIRMED FAILURE";
+  signal(snapshot, 7).status = "RED";
+  signal(snapshot, 5).status = "YELLOW MULTIPLIER";
+
+  const equity = signal(snapshot, 4);
+  assert.equal(evaluateObservationStatus(observedAt, NOW, equity.cadence), "VALID");
+  assert.equal(evaluateRetainedObservationStatus(equity, NOW), "VALID");
+  assert.equal(evidenceCanConfirmGate(equity, NOW), true);
+
+  const result = applyCanonicalTransition(snapshot);
+  assert.equal(result.changed, true);
+  assert.equal(snapshot.state.code, "B2");
+});
+
+test("a legacy stored expiry cannot extend freshness beyond the observed-at deadline", () => {
+  const observedAt = "2026-07-01T20:00:00.000Z";
+  const cadence = "Daily calculation";
+  const legacy = {
+    observed_at: observedAt,
+    effective_at: observedAt,
+    checked_at: NOW,
+    retrieved_at: NOW,
+    expires_at: expiresAt(NOW, cadence),
+    cadence,
+    freshness: "CURRENT",
+    evidence_path: "AUTOMATED" as const,
+  };
+
+  assert.ok(new Date(legacy.expires_at).getTime() > new Date(NOW).getTime());
+  assert.equal(evaluateObservationStatus(observedAt, NOW, cadence), "STALE");
+  assert.equal(evaluateRetainedObservationStatus(legacy, NOW), "STALE");
+  assert.equal(evidenceCanConfirmGate(legacy, NOW), false);
+});
+
+test("future checkedDate and invalid manual date ordering are skipped", () => {
+  const snapshot = copyForwardSnapshot(cloneSnapshot(), NOW);
+  const prior = signal(snapshot, 9).current_value;
+  const entries = [
+    manualEntry({ id: "future-checked", checkedDate: "2026-08-23" }),
+    manualEntry({
+      id: "checked-before-observed",
+      observationDate: "2026-08-21",
+      checkedDate: "2026-08-20",
+      reviewDate: "2026-08-29",
+    }),
+    manualEntry({
+      id: "review-before-checked",
+      observationDate: "2026-08-20",
+      checkedDate: "2026-08-22",
+      reviewDate: "2026-08-21",
+    }),
+  ];
+
+  const result = mergeVerifiedManualEvidence(snapshot, entries, NOW);
+
+  assert.equal(result.applied, 0);
+  assert.ok(result.skipped_stale_or_older >= 3);
+  assert.equal(signal(snapshot, 9).current_value, prior);
+  assert.match(result.details.join("\n"), /future-dated/);
+  assert.match(result.details.join("\n"), /invalid date order/);
+});
+
+test("a completed B2 transition has no stale B1-derived rationale", () => {
+  const snapshot = cloneSnapshot();
+  snapshot.snapshot_at = NOW;
+  snapshot.state.code = "B1";
+  snapshot.b2.slow[0].state = "SATISFIED";
+  snapshot.b2.slow[1].state = "SATISFIED";
+  snapshot.b2.slow[2].state = "SATISFIED";
+  freshChecked(snapshot, [4, 7, 5]);
+  signal(snapshot, 4).status = "RED — CONFIRMED FAILURE";
+  signal(snapshot, 7).status = "RED";
+  signal(snapshot, 5).status = "YELLOW MULTIPLIER";
+
+  const transition = applyCanonicalTransition(snapshot);
+  rebuildSnapshotDerivedFields(snapshot);
+
+  assert.equal(transition.changed, true);
+  assert.equal(snapshot.state.code, "B2");
+  const rationale = [...snapshot.why_still_long, ...snapshot.why_b1].join(" | ");
+  assert.doesNotMatch(rationale, /exit path must be prepared/i);
+  assert.doesNotMatch(rationale, /risk is still permitted/i);
+  assert.doesNotMatch(rationale, /why B1 warnings are active/i);
+  assert.doesNotMatch(rationale, /Fast-shock yen\/volatility and funding gates are not satisfied/i);
+  assert.equal(snapshot.why_still_long.length, 0);
+  assert.equal(snapshot.why_b1.length, 0);
 });

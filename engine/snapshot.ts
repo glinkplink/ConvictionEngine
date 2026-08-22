@@ -3,6 +3,7 @@ import { collectorFor } from "../collectors/registry.ts";
 import {
   B2_FAST_SIGNAL_IDS,
   B2_SLOW_SIGNAL_IDS,
+  effectiveExpiryAt,
   evaluateRetainedObservationStatus,
 } from "./evidence.ts";
 
@@ -132,6 +133,7 @@ export function rebuildSnapshotDerivedFields(snapshot: Snapshot, previous?: Snap
       if (item.evidence_path === "AUTOMATED") item.evidence_path = "HUMAN_VERIFIED";
     }
     reconcileLastChange(item, previous?.signals.find((prior) => prior.signal_id === item.signal_id));
+    item.expires_at = effectiveExpiryAt(item);
   }
 
   const qvwap = signalById(snapshot, 4);
@@ -150,28 +152,29 @@ export function rebuildSnapshotDerivedFields(snapshot: Snapshot, previous?: Snap
   if (validAt(funding, now) && !isFundingStressed(funding)) snapshot.active_vetoes.push("No actual funding stress");
 
   snapshot.why_still_long = [];
-  if (validAt(qvwap, now) && !isQvwapFailed(qvwap)) snapshot.why_still_long.push("QQQ/SOXX structure remains intact.");
-  if (snapshot.b2.fast[0].state !== "SATISFIED" || snapshot.b2.fast[1].state !== "SATISFIED") {
-    snapshot.why_still_long.push("Fast-shock yen/volatility and funding gates are not satisfied.");
-  }
-  if (validAt(credit, now) && isCreditCalm(credit)) snapshot.why_still_long.push("Broad credit remains calm and vetoes escalation.");
-  if (validAt(compute, now) && isScarcityVeto(compute) && isComputeIntact(computeEcon)) {
-    snapshot.why_still_long.push("Physical compute scarcity and intact same-generation economics remain active vetoes.");
-  } else if (validAt(compute, now) && isScarcityVeto(compute)) {
-    snapshot.why_still_long.push("Physical compute scarcity remains an active veto.");
-  }
-
   snapshot.why_b1 = [];
-  if (upper(leverage).includes("WATCH") || upper(leverage).includes("YELLOW")) {
-    snapshot.why_b1.push(`Runnable leverage is extreme: ${leverage.current_value}.`);
-  }
-  if (upper(ai).includes("YELLOW") || upper(ai).includes("RED")) {
-    snapshot.why_b1.push("AI issuer / neocloud credit concentration is a specific warning.");
-  }
-  if (upper(privateCredit).includes("YELLOW") || upper(privateCredit).includes("RED")) {
-    snapshot.why_b1.push("Semi-liquid private-credit pressure is a second specific warning.");
-  }
-  if (snapshot.state.code === "B1" || snapshot.state.code === "A") {
+  const permissionState = snapshot.state.code === "A" || snapshot.state.code === "B1";
+  if (permissionState) {
+    if (validAt(qvwap, now) && !isQvwapFailed(qvwap)) snapshot.why_still_long.push("QQQ/SOXX structure remains intact.");
+    if (snapshot.b2.fast[0].state !== "SATISFIED" || snapshot.b2.fast[1].state !== "SATISFIED") {
+      snapshot.why_still_long.push("Fast-shock yen/volatility and funding gates are not satisfied.");
+    }
+    if (validAt(credit, now) && isCreditCalm(credit)) snapshot.why_still_long.push("Broad credit remains calm and vetoes escalation.");
+    if (validAt(compute, now) && isScarcityVeto(compute) && isComputeIntact(computeEcon)) {
+      snapshot.why_still_long.push("Physical compute scarcity and intact same-generation economics remain active vetoes.");
+    } else if (validAt(compute, now) && isScarcityVeto(compute)) {
+      snapshot.why_still_long.push("Physical compute scarcity remains an active veto.");
+    }
+
+    if (upper(leverage).includes("WATCH") || upper(leverage).includes("YELLOW")) {
+      snapshot.why_b1.push(`Runnable leverage is extreme: ${leverage.current_value}.`);
+    }
+    if (upper(ai).includes("YELLOW") || upper(ai).includes("RED")) {
+      snapshot.why_b1.push("AI issuer / neocloud credit concentration is a specific warning.");
+    }
+    if (upper(privateCredit).includes("YELLOW") || upper(privateCredit).includes("RED")) {
+      snapshot.why_b1.push("Semi-liquid private-credit pressure is a second specific warning.");
+    }
     snapshot.why_b1.push("The exit path must be prepared before structure breaks.");
   }
 

@@ -8,7 +8,7 @@ import { collectorRegistry } from "@/collectors/registry";
 import { canonicalRules, seedSnapshot, type Signal, type Snapshot } from "@/data/canonical";
 import { getAppStateStore } from "@/db/app-state-store";
 import { getSnapshotStore } from "@/db/snapshots-store";
-import { expiresAt, type CollectorAttempt, type ManualEvidenceReport } from "@/engine/evidence";
+import { effectiveExpiryAt, expiresAt, type CollectorAttempt, type ManualEvidenceReport } from "@/engine/evidence";
 import { applyCanonicalTransition } from "@/engine/macro";
 import { mergeVerifiedManualEvidence } from "@/engine/manual-evidence-merge";
 import { copyForwardSnapshot, rebuildSnapshotDerivedFields } from "@/engine/snapshot";
@@ -22,7 +22,7 @@ function stamp(signal: Signal, observedAt: string, checkedAt: string, sourceUrl:
   signal.retrieved_at = checkedAt;
   signal.observed_at = observedAt;
   signal.checked_at = checkedAt;
-  signal.expires_at = expiresAt(checkedAt, signal.cadence);
+  signal.expires_at = expiresAt(observedAt, signal.cadence);
   signal.source_url = sourceUrl;
   signal.evidence_path = evidencePath;
 }
@@ -34,12 +34,16 @@ function historyChange(series: FredSeries, periods: number) {
 async function collect(previous: Snapshot): Promise<Snapshot> {
   const checkedAt = new Date().toISOString();
   const next = copyForwardSnapshot(previous, checkedAt);
-  next.signals = next.signals.map((signal) => ({
-    ...signal,
-    observed_at: signal.observed_at ?? signal.effective_at,
-    checked_at: signal.checked_at ?? signal.retrieved_at,
-    expires_at: signal.expires_at ?? expiresAt(signal.retrieved_at, signal.cadence),
-  }));
+  next.signals = next.signals.map((signal) => {
+    const observed_at = signal.observed_at ?? signal.effective_at;
+    const checked_at = signal.checked_at ?? signal.retrieved_at;
+    return {
+      ...signal,
+      observed_at,
+      checked_at,
+      expires_at: effectiveExpiryAt({ ...signal, observed_at, checked_at }),
+    };
+  });
   const attempts: CollectorAttempt[] = [];
   const updatedSignals = new Set<number>();
   const record = (collector: string, signalIds: number[], status: CollectorAttempt["status"], detail: string) => attempts.push({ collector, signal_ids: signalIds, status, checked_at: checkedAt, detail });
@@ -153,8 +157,8 @@ async function collect(previous: Snapshot): Promise<Snapshot> {
     });
   }
 
-  rebuildSnapshotDerivedFields(next, previous);
   const transition = applyCanonicalTransition(next);
+  rebuildSnapshotDerivedFields(next, previous);
   next.what_changed = [
     ...next.what_changed.slice(0, 4),
     ...(transition.changed ? [{ kind: "worse" as const, text: `Canonical transition confirmed through the ${transition.path} path.` }] : [{ kind: "neutral" as const, text: `No deterministic state change: ${next.state.code} remains controlling.` }]),

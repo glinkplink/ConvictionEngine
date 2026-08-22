@@ -2,9 +2,7 @@ import type { Snapshot } from "../data/canonical.ts";
 import {
   B2_FAST_SIGNAL_IDS,
   B2_SLOW_SIGNAL_IDS,
-  evidenceCanConfirmGate,
   evaluateRetainedObservationStatus,
-  isFutureObservation,
   observationInstant,
   type CollectorAttempt,
 } from "./evidence.ts";
@@ -31,6 +29,12 @@ function conclusionStatus(conclusion: ManualEvidenceEntry["conclusion"]) {
   if (conclusion === "WATCH") return "WATCH";
   if (conclusion === "NO_EVENT") return "NO EVENT";
   return "UNCLEAR";
+}
+
+function isFutureCalendarDate(value: Date, now: string) {
+  const nowDate = new Date(now);
+  return Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate())
+    > Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate());
 }
 
 function skip(
@@ -94,8 +98,12 @@ export function mergeVerifiedManualEvidence(
       skip(result, entry, now, "malformed");
       continue;
     }
-    if (isFutureObservation(observed.toISOString(), now)) {
+    if (isFutureCalendarDate(observed, now) || isFutureCalendarDate(checked, now)) {
       skip(result, entry, now, "future-dated");
+      continue;
+    }
+    if (checked.getTime() < observed.getTime() || review.getTime() < checked.getTime()) {
+      skip(result, entry, now, "invalid date order");
       continue;
     }
     if (review.getTime() < new Date(now).getTime()) {

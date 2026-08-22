@@ -48,7 +48,7 @@ export type NormalizedObservation<T> = {
   value: T;
 };
 
-export function expiresAt(checkedAt: string, cadence: string) {
+export function expiresAt(observedAt: string, cadence: string) {
   const lower = cadence.toLowerCase();
   let hours = 72;
   if (lower.includes("hourly")) hours = 12;
@@ -57,7 +57,7 @@ export function expiresAt(checkedAt: string, cadence: string) {
   else if (lower.includes("monthly")) hours = 1_080;
   else if (lower.includes("quarterly")) hours = 3_000;
   else if (lower.includes("event")) hours = 336;
-  return new Date(new Date(checkedAt).getTime() + hours * 3_600_000).toISOString();
+  return new Date(new Date(observedAt).getTime() + hours * 3_600_000).toISOString();
 }
 
 export function observationInstant(date: string) {
@@ -72,10 +72,26 @@ export function rejectFutureObservations<T extends DatedValue>(rows: T[], checke
   return rows.filter((row) => !isFutureObservation(observationInstant(row.date), checkedAt));
 }
 
+function parseTime(value?: string) {
+  if (!value) return Number.NaN;
+  return new Date(value).getTime();
+}
+
+function utcDay(time: number) {
+  const date = new Date(time);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+}
+
+function hasImpossibleDateSequence(observed: number, checked: number, expires?: number) {
+  if (checked < observed) return true;
+  if (Number.isFinite(expires) && expires < checked) return true;
+  return false;
+}
+
 export function evaluateObservationStatus(observedAt: string, checkedAt: string, cadence: string): ObservationStatus {
   if (!observedAt || Number.isNaN(new Date(observedAt).getTime())) return "UNKNOWN";
   if (isFutureObservation(observedAt, checkedAt)) return "UNKNOWN";
-  const expires = expiresAt(checkedAt, cadence);
+  const expires = expiresAt(observedAt, cadence);
   return new Date(checkedAt).getTime() > new Date(expires).getTime() ? "STALE" : "VALID";
 }
 
@@ -102,16 +118,34 @@ export type RetainedObservation = {
   evidence_path?: EvidencePath;
 };
 
+export function effectiveExpiryAt(signal: RetainedObservation): string {
+  const observedAt = signal.observed_at || signal.effective_at;
+  if (signal.evidence_path === "HUMAN_VERIFIED" && signal.expires_at && Number.isFinite(parseTime(signal.expires_at))) {
+    return signal.expires_at;
+  }
+  const derived = expiresAt(observedAt, signal.cadence);
+  const stored = parseTime(signal.expires_at);
+  if (!Number.isFinite(stored)) return derived;
+  return new Date(Math.min(stored, parseTime(derived))).toISOString();
+}
+
 export function evaluateRetainedObservationStatus(signal: RetainedObservation, now: string): ObservationStatus {
   const observedAt = signal.observed_at || signal.effective_at;
   const checkedAt = signal.checked_at || signal.retrieved_at;
-  if (!observedAt || Number.isNaN(new Date(observedAt).getTime())) return "UNKNOWN";
-  if (!checkedAt || Number.isNaN(new Date(checkedAt).getTime())) return "UNKNOWN";
-  if (isFutureObservation(observedAt, now)) return "UNKNOWN";
-  const expires = signal.expires_at && !Number.isNaN(new Date(signal.expires_at).getTime())
-    ? signal.expires_at
-    : expiresAt(checkedAt, signal.cadence);
-  return new Date(now).getTime() > new Date(expires).getTime() ? "STALE" : "VALID";
+  const observed = parseTime(observedAt);
+  const checked = parseTime(checkedAt);
+  const nowTime = parseTime(now);
+  if (!Number.isFinite(observed) || !Number.isFinite(checked) || !Number.isFinite(nowTime)) return "UNKNOWN";
+  if (observed > nowTime) return "UNKNOWN";
+  if (utcDay(checked) > utcDay(nowTime)) return "UNKNOWN";
+  if (checked < observed) return "UNKNOWN";
+  const stored = parseTime(signal.expires_at);
+  if (signal.evidence_path === "HUMAN_VERIFIED") {
+    if (hasImpossibleDateSequence(observed, checked, stored) || !Number.isFinite(stored)) return "UNKNOWN";
+    return nowTime > stored ? "STALE" : "VALID";
+  }
+  const expiry = parseTime(effectiveExpiryAt(signal));
+  return nowTime > expiry ? "STALE" : "VALID";
 }
 
 export function evidenceCanConfirmGate(signal: RetainedObservation | undefined, now: string): boolean {

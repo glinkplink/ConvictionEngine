@@ -15,7 +15,7 @@ function stamp(signal: Signal, observedAt: string, checkedAt: string, sourceUrl:
   signal.retrieved_at = checkedAt;
   signal.observed_at = observedAt;
   signal.checked_at = checkedAt;
-  signal.expires_at = expiresAt(checkedAt, signal.cadence);
+  signal.expires_at = expiresAt(observedAt, signal.cadence);
   signal.source_url = sourceUrl;
   signal.evidence_path = evidencePath;
 }
