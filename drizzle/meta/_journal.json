@@ -8,6 +8,13 @@
       "when": 1786587527529,
       "tag": "0000_red_thing",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1786587527530,
+      "tag": "0001_snapshots_snapshot_at_idx",
+      "breakpoints": true
     }
   ]
 }

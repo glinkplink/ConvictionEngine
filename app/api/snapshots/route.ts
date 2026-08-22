@@ -5,42 +5,10 @@ import { fetchFredSeries, type FredSeries } from "@/collectors/fred";
 import { fetchYahooDaily, type MarketSeries } from "@/collectors/market";
 import { collectorRegistry } from "@/collectors/registry";
 import { canonicalRules, seedSnapshot, type Signal, type Snapshot } from "@/data/canonical";
+import { getSnapshotStore } from "@/db/snapshots-store";
 import { expiresAt, type CollectorAttempt } from "@/engine/evidence";
 import { applyCanonicalTransition } from "@/engine/macro";
 import { copyForwardSnapshot } from "@/engine/snapshot";
-
-async function getD1() {
-  const workers = await import("cloudflare:workers");
-  if (!workers.env.DB) throw new Error("Snapshot database unavailable");
-  return workers.env.DB;
-}
-
-async function ensureSchema() {
-  const db = await getD1();
-  await db.prepare(`CREATE TABLE IF NOT EXISTS snapshots (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    snapshot_at TEXT NOT NULL,
-    previous_snapshot_at TEXT,
-    trigger TEXT NOT NULL DEFAULT 'seed',
-    payload_json TEXT NOT NULL,
-    created_at TEXT NOT NULL
-  )`).run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS snapshots_snapshot_at_idx ON snapshots(snapshot_at DESC)").run();
-}
-
-async function rows(limit = 20) {
-  await ensureSchema();
-  const db = await getD1();
-  const result = await db.prepare("SELECT id, snapshot_at, previous_snapshot_at, trigger, payload_json, created_at FROM snapshots ORDER BY id DESC LIMIT ?")
-    .bind(limit).all<{ id: number; snapshot_at: string; previous_snapshot_at: string | null; trigger: string; payload_json: string; created_at: string }>();
-  return result.results;
-}
-
-async function insert(snapshot: Snapshot, trigger: string) {
-  const db = await getD1();
-  await db.prepare("INSERT INTO snapshots (snapshot_at, previous_snapshot_at, trigger, payload_json, created_at) VALUES (?, ?, ?, ?, ?)")
-    .bind(snapshot.snapshot_at, snapshot.previous_snapshot_at, trigger, JSON.stringify(snapshot), new Date().toISOString()).run();
-}
 
 function percentChange(series: MarketSeries) {
   return series.previous ? ((series.latest / series.previous) - 1) * 100 : 0;
@@ -211,8 +179,13 @@ async function collect(previous: Snapshot): Promise<Snapshot> {
 
 export async function GET() {
   try {
-    let history = await rows();
-    if (!history.length) { await insert(seedSnapshot, "seed-import"); history = await rows(); }
+    const store = await getSnapshotStore();
+    await store.ensureSchema();
+    let history = await store.listSnapshots();
+    if (!history.length) {
+      await store.insertSnapshot(seedSnapshot, "seed-import");
+      history = await store.listSnapshots();
+    }
     const latest = JSON.parse(history[0].payload_json) as Snapshot;
     return Response.json({ schema_version: "conviction-engine/1.1", rules_version: "operating-model-v1.5", rules: canonicalRules, observations: latest.signals, state: latest.state, latest, history: history.map((row) => ({ id: row.id, snapshot_at: row.snapshot_at, previous_snapshot_at: row.previous_snapshot_at, trigger: row.trigger, created_at: row.created_at, snapshot: JSON.parse(row.payload_json) })) });
   } catch (error) {
@@ -222,10 +195,11 @@ export async function GET() {
 
 export async function POST() {
   try {
-    const history = await rows(1);
+    const store = await getSnapshotStore();
+    const history = await store.listSnapshots(1);
     const previous = history.length ? JSON.parse(history[0].payload_json) as Snapshot : seedSnapshot;
     const next = await collect(previous);
-    await insert(next, "manual-portable-refresh");
+    await store.insertSnapshot(next, "manual-portable-refresh");
     return Response.json({ latest: next, changed: next.what_changed, report: next.refresh_report });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "Refresh failed" }, { status: 500 });
