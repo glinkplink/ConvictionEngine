@@ -76,7 +76,7 @@ export function alignSeries(left: DatedValue[], right: DatedValue[]) {
   });
 }
 
-function consecutiveTail<T>(rows: T[], predicate: (row: T) => boolean, minimum: number) {
+function consecutiveTail<T>(rows: T[], predicate: (row: T) => boolean) {
   let count = 0;
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     if (!predicate(rows[index]!)) break;
@@ -98,7 +98,7 @@ function qualifiesRateSpread(spreads: DatedValue[]) {
   const latest = spreads.at(-1)!.value;
   const history = spreads.map((row) => row.value);
   const threshold = percentile(history, 99);
-  const twoDay = consecutiveTail(spreads, (row) => row.value >= RATE_SPREAD_BP, 2) >= 2;
+  const twoDay = consecutiveTail(spreads, (row) => row.value >= RATE_SPREAD_BP) >= 2;
   const extreme = Number.isFinite(threshold) && latest >= threshold && latest >= RATE_SPREAD_BP;
   const active = twoDay || extreme;
   return {
@@ -114,7 +114,7 @@ function qualifiesDispersion(spreads: DatedValue[]) {
   const latest = spreads.at(-1)!.value;
   const history = spreads.map((row) => row.value);
   const threshold = percentile(history, 99);
-  const twoDay = consecutiveTail(spreads, (row) => row.value >= DISPERSION_BP, 2) >= 2;
+  const twoDay = consecutiveTail(spreads, (row) => row.value >= DISPERSION_BP) >= 2;
   const extreme = Number.isFinite(threshold) && latest >= threshold && latest >= DISPERSION_BP;
   const active = twoDay || extreme;
   return {
@@ -209,9 +209,9 @@ export function evaluateFundingGate(input: {
   ];
   const activeFactCount = facts.filter((fact) => fact.active).length;
   const persistenceDays = Math.max(
-    consecutiveTail(sofrSpread, (row) => row.value >= RATE_SPREAD_BP, PERSISTENCE_DAYS),
-    consecutiveTail(tgcrSpread, (row) => row.value >= RATE_SPREAD_BP, PERSISTENCE_DAYS),
-    consecutiveTail(dispersionHistoryBp(input.sofr99, input.sofr25), (row) => row.value >= DISPERSION_BP, PERSISTENCE_DAYS),
+    consecutiveTail(sofrSpread, (row) => row.value >= RATE_SPREAD_BP),
+    consecutiveTail(tgcrSpread, (row) => row.value >= RATE_SPREAD_BP),
+    consecutiveTail(dispersionHistoryBp(input.sofr99, input.sofr25), (row) => row.value >= DISPERSION_BP),
   );
   const yellow = observationStatus === "VALID" && activeFactCount >= 2;
   const red = yellow && persistenceDays >= PERSISTENCE_DAYS && (srfFact.active || dealerFact.active);
