@@ -1,0 +1,42 @@
+import type { PortfolioState, AssetMetadataRecord, PositionMetadataRecord, ImportResult } from "@/db/portfolio-store";
+
+export async function fetchPortfolioState(): Promise<PortfolioState> {
+  const response = await fetch("/api/portfolio", { cache: "no-store" });
+  if (!response.ok) throw new Error("Failed to load portfolio state.");
+  return response.json() as Promise<PortfolioState>;
+}
+
+export async function importPortfolio(): Promise<ImportResult> {
+  const response = await fetch("/api/portfolio/import", { method: "POST" });
+  const payload = await response.json() as ImportResult;
+  if (!response.ok && !payload.state) {
+    throw new Error(payload.error ?? "Portfolio import failed.");
+  }
+  return payload;
+}
+
+export async function patchAssetMetadata(
+  assetKey: string,
+  patch: Partial<Pick<AssetMetadataRecord, "thesis" | "theme" | "themeState" | "assetState">>,
+): Promise<AssetMetadataRecord> {
+  const response = await fetch(`/api/portfolio/assets/${encodeURIComponent(assetKey)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!response.ok) throw new Error("Failed to save asset metadata.");
+  return response.json() as Promise<AssetMetadataRecord>;
+}
+
+export async function patchPositionMetadata(
+  positionId: string,
+  patch: Partial<Pick<PositionMetadataRecord, "positionState" | "evidenceFreshness" | "highestConviction" | "nextProof" | "invalidation">>,
+): Promise<PositionMetadataRecord> {
+  const response = await fetch(`/api/portfolio/positions/${encodeURIComponent(positionId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!response.ok) throw new Error("Failed to save position metadata.");
+  return response.json() as Promise<PositionMetadataRecord>;
+}

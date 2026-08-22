@@ -1,0 +1,30 @@
+Summary
+
+Updated: 10:03:47 PM ET, 08/21/2026
+
+Positions
+ Equities
+
+            Symbol / Name                                 Quantity                    Price                            $|%                 Market Value                     $|%                           Cost Basis                                 $|%                  Ratings               Reinvest                   % of Holdings
+
+EXAM                                                                                                              +1.00%                                                        +1.00%                                                        +10.00%
+                                                               10                  $100.00                                                  $1,000.00                                                          $900.00                                                                             --                            50.00%
+EXAMPLE EQUITY A                                                                                                (1.00%)                                                       (1.00%)                                                       (10.00%)
+
+  Options
+
+       Symbol / Name                  Quantity         Price            $|%     Market Value           $|%      Cost Basis               $|%       Ratings   Reinvest   % of Holdings
+
+ DEMO 01/15/2027 20.00 CDEMO
+                                                                         0%                             0%                          +50.00%
+ 01/15/2027                                 2         $1.00                        $200.00                        $100.00                              --        --        10.00%
+                                                                       (0%)                           (0%)                          (50.00%)
+ 20.00 C
+
+  Cash & Money Market
+
+ SWVXX                                                                     0%                             0%                              0%
+                                        100.00       $1.00                       $100.00                      $100.00                          --        --         5.00%
+ SCHWAB PRIME ADVANTAGE MONEY INVE                                       (0%)                           (0%)                            (0%)
+
+      Cash & Money Market Total                                                    $100.00                      $100.00                                               5.00%
