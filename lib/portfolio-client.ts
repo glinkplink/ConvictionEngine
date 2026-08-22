@@ -1,4 +1,32 @@
-import type { PortfolioState, AssetMetadataRecord, PositionMetadataRecord, ImportResult } from "@/db/portfolio-store";
+import type {
+  PortfolioState,
+  AssetMetadataRecord,
+  PositionMetadataRecord,
+  PortfolioPositionRecord,
+  ImportResult,
+} from "@/db/portfolio-store";
+import type { PortfolioPosition } from "@/engine/conviction";
+
+export function toPortfolioPosition(
+  position: PortfolioPositionRecord,
+  asset: AssetMetadataRecord | undefined,
+  meta: PositionMetadataRecord | undefined,
+): PortfolioPosition {
+  return {
+    id: position.id,
+    account: "IRA",
+    symbol: position.assetKey,
+    instrument: position.displayInstrument,
+    theme: asset?.theme ?? "",
+    themeState: asset?.themeState ?? "HEALTHY",
+    assetState: asset?.assetState ?? "HEALTHY",
+    positionState: meta?.positionState ?? "HEALTHY",
+    evidenceFreshness: meta?.evidenceFreshness ?? "UNKNOWN",
+    highestConviction: meta?.highestConviction ?? false,
+    nextProof: meta?.nextProof ?? "",
+    invalidation: meta?.invalidation ?? "",
+  };
+}
 
 export async function fetchPortfolioState(): Promise<PortfolioState> {
   const response = await fetch("/api/portfolio", { cache: "no-store" });

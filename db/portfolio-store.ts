@@ -249,26 +249,7 @@ function rowToImport(row: PortfolioStoreRow): PortfolioImportRecord {
   };
 }
 
-export function toPortfolioPosition(
-  position: PortfolioPositionRecord,
-  asset: AssetMetadataRecord | undefined,
-  meta: PositionMetadataRecord | undefined,
-): PortfolioPosition {
-  return {
-    id: position.id,
-    account: "IRA",
-    symbol: position.assetKey,
-    instrument: position.displayInstrument,
-    theme: asset?.theme ?? "",
-    themeState: asset?.themeState ?? "HEALTHY",
-    assetState: asset?.assetState ?? "HEALTHY",
-    positionState: meta?.positionState ?? "HEALTHY",
-    evidenceFreshness: meta?.evidenceFreshness ?? "UNKNOWN",
-    highestConviction: meta?.highestConviction ?? false,
-    nextProof: meta?.nextProof ?? "",
-    invalidation: meta?.invalidation ?? "",
-  };
-}
+export { toPortfolioPosition } from "@/lib/portfolio-client";
 
 export function createPortfolioStore() {
   const db = getSqliteDatabase();

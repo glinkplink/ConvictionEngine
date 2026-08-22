@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { PortfolioState, PortfolioPositionRecord } from "@/db/portfolio-store";
-import { toPortfolioPosition } from "@/db/portfolio-store";
+import { toPortfolioPosition } from "@/lib/portfolio-client";
 import type { Snapshot } from "@/data/canonical";
 import { decidePosition, type HumanLayerState, type PortfolioPosition, type PositionStructureState } from "@/engine/conviction";
 import { patchAssetMetadata, patchPositionMetadata } from "@/lib/portfolio-client";
