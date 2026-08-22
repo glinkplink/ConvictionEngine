@@ -1,0 +1,226 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { isFutureObservation, rejectFutureObservations } from "../engine/evidence.ts";
+import {
+  evaluateFundingGate,
+  evaluateYenVolatilityGate,
+  sofrIorbOnlyWouldClear,
+  yenAppreciationPct,
+} from "../engine/fast-funding.ts";
+
+function datedSeries(start: number, values: number[]) {
+  return values.map((value, index) => ({
+    date: new Date(Date.UTC(2026, 0, 2 + index)).toISOString().slice(0, 10),
+    value: start - index * (start * 0.01),
+  }));
+}
+
+test("yen appreciation uses canonical DEXJPUS direction over ten sessions", () => {
+  const history = [
+    { date: "2026-01-02", value: 150 },
+    { date: "2026-01-03", value: 149 },
+    { date: "2026-01-06", value: 148 },
+    { date: "2026-01-07", value: 147 },
+    { date: "2026-01-08", value: 146 },
+    { date: "2026-01-09", value: 145 },
+    { date: "2026-01-10", value: 144 },
+    { date: "2026-01-13", value: 143 },
+    { date: "2026-01-14", value: 142.5 },
+    { date: "2026-01-15", value: 142 },
+    { date: "2026-01-16", value: 141.5 },
+  ];
+  const appreciation = yenAppreciationPct(history, 10);
+  assert.ok(appreciation !== null);
+  assert.ok(Math.abs(appreciation! - 0.06) < 0.001);
+});
+
+test("coupled yen/volatility yellow requires both legs on fresh official closes", () => {
+  const dexjpus = datedSeries(150, Array.from({ length: 12 }, (_, index) => 150 - index));
+  const calm = evaluateYenVolatilityGate({
+    dexjpus,
+    dexjpusObservedAt: "2026-01-16T20:00:00.000Z",
+    vix: 18,
+    vixObservedAt: "2026-01-16T20:00:00.000Z",
+    checkedAt: "2026-01-17T12:00:00.000Z",
+    cadence: "Daily close",
+  });
+  assert.equal(calm.coupledYellow, false);
+  assert.equal(calm.canCertifyCalm, true);
+
+  const hotYen = evaluateYenVolatilityGate({
+    dexjpus,
+    dexjpusObservedAt: "2026-01-16T20:00:00.000Z",
+    vix: 26,
+    vixObservedAt: "2026-01-16T20:00:00.000Z",
+    checkedAt: "2026-01-17T12:00:00.000Z",
+    cadence: "Daily close",
+  });
+  assert.equal(hotYen.coupledYellow, true);
+
+  const missingVix = evaluateYenVolatilityGate({
+    dexjpus,
+    dexjpusObservedAt: "2026-01-16T20:00:00.000Z",
+    vix: Number.NaN,
+    vixObservedAt: "2026-01-16T20:00:00.000Z",
+    checkedAt: "2026-01-17T12:00:00.000Z",
+    cadence: "Daily close",
+  });
+  assert.equal(missingVix.coupledYellow, false);
+  assert.equal(missingVix.canCertifyCalm, false);
+});
+
+test("future-dated source observations are rejected", () => {
+  const checkedAt = "2026-01-10T12:00:00.000Z";
+  assert.equal(isFutureObservation("2026-01-11T20:00:00.000Z", checkedAt), true);
+  const rows = rejectFutureObservations([
+    { date: "2026-01-09", value: 1 },
+    { date: "2026-01-11", value: 2 },
+  ], checkedAt);
+  assert.deepEqual(rows, [{ date: "2026-01-09", value: 1 }]);
+});
+
+function fundingInput(overrides: Partial<Parameters<typeof evaluateFundingGate>[0]> = {}) {
+  const day = (offset: number, sofr: number, tgcr: number, iorb: number, sofr25: number, sofr99: number) => ({
+    date: new Date(Date.UTC(2026, 0, 2 + offset)).toISOString().slice(0, 10),
+    sofr,
+    tgcr,
+    iorb,
+    sofr25,
+    sofr99,
+  });
+  const rows = [
+    day(0, 3.40, 3.39, 3.65, 3.38, 3.42),
+    day(1, 3.41, 3.40, 3.65, 3.38, 3.43),
+    day(2, 3.90, 3.88, 3.65, 3.38, 3.95),
+    day(3, 3.92, 3.90, 3.65, 3.38, 3.98),
+    day(4, 3.94, 3.92, 3.65, 3.38, 4.00),
+  ];
+  const map = (key: "sofr" | "tgcr" | "iorb" | "sofr25" | "sofr99") => rows.map((row) => ({ date: row.date, value: row[key] }));
+  return evaluateFundingGate({
+    sofr: map("sofr"),
+    tgcr: map("tgcr"),
+    sofr25: map("sofr25"),
+    sofr99: map("sofr99"),
+    iorb: map("iorb"),
+    observedAt: "2026-01-06T20:00:00.000Z",
+    checkedAt: "2026-01-07T12:00:00.000Z",
+    cadence: "Daily",
+    srfStress: false,
+    srfDetail: "No qualifying SRF operation",
+    ...overrides,
+  });
+}
+
+test("incomplete funding data cannot certify calm", () => {
+  const calmSpread = fundingInput({
+    sofr: [{ date: "2026-01-06", value: 3.64 }],
+    tgcr: [],
+    sofr25: [],
+    sofr99: [],
+    iorb: [{ date: "2026-01-06", value: 3.65 }],
+  });
+  assert.equal(calmSpread.canCertifyCalm, false);
+  assert.equal(calmSpread.yellow, false);
+  assert.match(calmSpread.facts.find((fact) => fact.id === "treasury_fails")!.detail, /manual inbox/i);
+});
+
+test("SOFR/IORB spread alone cannot clear the funding gate", () => {
+  const calm = fundingInput({
+    sofr: [
+      { date: "2026-01-05", value: 3.64 },
+      { date: "2026-01-06", value: 3.90 },
+      { date: "2026-01-07", value: 3.91 },
+    ],
+    tgcr: [
+      { date: "2026-01-05", value: 3.63 },
+      { date: "2026-01-06", value: 3.62 },
+      { date: "2026-01-07", value: 3.61 },
+    ],
+    sofr25: [
+      { date: "2026-01-05", value: 3.60 },
+      { date: "2026-01-06", value: 3.61 },
+      { date: "2026-01-07", value: 3.62 },
+    ],
+    sofr99: [
+      { date: "2026-01-05", value: 3.66 },
+      { date: "2026-01-06", value: 3.67 },
+      { date: "2026-01-07", value: 3.68 },
+    ],
+    iorb: [
+      { date: "2026-01-05", value: 3.65 },
+      { date: "2026-01-06", value: 3.65 },
+      { date: "2026-01-07", value: 3.65 },
+    ],
+    observedAt: "2026-01-07T20:00:00.000Z",
+    checkedAt: "2026-01-08T12:00:00.000Z",
+  });
+  assert.equal(calm.yellow, false);
+  assert.equal(calm.canCertifyCalm, false);
+  assert.equal(calm.facts.find((fact) => fact.id === "rate_spread")!.active, true);
+  assert.equal(calm.activeFactCount, 1);
+  assert.equal(sofrIorbOnlyWouldClear(calm.facts.filter((fact) => fact.active)), true);
+});
+
+test("funding yellow requires two qualifying facts", () => {
+  const yellow = fundingInput({
+    sofr: [
+      { date: "2026-01-05", value: 3.64 },
+      { date: "2026-01-06", value: 3.90 },
+      { date: "2026-01-07", value: 3.91 },
+    ],
+    tgcr: [
+      { date: "2026-01-05", value: 3.63 },
+      { date: "2026-01-06", value: 3.62 },
+      { date: "2026-01-07", value: 3.61 },
+    ],
+    sofr25: [
+      { date: "2026-01-05", value: 3.38 },
+      { date: "2026-01-06", value: 3.38 },
+      { date: "2026-01-07", value: 3.38 },
+    ],
+    sofr99: [
+      { date: "2026-01-05", value: 3.42 },
+      { date: "2026-01-06", value: 3.95 },
+      { date: "2026-01-07", value: 3.98 },
+    ],
+    iorb: [
+      { date: "2026-01-05", value: 3.65 },
+      { date: "2026-01-06", value: 3.65 },
+      { date: "2026-01-07", value: 3.65 },
+    ],
+    observedAt: "2026-01-07T20:00:00.000Z",
+    checkedAt: "2026-01-08T12:00:00.000Z",
+    srfStress: true,
+    srfDetail: "SRF 6.0B on 2026-01-06",
+  });
+  assert.equal(yellow.activeFactCount >= 2, true);
+  assert.equal(yellow.yellow, true);
+  assert.equal(yellow.red, false);
+});
+
+test("funding red requires three-day persistence plus facility or dealer confirmation", () => {
+  const rows = Array.from({ length: 5 }, (_, index) => ({
+    date: new Date(Date.UTC(2026, 0, 2 + index)).toISOString().slice(0, 10),
+    sofr: 3.90,
+    tgcr: 3.88,
+    iorb: 3.65,
+    sofr25: 3.38,
+    sofr99: 4.00,
+  }));
+  const map = (key: "sofr" | "tgcr" | "iorb" | "sofr25" | "sofr99") => rows.map((row) => ({ date: row.date, value: row[key] }));
+  const red = evaluateFundingGate({
+    sofr: map("sofr"),
+    tgcr: map("tgcr"),
+    sofr25: map("sofr25"),
+    sofr99: map("sofr99"),
+    iorb: map("iorb"),
+    observedAt: "2026-01-06T20:00:00.000Z",
+    checkedAt: "2026-01-07T12:00:00.000Z",
+    cadence: "Daily",
+    srfStress: true,
+    srfDetail: "SRF 6.0B on 2026-01-06",
+  });
+  assert.equal(red.yellow, true);
+  assert.equal(red.red, true);
+  assert.equal(red.persistenceDays >= 3, true);
+});

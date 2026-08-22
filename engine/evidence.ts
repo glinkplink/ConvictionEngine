@@ -19,6 +19,13 @@ export type RefreshReport = {
   attempts: CollectorAttempt[];
 };
 
+export type ObservationStatus = "VALID" | "STALE" | "UNKNOWN";
+
+export type DatedValue = {
+  date: string;
+  value: number;
+};
+
 export type NormalizedObservation<T> = {
   signal_id: number;
   observed_at: string;
@@ -26,7 +33,7 @@ export type NormalizedObservation<T> = {
   expires_at: string;
   source_url: string;
   evidence_path: EvidencePath;
-  status: "VALID" | "STALE" | "UNKNOWN";
+  status: ObservationStatus;
   value: T;
 };
 
@@ -40,4 +47,35 @@ export function expiresAt(checkedAt: string, cadence: string) {
   else if (lower.includes("quarterly")) hours = 3_000;
   else if (lower.includes("event")) hours = 336;
   return new Date(new Date(checkedAt).getTime() + hours * 3_600_000).toISOString();
+}
+
+export function observationInstant(date: string) {
+  return `${date}T20:00:00.000Z`;
+}
+
+export function isFutureObservation(observedAt: string, checkedAt: string) {
+  return new Date(observedAt).getTime() > new Date(checkedAt).getTime();
+}
+
+export function rejectFutureObservations<T extends DatedValue>(rows: T[], checkedAt: string) {
+  return rows.filter((row) => !isFutureObservation(observationInstant(row.date), checkedAt));
+}
+
+export function evaluateObservationStatus(observedAt: string, checkedAt: string, cadence: string): ObservationStatus {
+  if (!observedAt || Number.isNaN(new Date(observedAt).getTime())) return "UNKNOWN";
+  if (isFutureObservation(observedAt, checkedAt)) return "UNKNOWN";
+  const expires = expiresAt(checkedAt, cadence);
+  return new Date(checkedAt).getTime() > new Date(expires).getTime() ? "STALE" : "VALID";
+}
+
+export function combineObservationStatus(statuses: ObservationStatus[]): ObservationStatus {
+  if (!statuses.length || statuses.some((status) => status === "UNKNOWN")) return "UNKNOWN";
+  if (statuses.some((status) => status === "STALE")) return "STALE";
+  return "VALID";
+}
+
+export function freshnessFromObservationStatus(status: ObservationStatus): "LIVE" | "CURRENT" | "STALE" | "UNKNOWN" {
+  if (status === "VALID") return "CURRENT";
+  if (status === "STALE") return "STALE";
+  return "UNKNOWN";
 }
