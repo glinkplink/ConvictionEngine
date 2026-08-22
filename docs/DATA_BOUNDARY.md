@@ -49,7 +49,7 @@ private local data (never committed)
 |------|----------------|---------|
 | Canonical seed snapshot | `data/canonical.ts` | Yes (seed, not live) |
 | Demo IRA/Perps placeholders | `data/cockpit.ts` | Yes (labeled demo) |
-| User SWVXX %, positions, evidence | Browser `localStorage` | No |
+| User SWVXX %, positions, evidence | Server SQLite (`application_state`) | No |
 | Snapshot history from refresh | D1 `snapshots` table (Miniflare locally) | No |
 | Hosted production D1 data | Cloudflare (not in export) | No |
 

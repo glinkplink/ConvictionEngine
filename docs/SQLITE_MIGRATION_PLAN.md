@@ -342,16 +342,19 @@ Direct copy of the Miniflare sqlite file to `ce.db` may work technically but is 
 
 ---
 
-## 7. Browser `localStorage` inventory (planning only — not migrated in Phase 2)
+## 7. Browser `localStorage` inventory (migrated in Phase 4)
 
-| Key | Contents | Used by |
-|-----|----------|---------|
-| `ce-v4-swvxx-pct` | String — user-entered SWVXX reserve percentage | `Dashboard.tsx` — Capital view input; read on mount, written on change |
-| `ce-v3-swvxx-pct` | Legacy string — old SWVXX key | `Dashboard.tsx` — read-only fallback on mount if v4 key absent |
-| `ce-v4-positions` | JSON array of `PortfolioPosition` — manual IRA/Perps positions for Conviction view | `Dashboard.tsx` — Conviction view matrix, position detail, manual input form |
-| `ce-v4-manual-evidence` | JSON array of `ManualEvidenceEntry` — human-verified evidence inbox entries | `Dashboard.tsx` — Data view manual evidence inbox (`manual-evidence/model.ts` shape) |
+See `docs/BROWSER_STATE_MIGRATION.md` for the authoritative inventory.
 
-**Future server migration candidates:** all four keys (v3 read-only fallback can be dropped when server stores SWVXX).
+| Key | Contents | Status |
+|-----|----------|--------|
+| `ce-v4-swvxx-pct` | SWVXX reserve percentage string | Legacy backup / one-time import |
+| `ce-v3-swvxx-pct` | Legacy SWVXX string | Read-only import fallback |
+| `ce-v4-positions` | `PortfolioPosition[]` JSON | Legacy backup / one-time import |
+| `ce-v4-manual-evidence` | `ManualEvidenceEntry[]` JSON | Legacy backup / one-time import |
+| `ce-v4-legacy-migrated-at` | Client migration marker | Prevents repeat browser import attempts |
+
+**Authoritative persistence:** SQLite `application_state` table via `/api/app-state`.
 
 ---
 

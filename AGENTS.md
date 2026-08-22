@@ -113,7 +113,7 @@ Verified on this checkout (Node 22.13+ required):
 | `npm run dev` | Legacy Sites/workerd dev server with Miniflare D1 (`CE_PERSISTENCE=d1`) |
 | `npm run build` | Production build + Sites artifact validation |
 | `npm run start` | Start built Vinext application (legacy; prefer `start:local` for SQLite) |
-| `npm test` | Build + 12 regression tests (calculators, snapshot inheritance, persistence, rendered home, copy) |
+| `npm test` | Build + 19 regression tests (calculators, snapshot inheritance, persistence, app state, rendered home, copy) |
 | `npm run lint` | ESLint |
 | `npm run db:generate` | Generate Drizzle migrations after schema changes |
 | `npm run validate:artifact` | Recheck existing artifact manifest |
@@ -125,7 +125,7 @@ Writable project-scoped paths during install/build use `scripts/sites-env.sh` an
 | Layer | Mechanism | Survives restart? |
 |-------|-----------|-------------------|
 | Initial dashboard state | Bundled `seedSnapshot` in `data/canonical.ts` | Yes (source) |
-| SWVXX %, manual positions, manual evidence | Browser `localStorage` (`ce-v4-*` keys) | Yes (same browser) |
+| SWVXX %, manual positions, manual evidence | Server SQLite (`application_state` table) via `/api/app-state` | Yes (`/home/q/Documents/Data/conviction-engine-v4/db/conviction.sqlite`) |
 | Snapshot history | Native SQLite (`snapshots` table) via `/api/snapshots` | Yes (`/home/q/Documents/Data/conviction-engine-v4/db/conviction.sqlite`) |
 | IRA/Perps account data | Demo placeholders in `data/cockpit.ts` | N/A (not real data) |
 
@@ -140,7 +140,7 @@ Writable project-scoped paths during install/build use `scripts/sites-env.sh` an
 | Dev command | `npm run dev:local` (binds `0.0.0.0`, Tailscale-accessible) |
 | Prod command | `npm run build:local` then `npm run start:local` (binds `0.0.0.0`) |
 
-The native local path uses `better-sqlite3` behind `db/snapshots-store.ts`. On first database open, the server logs the resolved SQLite path. Snapshot seeding happens only when the database is genuinely empty (first `GET /api/snapshots`); existing rows are never replaced on startup.
+The native local path uses `better-sqlite3` behind `db/snapshots-store.ts` and `db/app-state-store.ts`. On first database open, the server logs the resolved SQLite path. Snapshot seeding happens only when the database is genuinely empty (first `GET /api/snapshots`); existing rows are never replaced on startup. Application state (SWVXX %, manual positions, manual evidence) is authoritative on the server; browser `localStorage` keys are legacy migration/backup only (see `docs/BROWSER_STATE_MIGRATION.md`).
 
 ### Legacy Sites / workerd runtime
 
@@ -155,9 +155,8 @@ Hosted user portfolio data is **not** in this source export. Refresh calls publi
 
 ## Migration status
 
-Phase 3 (native SQLite snapshot persistence) is complete for the server-side snapshot store. **Do not opportunistically perform** during unrelated tasks:
+Phase 3 (native SQLite snapshot persistence) and Phase 4 (server-side application state) are complete. **Do not opportunistically perform** during unrelated tasks:
 
-- Browser `localStorage` → server migration
 - Provider-neutral collector rewrite
 - Scheduled local collectors
 - Personal-data migration from hosted environment

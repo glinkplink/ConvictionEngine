@@ -97,7 +97,7 @@ actions tied to the current ChatGPT user. Leave public content anonymous.
 - `npm run dev`: legacy Sites/workerd dev server with Miniflare D1
 - `npm run build`: build and validate the deployable Sites artifact
 - `npm run start`: start the built Vinext application (legacy; prefer `start:local` for SQLite)
-- `npm test`: build, validate, and run regression tests (including SQLite persistence)
+- `npm test`: build, validate, and run regression tests (including SQLite snapshot and app-state persistence)
 - `npm run validate:artifact`: recheck an existing artifact's manifest and ESM `default.fetch` export
 - `npm run db:generate`: generate Drizzle migrations after schema changes
 
@@ -108,6 +108,7 @@ actions tied to the current ChatGPT user. Leave public content anonymous.
 - Override: `CE_DB_PATH` (supports `~`; expanded in Node)
 - Persistence mode: `CE_PERSISTENCE=sqlite` (default when unset)
 - Native local servers bind `0.0.0.0` for Tailscale/remote access (`dev:local` via Vite; `start:local` via vinext)
+- Application state API: `GET/PATCH /api/app-state`, legacy import: `POST /api/app-state/migrate`
 
 See `.env.example` for the documented environment variables.
 
