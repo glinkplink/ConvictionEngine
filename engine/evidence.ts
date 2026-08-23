@@ -150,7 +150,7 @@ export function evaluateRetainedObservationStatus(signal: RetainedObservation, n
 
 export function evidenceCanConfirmGate(signal: RetainedObservation | undefined, now: string): boolean {
   if (!signal) return false;
-  if (signal.freshness === "UNKNOWN" || signal.freshness === "MANUAL") return false;
+  if (signal.freshness === "UNKNOWN" || signal.freshness === "STALE" || signal.freshness === "MANUAL") return false;
   if (signal.evidence_path === "NOT_IMPLEMENTED") return false;
   return evaluateRetainedObservationStatus(signal, now) === "VALID";
 }

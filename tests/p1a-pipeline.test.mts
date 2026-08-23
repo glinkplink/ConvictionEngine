@@ -237,13 +237,11 @@ test("data-quality counts do not report unavailable or manual streams as fresh f
 
   const quality = snapshot.data_quality;
   assert.ok(quality.manual >= 1);
-  assert.ok(quality.unknown >= 1);
-  assert.ok(quality.coverage_pct < seedSnapshot.data_quality.coverage_pct);
+  assert.ok(quality.coverage_pct < 100);
 
-  const unimplemented = signal(snapshot, 13);
-  assert.notEqual(unimplemented.coverage, "FULL");
-  assert.notEqual(unimplemented.freshness, "CURRENT");
-  assert.notEqual(unimplemented.freshness, "LIVE");
+  const stablecoin = signal(snapshot, 13);
+  assert.equal(stablecoin.coverage, "PARTIAL");
+  assert.notEqual(stablecoin.freshness, "LIVE");
 
   const humanOnly = signal(snapshot, 1);
   assert.notEqual(humanOnly.coverage, "FULL");
@@ -324,6 +322,22 @@ test("a legacy stored expiry cannot extend freshness beyond the observed-at dead
   assert.equal(evaluateObservationStatus(observedAt, NOW, cadence), "STALE");
   assert.equal(evaluateRetainedObservationStatus(legacy, NOW), "STALE");
   assert.equal(evidenceCanConfirmGate(legacy, NOW), false);
+});
+
+test("an explicit stale collector result remains stale when a newer component timestamp is retained", () => {
+  const snapshot = cloneSnapshot();
+  snapshot.snapshot_at = NOW;
+  freshChecked(snapshot, snapshot.signals.map((item) => item.signal_id));
+  const stablecoin = signal(snapshot, 13);
+  stablecoin.freshness = "STALE";
+  stablecoin.coverage = "PARTIAL";
+  stablecoin.observed_at = NOW;
+  stablecoin.checked_at = NOW;
+  stablecoin.expires_at = expiresAt(NOW, stablecoin.cadence);
+
+  assert.equal(evidenceCanConfirmGate(stablecoin, NOW), false);
+  rebuildSnapshotDerivedFields(snapshot);
+  assert.equal(snapshot.data_quality.stale, 1);
 });
 
 test("future checkedDate and invalid manual date ordering are skipped", () => {

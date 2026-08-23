@@ -91,6 +91,10 @@ export function computeDataQuality(snapshot: Snapshot): Snapshot["data_quality"]
       || item.evidence_path === "HUMAN_VERIFIED"
       || item.freshness === "MANUAL"
       || item.coverage === "MANUAL";
+    if (item.freshness === "STALE") {
+      stale += 1;
+      continue;
+    }
     if (validity === "STALE") {
       stale += 1;
       continue;

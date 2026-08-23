@@ -2,6 +2,7 @@ import { evaluateBreadth } from "@/calculators/breadth";
 import { evaluateQvwapFailure } from "@/calculators/qvwap";
 import { fetchCoinbaseBtc } from "@/collectors/crypto";
 import { refreshFastFundingSignals } from "@/collectors/fast-funding";
+import { refreshStablecoinSignal } from "@/collectors/stablecoin";
 import { fetchFredSeries, type FredSeries } from "@/collectors/fred";
 import { fetchYahooDaily, type MarketSeries } from "@/collectors/market";
 import { collectorRegistry } from "@/collectors/registry";
@@ -66,6 +67,10 @@ async function collect(previous: Snapshot): Promise<Snapshot> {
   const fastFunding = await refreshFastFundingSignals(next, checkedAt);
   attempts.push(...fastFunding.attempts);
   fastFunding.updatedSignals.forEach((signalId) => updatedSignals.add(signalId));
+
+  const stablecoin = await refreshStablecoinSignal(next, checkedAt);
+  attempts.push(...stablecoin.attempts);
+  stablecoin.updatedSignals.forEach((signalId) => updatedSignals.add(signalId));
 
   const qqq = market.get("QQQ"); const soxx = market.get("SOXX");
   if (qqq && soxx) {
