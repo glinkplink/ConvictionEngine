@@ -234,10 +234,13 @@ export function evaluateSignal1(input: {
   const secondMonth = facts.priorMonthDebitBalanceUsd != null
     ? percentChange(facts.debitBalanceUsd, facts.priorMonthDebitBalanceUsd)
     : null;
+  const twoMonthChange = facts.twoMonthsPriorDebitBalanceUsd != null
+    ? percentChange(facts.debitBalanceUsd, facts.twoMonthsPriorDebitBalanceUsd)
+    : null;
   let twoMonthDeclinePct: number | null = null;
   let twoMonthDeclineMet: boolean | null = null;
-  if (firstMonth !== null && secondMonth !== null) {
-    twoMonthDeclinePct = -(firstMonth + secondMonth);
+  if (firstMonth !== null && secondMonth !== null && twoMonthChange !== null) {
+    twoMonthDeclinePct = -twoMonthChange;
     twoMonthDeclineMet = firstMonth < 0 && secondMonth < 0 && twoMonthDeclinePct >= TWO_MONTH_DECLINE_THRESHOLD;
   }
 

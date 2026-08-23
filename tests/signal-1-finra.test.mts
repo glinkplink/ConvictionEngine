@@ -157,11 +157,29 @@ test("forced-flow confirmation requires two monthly declines totaling at least 1
   });
   const first = (0.96e12 - 1.02e12) / 1.02e12;
   const second = (0.9e12 - 0.96e12) / 0.96e12;
-  assert.ok(-(first + second) >= 0.10);
+  const cumulative = (1.02e12 - 0.9e12) / 1.02e12;
+  assert.ok(first < 0 && second < 0);
+  assert.ok(cumulative >= 0.10);
+  assert.ok(Math.abs((withBreak.twoMonthDeclinePct ?? 0) - cumulative) < 1e-12);
   assert.equal(withBreak.twoMonthDeclineMet, true);
   assert.equal(withBreak.forcedFlowConfirmer, true);
   assert.match(withBreak.status, /FORCED-FLOW CONFIRMER/);
   assert.equal(withBreak.stateVote, "0 independent votes");
+
+  const compoundedBelowThreshold = evaluateSignal1({
+    facts: completeFacts({
+      debitBalanceUsd: 0.9025e12,
+      priorMonthDebitBalanceUsd: 0.95e12,
+      twoMonthsPriorDebitBalanceUsd: 1e12,
+      priorYearDebitBalanceUsd: 0.7e12,
+    }),
+    now: NOW,
+    equityStructureBreakPresent: true,
+  });
+  assert.ok(Math.abs((compoundedBelowThreshold.twoMonthDeclinePct ?? 0) - 0.0975) < 1e-12);
+  assert.equal(compoundedBelowThreshold.twoMonthDeclineMet, false);
+  assert.equal(compoundedBelowThreshold.forcedFlowConfirmer, false);
+  assert.doesNotMatch(compoundedBelowThreshold.status, /FORCED-FLOW CONFIRMER/);
 
   const noBreak = evaluateSignal1({
     facts: completeFacts(declines),
