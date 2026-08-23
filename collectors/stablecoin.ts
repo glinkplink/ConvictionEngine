@@ -15,8 +15,8 @@ const DEFILLAMA_USDT = "https://stablecoins.llama.fi/stablecoincharts/all?stable
 const DEFILLAMA_USDC = "https://stablecoins.llama.fi/stablecoincharts/all?stablecoin=2";
 const KRAKEN_USDT = "https://api.kraken.com/0/public/OHLC?pair=USDTUSD&interval=60";
 const KRAKEN_USDC = "https://api.kraken.com/0/public/OHLC?pair=USDCUSD&interval=60";
-const BITSTAMP_USDT = "https://www.bitstamp.net/api/v2/ohlc/usdtusd/?step=3600&limit=48";
-const BITSTAMP_USDC = "https://www.bitstamp.net/api/v2/ohlc/usdcusd/?step=3600&limit=48";
+const BITSTAMP_USDT = "https://www.bitstamp.net/api/v2/transactions/usdtusd/?time=day";
+const BITSTAMP_USDC = "https://www.bitstamp.net/api/v2/transactions/usdcusd/?time=day";
 const TETHER_TRANSPARENCY = "https://tether.to/page-data/en/transparency/page-data.json";
 const CIRCLE_TRANSPARENCY = "https://www.circle.com/en/transparency";
 
@@ -53,8 +53,24 @@ function parseMonthDate(value: string) {
   return new Date(value).toISOString();
 }
 
-function typicalPrice(open: number, high: number, low: number, close: number) {
-  return (open + high + low + close) / 4;
+type BitstampTrade = { amount: string; date: string; price: string };
+
+export function volumeWeightedHourlyPegHours(trades: BitstampTrade[]): PegHour[] {
+  const buckets = new Map<string, { notional: number; volume: number }>();
+  for (const trade of trades) {
+    const amount = Number(trade.amount);
+    const price = Number(trade.price);
+    const timestamp = Number(trade.date);
+    if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(price) || !Number.isFinite(timestamp)) continue;
+    const hour = new Date(Math.floor(timestamp / 3_600) * 3_600_000).toISOString();
+    const bucket = buckets.get(hour) ?? { notional: 0, volume: 0 };
+    bucket.notional += price * amount;
+    bucket.volume += amount;
+    buckets.set(hour, bucket);
+  }
+  return [...buckets.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .flatMap(([timestamp, bucket]) => bucket.volume > 0 ? [{ timestamp, vwap: bucket.notional / bucket.volume }] : []);
 }
 
 export async function fetchDefiLlamaSupply(symbol: "USDT" | "USDC", sourceUrl: string): Promise<IssuerSupplySeries> {
@@ -99,22 +115,12 @@ async function fetchKrakenPeg(symbol: "USDT" | "USDC", pair: string, sourceUrl: 
   };
 }
 
-async function fetchBitstampPeg(symbol: "USDT" | "USDC", market: string, sourceUrl: string): Promise<PegVenueSeries> {
+async function fetchBitstampPeg(symbol: "USDT" | "USDC", sourceUrl: string): Promise<PegVenueSeries> {
   const response = await fetch(sourceUrl, { headers: { "user-agent": "ConvictionEngine/1.0" } });
   if (!response.ok) throw new Error(`Bitstamp ${symbol} peg unavailable`);
-  const json = await response.json() as { data?: { ohlc?: Array<{ timestamp: string; open: string; high: string; low: string; close: string }> } };
-  const rows = json.data?.ohlc;
-  if (!rows?.length) throw new Error(`Bitstamp ${symbol} peg incomplete`);
-  const hours: PegHour[] = rows.map((row) => {
-    const open = Number(row.open);
-    const high = Number(row.high);
-    const low = Number(row.low);
-    const close = Number(row.close);
-    return {
-      timestamp: new Date(Number(row.timestamp) * 1000).toISOString(),
-      vwap: typicalPrice(open, high, low, close),
-    };
-  }).filter((row) => Number.isFinite(row.vwap));
+  const json = await response.json() as BitstampTrade[];
+  if (!Array.isArray(json) || !json.length) throw new Error(`Bitstamp ${symbol} peg incomplete`);
+  const hours = volumeWeightedHourlyPegHours(json);
   if (!hours.length) throw new Error(`Bitstamp ${symbol} peg incomplete`);
   return {
     venue: "Bitstamp",
@@ -182,8 +188,8 @@ export async function refreshStablecoinSignal(next: Snapshot, checkedAt: string)
     ["DefiLlama USDC supply", () => fetchDefiLlamaSupply("USDC", DEFILLAMA_USDC)],
     ["Kraken USDT peg", () => fetchKrakenPeg("USDT", "USDTUSD", KRAKEN_USDT)],
     ["Kraken USDC peg", () => fetchKrakenPeg("USDC", "USDCUSD", KRAKEN_USDC)],
-    ["Bitstamp USDT peg", () => fetchBitstampPeg("USDT", "usdtusd", BITSTAMP_USDT)],
-    ["Bitstamp USDC peg", () => fetchBitstampPeg("USDC", "usdcusd", BITSTAMP_USDC)],
+    ["Bitstamp USDT peg", () => fetchBitstampPeg("USDT", BITSTAMP_USDT)],
+    ["Bitstamp USDC peg", () => fetchBitstampPeg("USDC", BITSTAMP_USDC)],
     ["Tether reserve report", () => fetchTetherReportFreshness(checkedAt)],
     ["Circle reserve report", () => fetchCircleReportFreshness(checkedAt)],
   ] as const;
@@ -234,15 +240,15 @@ export async function refreshStablecoinSignal(next: Snapshot, checkedAt: string)
     signal.freshness = evaluation.freshness;
     signal.coverage = evaluation.coverage;
 
-    if (evaluation.observationStatus !== "VALID") {
-      signal.status = evaluation.observationStatus === "STALE" ? "STALE" : "UNKNOWN";
-      signal.state_vote = "Evidence incomplete or stale";
-    } else if (evaluation.red) {
+    if (evaluation.red) {
       signal.status = "RED";
       signal.state_vote = "Stablecoin plumbing red";
     } else if (evaluation.yellow) {
       signal.status = "YELLOW";
       signal.state_vote = "Stablecoin plumbing yellow";
+    } else if (evaluation.observationStatus !== "VALID") {
+      signal.status = evaluation.observationStatus === "STALE" ? "STALE" : "UNKNOWN";
+      signal.state_vote = "Evidence incomplete or stale";
     } else if (evaluation.canCertifyCalm) {
       signal.status = "CLEAR";
       signal.state_vote = "No run signal";

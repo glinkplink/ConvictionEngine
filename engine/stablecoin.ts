@@ -63,6 +63,8 @@ export type StablecoinEvaluation = {
   supplyRed: boolean;
   yellow: boolean;
   red: boolean;
+  marketObservationStatus: ObservationStatus;
+  reserveObservationStatus: ObservationStatus;
   observationStatus: ObservationStatus;
   freshness: FreshnessClass;
   coverage: "FULL" | "PARTIAL" | "UNKNOWN";
@@ -210,31 +212,40 @@ export function evaluateStablecoinGate(input: {
 }): StablecoinEvaluation {
   const venueNames = new Set(input.pegSeries.map((row) => row.venue));
   const venueCount = venueNames.size;
-  const symbolsPresent = new Set(input.pegSeries.map((row) => row.symbol));
   const supplySymbols = new Set(input.supply.map((row) => row.symbol));
 
   const pegStatuses = input.pegSeries.map((row) => evaluateObservationStatus(row.observedAt, input.checkedAt, "Hourly"));
   const supplyStatuses = input.supply.map((row) => evaluateObservationStatus(row.observedAt, input.checkedAt, "Daily"));
   const reportStatuses = input.issuerReports.map((row) => row.observationStatus);
-  const observationStatus = combineObservationStatus([...pegStatuses, ...supplyStatuses, ...reportStatuses]);
+  const marketObservationStatus = combineObservationStatus([...pegStatuses, ...supplyStatuses]);
+  const reportSymbols = new Set(input.issuerReports.map((row) => row.issuer));
+  const hasBothReports = reportSymbols.has("USDT") && reportSymbols.has("USDC");
+  const reserveObservationStatus = hasBothReports ? combineObservationStatus(reportStatuses) : "UNKNOWN";
+  const observationStatus = combineObservationStatus([marketObservationStatus, reserveObservationStatus]);
 
-  const hasBothSymbols = symbolsPresent.has("USDT") && symbolsPresent.has("USDC");
   const hasBothSupply = supplySymbols.has("USDT") && supplySymbols.has("USDC");
-  const hasTwoVenues = venueCount >= 2;
-  const pegDataComplete = hasBothSymbols && hasTwoVenues && input.pegSeries.every((row) => row.hours.length >= PEG_YELLOW_HOURS);
+  const hasPegCoverage = (symbol: "USDT" | "USDC", minimumHours: number) => {
+    const qualifyingVenues = input.pegSeries
+      .filter((row) => row.symbol === symbol && row.hours.length >= minimumHours)
+      .map((row) => row.venue);
+    return new Set(qualifyingVenues).size >= 2;
+  };
+  const pegYellowDataComplete = hasPegCoverage("USDT", PEG_YELLOW_HOURS) || hasPegCoverage("USDC", PEG_YELLOW_HOURS);
+  const pegRedDataComplete = hasPegCoverage("USDT", 1) || hasPegCoverage("USDC", 1);
+  const pegCalmDataComplete = hasPegCoverage("USDT", PEG_YELLOW_HOURS) && hasPegCoverage("USDC", PEG_YELLOW_HOURS);
   const supplyDataComplete = hasBothSupply && input.supply.every((row) => row.history.length >= SUPPLY_FOUR_WEEK_DAYS + 1);
 
-  const coverage: StablecoinEvaluation["coverage"] = observationStatus === "UNKNOWN"
+  const coverage: StablecoinEvaluation["coverage"] = marketObservationStatus === "UNKNOWN"
     ? "UNKNOWN"
-    : pegDataComplete && supplyDataComplete
+    : marketObservationStatus === "VALID" && reserveObservationStatus === "VALID" && pegCalmDataComplete && supplyDataComplete
       ? "FULL"
       : "PARTIAL";
 
-  const pegYellowEval = pegDataComplete && observationStatus === "VALID"
+  const pegYellowEval = pegYellowDataComplete && marketObservationStatus === "VALID"
     ? evaluatePegDuration(input.pegSeries, PEG_YELLOW)
     : { hoursBelow: 0, qualifying: false };
-  const pegRedEval = pegDataComplete && observationStatus === "VALID"
-    ? evaluatePegDuration(input.pegSeries, PEG_RED)
+  const pegRedEval = pegRedDataComplete && marketObservationStatus === "VALID"
+    ? evaluatePegDuration(input.pegSeries, PEG_RED, 2, 1)
     : { hoursBelow: 0, qualifying: false };
 
   let supplyChangeWeekPct: number | null = null;
@@ -242,7 +253,7 @@ export function evaluateStablecoinGate(input: {
   let decomposition: SupplyDecomposition | null = null;
   let issuerYellow = false;
 
-  if (supplyDataComplete && observationStatus === "VALID") {
+  if (supplyDataComplete && marketObservationStatus === "VALID") {
     const asOf = input.supply
       .map((row) => row.observedAt.slice(0, 10))
       .sort()
@@ -284,7 +295,11 @@ export function evaluateStablecoinGate(input: {
   const yellow = pegYellow || issuerYellow;
   const red = pegRed && supplyRed && input.frontEndFundingStress;
 
-  const canCertifyCalm = observationStatus === "VALID" && pegDataComplete && supplyDataComplete && coverage === "FULL";
+  const canCertifyCalm = marketObservationStatus === "VALID"
+    && reserveObservationStatus === "VALID"
+    && pegCalmDataComplete
+    && supplyDataComplete
+    && coverage === "FULL";
 
   const observedAt = [
     ...input.pegSeries.map((row) => row.observedAt),
@@ -293,11 +308,7 @@ export function evaluateStablecoinGate(input: {
   ].sort().at(-1) ?? null;
 
   let explanation: string;
-  if (observationStatus !== "VALID") {
-    explanation = "Stablecoin plumbing evidence is missing, stale, future-dated, or incomplete; calm cannot be certified.";
-  } else if (!pegDataComplete || !hasTwoVenues) {
-    explanation = "Multi-venue peg coverage is incomplete; duration thresholds cannot vote and calm cannot be certified.";
-  } else if (red) {
+  if (red) {
     explanation = `Peg below ${PEG_RED} on two venues, aggregate USDT+USDC ${(supplyChangeFourWeekPct! * 100).toFixed(1)}% over four weeks, and front-end funding stress are concurrent.`;
   } else if (yellow) {
     explanation = pegYellow && issuerYellow
@@ -305,6 +316,12 @@ export function evaluateStablecoinGate(input: {
       : pegYellow
         ? `Peg below ${PEG_YELLOW} for ${pegYellowEval.hoursBelow} consecutive hours across two venues.`
         : `Issuer down ${(ISSUER_WOW_DROP * 100).toFixed(0)}%/week with aggregate contraction; reallocation ${decomposition?.reallocation.toFixed(0) ?? "0"}, net exit ${decomposition?.netExit.toFixed(0) ?? "0"}.`;
+  } else if (marketObservationStatus !== "VALID") {
+    explanation = "Live peg or supply evidence is missing, stale, future-dated, or incomplete; no calm certification is possible.";
+  } else if (reserveObservationStatus !== "VALID") {
+    explanation = "Peg and supply data are current, but issuer reserve composition is stale or unknown; calm cannot be certified.";
+  } else if (!pegCalmDataComplete) {
+    explanation = "Multi-venue peg coverage is incomplete; calm cannot be certified.";
   } else if (canCertifyCalm) {
     explanation = "USDT/USDC pegs, supply, and issuer reports are fresh; no peg-duration or aggregate-run threshold is met.";
   } else {
@@ -318,6 +335,8 @@ export function evaluateStablecoinGate(input: {
     supplyRed,
     yellow,
     red,
+    marketObservationStatus,
+    reserveObservationStatus,
     observationStatus,
     freshness: freshnessFromObservationStatus(observationStatus),
     coverage,

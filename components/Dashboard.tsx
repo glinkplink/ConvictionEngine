@@ -59,6 +59,7 @@ const toneFor = (value: string) => {
 
 function effectiveFreshness(signal: Signal, now: number): EffectiveFreshness {
   if (signal.freshness === "UNKNOWN" || signal.freshness === "MANUAL") return "UNKNOWN";
+  if (signal.freshness === "STALE") return "STALE";
   const observed = signal.observed_at ?? signal.effective_at;
   const observedTime = new Date(observed).getTime();
   if (!Number.isFinite(observedTime)) return "UNKNOWN";

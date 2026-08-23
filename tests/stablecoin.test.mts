@@ -12,6 +12,7 @@ import {
   type IssuerSupplySeries,
   type PegVenueSeries,
 } from "../engine/stablecoin.ts";
+import { volumeWeightedHourlyPegHours } from "../collectors/stablecoin.ts";
 
 const CHECKED_AT = "2026-08-22T16:00:00.000Z";
 const CADENCE = "Hourly peg / daily supply";
@@ -109,8 +110,8 @@ test("peg yellow requires two venues below 0.995 for six consecutive hours", () 
   assert.ok(hot.pegHoursBelowYellow >= 6);
 });
 
-test("peg red requires 0.98 threshold plus four-week supply drop and funding stress", () => {
-  const deepHours = Array.from({ length: 8 }, () => 0.979);
+test("peg red requires the Canon 0.98 threshold plus four-week supply drop and funding stress", () => {
+  const deepHours = [0.979];
   const deepPeg = [
     pegSeries("USDT", "Kraken", deepHours),
     pegSeries("USDT", "Bitstamp", deepHours),
@@ -143,6 +144,47 @@ test("peg red requires 0.98 threshold plus four-week supply drop and funding str
     frontEndFundingStress: true,
   });
   assert.equal(withFunding.red, true);
+});
+
+test("a stale or missing reserve report blocks calm but does not hide live peg warnings", () => {
+  const staleReserve = evaluateStablecoinGate({
+    pegSeries: fullPegSeries(true),
+    supply: fullSupply(),
+    issuerReports: issuerReports(true),
+    checkedAt: CHECKED_AT,
+    cadence: CADENCE,
+    frontEndFundingStress: false,
+  });
+  assert.equal(staleReserve.yellow, true);
+  assert.equal(staleReserve.reserveObservationStatus, "STALE");
+  assert.equal(staleReserve.coverage, "PARTIAL");
+  assert.equal(staleReserve.canCertifyCalm, false);
+
+  const missingReserve = evaluateStablecoinGate({
+    pegSeries: fullPegSeries(false),
+    supply: fullSupply(),
+    issuerReports: [],
+    checkedAt: CHECKED_AT,
+    cadence: CADENCE,
+    frontEndFundingStress: false,
+  });
+  assert.equal(missingReserve.reserveObservationStatus, "UNKNOWN");
+  assert.equal(missingReserve.coverage, "PARTIAL");
+  assert.equal(missingReserve.canCertifyCalm, false);
+});
+
+test("one issuer can warn from two venues while incomplete coverage still blocks calm", () => {
+  const usdtOnly = evaluateStablecoinGate({
+    pegSeries: fullPegSeries(true).filter((row) => row.symbol === "USDT"),
+    supply: fullSupply(),
+    issuerReports: issuerReports(),
+    checkedAt: CHECKED_AT,
+    cadence: CADENCE,
+    frontEndFundingStress: false,
+  });
+  assert.equal(usdtOnly.yellow, true);
+  assert.equal(usdtOnly.coverage, "PARTIAL");
+  assert.equal(usdtOnly.canCertifyCalm, false);
 });
 
 test("issuer switching with flat aggregate supply is not a run", () => {
@@ -210,7 +252,7 @@ test("stale and future-dated observations cannot certify calm", () => {
     frontEndFundingStress: false,
   });
   assert.equal(stale.canCertifyCalm, false);
-  assert.match(stale.explanation, /cannot be certified/i);
+  assert.match(stale.explanation, /calm certification/i);
 
   const futureHours = rejectFuturePegHours([
     { timestamp: "2026-08-23T20:00:00.000Z", vwap: 0.99 },
@@ -234,4 +276,15 @@ test("evaluatePegDuration enforces venue count and hour thresholds", () => {
   const shallow = evaluatePegDuration(fullPegSeries(false), PEG_RED);
   assert.equal(shallow.qualifying, false);
   assert.ok(PEG_YELLOW > PEG_RED);
+});
+
+test("Bitstamp peg history is volume-weighted from trades, not an OHLC average", () => {
+  const hours = volumeWeightedHourlyPegHours([
+    { date: String(Date.parse("2026-08-22T08:10:00.000Z") / 1_000), price: "0.9900", amount: "1" },
+    { date: String(Date.parse("2026-08-22T08:20:00.000Z") / 1_000), price: "1.0000", amount: "9" },
+    { date: String(Date.parse("2026-08-22T09:10:00.000Z") / 1_000), price: "0.9990", amount: "5" },
+  ]);
+  assert.equal(hours.length, 2);
+  assert.equal(hours[0]!.vwap, 0.999);
+  assert.equal(hours[1]!.vwap, 0.999);
 });
