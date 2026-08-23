@@ -89,7 +89,7 @@ function defaultForm(): FormState {
     spySourceUrl: "",
     spyObservedAt: today(),
     checkedDate: today(),
-    reviewDate: nextFinraReviewDate(referenceMonth),
+    reviewDate: nextFinraReviewDate(referenceMonth, now),
     verificationStatus: "DRAFT",
     notes: "",
   };
@@ -185,7 +185,7 @@ export function FinraMonthlyReview({
           </article>
         </div>
         <form className="evidence-form" onSubmit={add}>
-          <label><span>Reference month</span><input type="month" required value={form.referenceMonth} onChange={(event) => set({ referenceMonth: event.target.value, reviewDate: nextFinraReviewDate(event.target.value) || form.reviewDate })} /></label>
+          <label><span>Reference month</span><input type="month" required value={form.referenceMonth} onChange={(event) => set({ referenceMonth: event.target.value, reviewDate: nextFinraReviewDate(event.target.value, now) || form.reviewDate })} /></label>
           <label><span>Published debit balances (trillions USD)</span><input required inputMode="decimal" value={form.debitTrillions} onChange={(event) => set({ debitTrillions: event.target.value })} placeholder="1.502" /></label>
           <label><span>Prior-year comparable (trillions USD)</span><input required inputMode="decimal" value={form.priorYearTrillions} onChange={(event) => set({ priorYearTrillions: event.target.value })} placeholder="1.008" /></label>
           <label><span>Calculated YoY</span><input readOnly value={preview.yoyChange === null ? "Incomplete" : `${(preview.yoyChange * 100).toFixed(1)}%`} /></label>
@@ -209,7 +209,7 @@ export function FinraMonthlyReview({
             <span className="eyebrow">Deterministic label</span>
             <strong>{preview.status}</strong>
             <p>{preview.supportingFact}</p>
-            <small>Engine vote: {preview.stateVote}. Forced-flow confirmation still requires two monthly declines totaling at least 10% plus an independent equity-structure break.</small>
+            <small>Engine vote: {preview.stateVote}. Draft facts preview the label but change the snapshot only after verification and a manual refresh. Forced-flow confirmation still requires two monthly declines totaling at least 10% plus an independent equity-structure break.</small>
           </div>
           <button className="primary-button" type="submit">Save FINRA monthly observation</button>
         </form>

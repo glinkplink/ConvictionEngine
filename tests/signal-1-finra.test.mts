@@ -10,6 +10,7 @@ import {
   evaluateSignal1,
   expectedFinraReferenceMonth,
   finraWorkflowState,
+  nextFinraReviewDate,
   toSignal1ManualEntry,
   type FinraMonthlyFacts,
 } from "../engine/runnable-leverage.ts";
@@ -193,6 +194,22 @@ test("forced-flow confirmation requires two monthly declines totaling at least 1
   });
   assert.equal(missingMonths.twoMonthDeclineMet, null);
   assert.equal(missingMonths.forcedFlowConfirmer, false);
+
+  const deleveraging = evaluateSignal1({
+    facts: completeFacts({
+      ...declines,
+      priorYearDebitBalanceUsd: 1.1e12,
+      qqq: farFromHigh("QQQ"),
+      spy: farFromHigh("SPY"),
+    }),
+    now: NOW,
+    equityStructureBreakPresent: true,
+  });
+  assert.equal(deleveraging.watch, false);
+  assert.equal(deleveraging.forcedFlowConfirmer, true);
+  assert.equal(deleveraging.status, "FORCED-FLOW CONFIRMER");
+  assert.doesNotMatch(deleveraging.status, /WATCH/);
+  assert.equal(deleveraging.stateVote, "0 independent votes");
 });
 
 test("missing, stale, draft, malformed, future-dated, or incomplete evidence never becomes CLEAR", () => {
@@ -212,12 +229,6 @@ test("missing, stale, draft, malformed, future-dated, or incomplete evidence nev
       facts: completeFacts(),
       now: NOW,
       equityStructureBreakPresent: false,
-      verificationStatus: "DRAFT",
-    }),
-    evaluateSignal1({
-      facts: completeFacts(),
-      now: NOW,
-      equityStructureBreakPresent: false,
       evidenceStatus: "STALE",
     }),
     evaluateSignal1({
@@ -232,8 +243,20 @@ test("missing, stale, draft, malformed, future-dated, or incomplete evidence nev
     assert.equal(result.watch, false);
     assert.equal(result.forcedFlowConfirmer, false);
     assert.equal(result.canCertifyClear, false);
+    assert.equal(result.applyToSnapshot, false);
     assert.ok(result.status === "UNKNOWN" || result.status === "PARTIAL" || result.coverage === "PARTIAL" || result.coverage === "UNKNOWN");
   }
+
+  const draft = evaluateSignal1({
+    facts: completeFacts(),
+    now: NOW,
+    equityStructureBreakPresent: false,
+    verificationStatus: "DRAFT",
+  });
+  assert.equal(draft.watch, true);
+  assert.ok(draft.yoyChange !== null);
+  assert.equal(draft.applyToSnapshot, false);
+  assert.doesNotMatch(draft.status, /CLEAR/i);
 });
 
 test("verified complete Signal 1 evidence merges with zero independent votes and does not move B2 gates", () => {
@@ -271,6 +294,25 @@ test("verified complete Signal 1 evidence merges with zero independent votes and
   assert.equal(snapshot.state.code, "B1");
 });
 
+test("a later check of the same FINRA month can replace the retained observation", () => {
+  const snapshot = copyForwardSnapshot(cloneSnapshot(), NOW);
+  const july = completeFacts({ referenceMonth: "2026-07", sourceDate: "2026-08-21", debitBalanceUsd: 1.4e12 });
+  mergeVerifiedManualEvidence(snapshot, [toSignal1ManualEntry(july, {
+    ...verifiedMeta({ checkedDate: "2026-08-21", reviewDate: "2026-09-21" }),
+    evaluation: evaluateSignal1({ facts: july, now: NOW, equityStructureBreakPresent: false }),
+  })], NOW);
+  assert.match(signal(snapshot, 1).current_value, /1\.400T/);
+
+  const corrected = completeFacts({ referenceMonth: "2026-07", sourceDate: "2026-08-21", debitBalanceUsd: 1.502e12 });
+  const later = "2026-08-22T18:00:00.000Z";
+  const result = mergeVerifiedManualEvidence(snapshot, [toSignal1ManualEntry(corrected, {
+    ...verifiedMeta({ checkedDate: "2026-08-22", reviewDate: "2026-09-21" }),
+    evaluation: evaluateSignal1({ facts: corrected, now: later, equityStructureBreakPresent: false }),
+  })], later);
+  assert.equal(result.applied, 1);
+  assert.match(signal(snapshot, 1).current_value, /1\.502T/);
+});
+
 test("draft, stale, future-dated, malformed, and generic Signal 1 inbox entries do not merge as WATCH or CLEAR", () => {
   const snapshot = copyForwardSnapshot(cloneSnapshot(), NOW);
   signal(snapshot, 1).status = "WATCH";
@@ -301,6 +343,14 @@ test("draft, stale, future-dated, malformed, and generic Signal 1 inbox entries 
     toSignal1ManualEntry(completeFacts({ sourceDate: "2026-08-30" }), {
       ...verifiedMeta({ checkedDate: "2026-08-30", reviewDate: "2026-09-21" }),
       evaluation: evaluateSignal1({ facts: completeFacts({ sourceDate: "2026-08-30" }), now: NOW, equityStructureBreakPresent: false }),
+    }),
+    toSignal1ManualEntry(completeFacts({ debitBalanceUsd: Number.NaN, sourceUrl: "not-a-url" }), {
+      ...verifiedMeta({ reviewDate: "2026-09-21" }),
+      evaluation: evaluateSignal1({
+        facts: completeFacts({ debitBalanceUsd: Number.NaN, sourceUrl: "not-a-url" }),
+        now: NOW,
+        equityStructureBreakPresent: false,
+      }),
     }),
     genericWatch,
   ];
@@ -361,4 +411,16 @@ test("DATA workflow distinguishes monthly review due, awaiting verification, and
   });
   const notPending = finraWorkflowState({ now: NOW, snapshot, entries: [incompleteVerified] });
   assert.equal(notPending.appliedOnNextManualRefresh, false);
+
+  assert.equal(nextFinraReviewDate("2026-06", NOW), "2026-09-21");
+  assert.equal(nextFinraReviewDate("2026-07", NOW), "2026-09-21");
+  const expiredReview = toSignal1ManualEntry(completeFacts({ referenceMonth: "2026-07" }), {
+    ...verifiedMeta({ reviewDate: "2026-08-21" }),
+    evaluation: evaluateSignal1({
+      facts: completeFacts({ referenceMonth: "2026-07" }),
+      now: NOW,
+      equityStructureBreakPresent: false,
+    }),
+  });
+  assert.equal(finraWorkflowState({ now: NOW, snapshot, entries: [expiredReview] }).appliedOnNextManualRefresh, false);
 });

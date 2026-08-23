@@ -5,7 +5,7 @@ import type {
   FinraMonthlyFacts,
   ManualEvidenceEntry,
 } from "../manual-evidence/model.ts";
-import { evidenceCanConfirmGate } from "./evidence.ts";
+import { evidenceCanConfirmGate, observationInstant } from "./evidence.ts";
 
 export const FINRA_MARGIN_STATISTICS_URL = "https://www.finra.org/rules-guidance/key-topics/margin-accounts/margin-statistics";
 export const YOY_WATCH_THRESHOLD = 0.25;
@@ -77,12 +77,18 @@ export function lastDayOfMonth(yyyyMm: string) {
   return new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
 }
 
-export function nextFinraReviewDate(referenceMonth: string) {
+export function nextFinraReviewDate(referenceMonth: string, now = new Date().toISOString()) {
   if (!validMonth(referenceMonth)) return "";
   const year = Number(referenceMonth.slice(0, 4));
   const month = Number(referenceMonth.slice(5, 7));
-  const review = new Date(Date.UTC(year, month + 1, 21));
-  return review.toISOString().slice(0, 10);
+  const fromReference = new Date(Date.UTC(year, month + 1, 21)).toISOString().slice(0, 10);
+  const nowDate = new Date(now);
+  const thisMonth21 = new Date(Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), 21));
+  const fromNow = nowDate.getUTCDate() < 21
+    ? thisMonth21
+    : new Date(Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth() + 1, 21));
+  const fromNowDay = fromNow.toISOString().slice(0, 10);
+  return fromNowDay > fromReference ? fromNowDay : fromReference;
 }
 
 export function expectedFinraReferenceMonth(now: string) {
@@ -171,13 +177,6 @@ export function evaluateSignal1(input: {
 }): Signal1Evaluation {
   const verificationStatus = input.verificationStatus ?? "VERIFIED";
   const evidenceStatus = input.evidenceStatus ?? "CURRENT";
-  if (verificationStatus === "DRAFT") {
-    return unknownEvaluation({
-      completeness: "DRAFT",
-      skipReason: "awaiting verification",
-      supportingFact: "FINRA monthly observation is still a draft and cannot be applied.",
-    });
-  }
   if (evidenceStatus === "STALE") {
     return unknownEvaluation({
       completeness: "STALE",
@@ -246,13 +245,15 @@ export function evaluateSignal1(input: {
   const forcedFlowConfirmer = twoMonthDeclineMet === true && input.equityStructureBreakPresent;
   const locationPartial = equityLocationMet === null;
   const coverage: Coverage = locationPartial ? "PARTIAL" : "MANUAL";
-  const status = forcedFlowConfirmer
+  const status = forcedFlowConfirmer && watch
     ? "WATCH — FORCED-FLOW CONFIRMER"
-    : watch
-      ? "WATCH"
-      : locationPartial
-        ? "PARTIAL"
-        : "NO EVENT";
+    : forcedFlowConfirmer
+      ? "FORCED-FLOW CONFIRMER"
+      : watch
+        ? "WATCH"
+        : locationPartial
+          ? "PARTIAL"
+          : "NO EVENT";
   const conclusion: ManualEvidenceEntry["conclusion"] = forcedFlowConfirmer
     ? "THRESHOLD_MET"
     : watch
@@ -260,6 +261,7 @@ export function evaluateSignal1(input: {
       : locationPartial
         ? "UNCLEAR"
         : "NO_EVENT";
+  const draft = verificationStatus === "DRAFT";
 
   const locationParts = [
     facts.qqq && qqqDistanceFromHighPct !== null ? locationSentence(facts.qqq, qqqDistanceFromHighPct) : facts.qqq ? `${facts.qqq.symbol} location check is incomplete.` : "QQQ six-month location was not recorded.",
@@ -289,7 +291,7 @@ export function evaluateSignal1(input: {
   ].join(" ");
 
   return {
-    completeness: locationPartial ? "INCOMPLETE" : "COMPLETE",
+    completeness: draft ? "DRAFT" : locationPartial ? "INCOMPLETE" : "COMPLETE",
     yoyChange,
     qqqDistanceFromHighPct,
     spyDistanceFromHighPct,
@@ -306,8 +308,8 @@ export function evaluateSignal1(input: {
     stateVote: SIGNAL_1_STATE_VOTE,
     supportingFact,
     currentValue: `${formatTrillions(facts.debitBalanceUsd)} · ${formatPct(yoyChange)} YoY · ${facts.referenceMonth}`,
-    applyToSnapshot: !locationPartial && verificationStatus === "VERIFIED" && evidenceStatus === "CURRENT",
-    skipReason: locationPartial ? "incomplete" : undefined,
+    applyToSnapshot: !draft && !locationPartial && verificationStatus === "VERIFIED" && evidenceStatus === "CURRENT",
+    skipReason: draft ? "awaiting verification" : locationPartial ? "incomplete" : undefined,
   };
 }
 
@@ -350,6 +352,11 @@ function snapshotReferenceMonth(snapshot: Snapshot) {
   return null;
 }
 
+function entryInstant(value: string) {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return Date.parse(observationInstant(value));
+  return Date.parse(value);
+}
+
 export function finraWorkflowState(input: {
   now: string;
   snapshot: Snapshot;
@@ -359,10 +366,18 @@ export function finraWorkflowState(input: {
   const awaitingVerification = signalEntries.some((entry) => entry.verificationStatus === "DRAFT");
   const signal = input.snapshot.signals.find((item) => item.signal_id === 1);
   const snapshotTime = Date.parse(signal?.observed_at || signal?.effective_at || "") || 0;
+  const snapshotChecked = Date.parse(signal?.checked_at || signal?.retrieved_at || "") || 0;
   const appliedOnNextManualRefresh = signalEntries.some((entry) => {
     if (entry.verificationStatus !== "VERIFIED" || entry.evidenceStatus !== "CURRENT") return false;
-    const observed = Date.parse(entry.observationDate);
-    if (!Number.isFinite(observed) || observed <= snapshotTime) return false;
+    const observed = entryInstant(entry.observationDate);
+    const checked = entryInstant(entry.checkedDate);
+    const review = entryInstant(entry.reviewDate);
+    if (!Number.isFinite(observed) || !Number.isFinite(checked) || !Number.isFinite(review)) return false;
+    if (review < Date.parse(input.now)) return false;
+    if (checked < observed) return false;
+    const newerMonth = observed > snapshotTime;
+    const sameMonthCorrection = observed === snapshotTime && checked > snapshotChecked;
+    if (!newerMonth && !sameMonthCorrection) return false;
     const evaluation = evaluateSignal1({
       facts: entry.finraMonthly ?? null,
       now: input.now,

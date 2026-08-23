@@ -143,7 +143,12 @@ export function mergeVerifiedManualEvidence(
     const hasRetained = Number.isFinite(retainedTime);
     const retainedStatus = evaluateRetainedObservationStatus(target, now);
     const fillsGap = !hasRetained || retainedStatus === "UNKNOWN" || target.freshness === "UNKNOWN";
-    if (hasRetained && observed.getTime() <= retainedTime && !fillsGap) {
+    const retainedChecked = Date.parse(target.checked_at || target.retrieved_at || "");
+    const sameMonthCorrection = entry.signalId === 1
+      && hasRetained
+      && observed.getTime() === retainedTime
+      && checked.getTime() > (Number.isFinite(retainedChecked) ? retainedChecked : 0);
+    if (hasRetained && observed.getTime() <= retainedTime && !fillsGap && !sameMonthCorrection) {
       skip(result, entry, now, "older than retained observation");
       continue;
     }
