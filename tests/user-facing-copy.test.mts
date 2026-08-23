@@ -5,6 +5,7 @@ import ts from "typescript";
 
 const userFacingSources = [
   "components/Dashboard.tsx",
+  "components/FinraMonthlyReview.tsx",
   "data/canonical.ts",
   "data/cockpit.ts",
   "collectors/registry.ts",

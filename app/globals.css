@@ -19,3 +19,15 @@
 @media(max-width:640px){body{font-size:16px}.content{padding-left:12px;padding-right:12px}.topbar{min-height:64px}.mobile-nav{top:64px}.top-actions button{padding:8px 10px;font-size:14px}.regime-hero,.policy-hero,.panel,.answer-card,.input-panel{padding:20px}.regime-hero h1{margin-top:12px;font-size:clamp(28px,8vw,40px)}.policy-hero-heading{flex-direction:column}.policy-rule{flex:1 1 100%;max-width:100%}.home-secondary,.metric-grid.six,.profit-explainer,.thesis-summary,.source-cards,.clock-grid,.portable-grid,.manual-entries{grid-template-columns:1fr}.page-heading h1{font-size:33px}.count-grid{grid-template-columns:1fr 1fr}.gate-detail{grid-template-columns:1fr}.path-card li{grid-template-columns:30px 1fr}.path-card li>.pill{grid-column:2;justify-self:start}.mania-list summary{grid-template-columns:32px 1fr auto}.mania-list summary small{display:none}.mania-list details>div{padding-left:20px}.mania-list dl,.metadata-grid{grid-template-columns:1fr}.position-form,.evidence-form{grid-template-columns:1fr}.position-form label.wide,.evidence-form label.wide{grid-column:auto}.checkbox-field{padding-top:4px}.empty-state{align-items:flex-start;flex-direction:column}.layer-definitions{grid-template-columns:1fr}.reserve-control{grid-template-columns:1fr;padding:20px}.reserve-math,.floor-alert{grid-column:auto}.reserve-math{grid-template-columns:1fr}.floor-alert{flex-direction:column}.refresh-report>dl{grid-template-columns:1fr 1fr}.refresh-report li{grid-template-columns:auto 1fr}.refresh-report li span{grid-column:2}.debt-list article{grid-template-columns:38px 1fr}.debt-list article>.pill,.debt-list article>b{grid-column:2;justify-self:start}.event-list>div{grid-template-columns:90px 1fr}.event-list>div>:last-child{display:none}.drawer{padding:30px 20px}.term-popover{position:fixed;left:16px;right:16px;top:auto;bottom:20px;width:auto}}
 @media(prefers-reduced-motion:no-preference){.nav-group button,.primary-button,.text-button{transition:border-color .16s,background .16s,color .16s,transform .16s}}
 @media(max-width:960px){.trade-review-lower{grid-template-columns:1fr}}
+.finra-workflow{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:0 0 18px}
+.finra-workflow article{padding:16px;border:1px solid var(--line);border-radius:10px;background:#08171d}
+.finra-workflow article.active{border-color:rgba(241,184,93,.45);background:linear-gradient(145deg,var(--amber-soft),#08171d)}
+.finra-workflow article span{display:block;color:#83a0aa;font:750 12px/1.25 var(--mono);letter-spacing:.13em;text-transform:uppercase}
+.finra-workflow article strong{display:block;margin:8px 0 6px;font-size:17px}
+.finra-workflow article p{margin:0;color:var(--muted);font-size:14px}
+.finra-preview{grid-column:1/-1;margin:4px 0 8px;padding:16px;border:1px solid var(--line);border-radius:10px;background:#09181e}
+.finra-preview strong{display:block;margin:8px 0;font-size:20px}
+.finra-preview p{margin:0 0 8px;color:#b4c2c6;font-size:14px;line-height:1.55}
+.finra-preview small{color:var(--dim);font-size:13px}
+.evidence-form .wide{grid-column:1/-1}
+@media(max-width:960px){.finra-workflow{grid-template-columns:1fr}}

@@ -7,6 +7,11 @@ import {
   type CollectorAttempt,
 } from "./evidence.ts";
 import { normalizeManualEvidence, type ManualEvidenceEntry } from "../manual-evidence/model.ts";
+import {
+  SIGNAL_1_STATE_VOTE,
+  equityStructureBreakPresent,
+  evaluateSignal1,
+} from "./runnable-leverage.ts";
 
 export type ManualEvidenceMergeResult = {
   applied: number;
@@ -140,6 +145,46 @@ export function mergeVerifiedManualEvidence(
     const fillsGap = !hasRetained || retainedStatus === "UNKNOWN" || target.freshness === "UNKNOWN";
     if (hasRetained && observed.getTime() <= retainedTime && !fillsGap) {
       skip(result, entry, now, "older than retained observation");
+      continue;
+    }
+
+    if (entry.signalId === 1) {
+      const evaluation = evaluateSignal1({
+        facts: entry.finraMonthly ?? null,
+        now,
+        equityStructureBreakPresent: equityStructureBreakPresent(snapshot, now),
+        verificationStatus: entry.verificationStatus,
+        evidenceStatus: entry.evidenceStatus,
+      });
+      if (!evaluation.applyToSnapshot) {
+        skip(result, entry, now, evaluation.skipReason ?? "incomplete");
+        continue;
+      }
+      target.current_value = evaluation.currentValue;
+      target.explanation = evaluation.supportingFact;
+      target.source = "FINRA Margin Statistics · human verified";
+      target.source_url = entry.finraMonthly?.sourceUrl || entry.sourceUrl;
+      target.status = evaluation.status;
+      target.state_vote = SIGNAL_1_STATE_VOTE;
+      target.freshness = "CURRENT";
+      target.coverage = evaluation.coverage;
+      target.evidence_path = "HUMAN_VERIFIED";
+      target.last_change = "Verified FINRA monthly observation applied";
+      target.effective_at = observed.toISOString();
+      target.observed_at = observed.toISOString();
+      target.retrieved_at = checked.toISOString();
+      target.checked_at = checked.toISOString();
+      target.expires_at = review.toISOString();
+      result.applied += 1;
+      result.updatedSignals.add(entry.signalId);
+      result.details.push(`Signal ${entry.signalId}: applied verified evidence`);
+      result.attempts.push({
+        collector,
+        signal_ids: [entry.signalId],
+        status: "SUCCEEDED",
+        checked_at: now,
+        detail: "Verified evidence applied",
+      });
       continue;
     }
 
