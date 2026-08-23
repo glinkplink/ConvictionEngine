@@ -21,7 +21,7 @@ export const collectorRegistry: CollectorRegistryEntry[] = [
   { signalId: 10, targetCadence: "Weekly and event-driven", currentRefreshMethod: "Human verification", evidencePath: "PARTIAL", implementation: "Second comparable dataset still required" },
   { signalId: 11, targetCadence: "Quarterly", currentRefreshMethod: "Human verification", evidencePath: "HUMAN_VERIFIED", implementation: "CBRE/JLL report review" },
   { signalId: 12, targetCadence: "Hourly, daily and weekly", currentRefreshMethod: "Manual refresh", evidencePath: "PARTIAL", implementation: "BTC spot works; ETF and derivatives panel incomplete" },
-  { signalId: 13, targetCadence: "Hourly peg; daily supply", currentRefreshMethod: "Not implemented", evidencePath: "NOT_IMPLEMENTED", implementation: "Issuer supply + two-venue peg adapter required" },
+  { signalId: 13, targetCadence: "Hourly peg; daily supply", currentRefreshMethod: "Manual refresh", evidencePath: "PARTIAL", implementation: "DefiLlama USDT/USDC + Kraken/Bitstamp peg VWAP + Tether/Circle reserve freshness" },
   { signalId: 14, targetCadence: "Daily and event-driven", currentRefreshMethod: "Human verification", evidencePath: "HUMAN_VERIFIED", implementation: "Official release review; no announcement-only promotion" },
 ];
 

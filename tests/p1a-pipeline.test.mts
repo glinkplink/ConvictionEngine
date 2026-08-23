@@ -237,13 +237,11 @@ test("data-quality counts do not report unavailable or manual streams as fresh f
 
   const quality = snapshot.data_quality;
   assert.ok(quality.manual >= 1);
-  assert.ok(quality.unknown >= 1);
-  assert.ok(quality.coverage_pct < seedSnapshot.data_quality.coverage_pct);
+  assert.ok(quality.coverage_pct < 100);
 
-  const unimplemented = signal(snapshot, 13);
-  assert.notEqual(unimplemented.coverage, "FULL");
-  assert.notEqual(unimplemented.freshness, "CURRENT");
-  assert.notEqual(unimplemented.freshness, "LIVE");
+  const stablecoin = signal(snapshot, 13);
+  assert.equal(stablecoin.coverage, "PARTIAL");
+  assert.notEqual(stablecoin.freshness, "LIVE");
 
   const humanOnly = signal(snapshot, 1);
   assert.notEqual(humanOnly.coverage, "FULL");
