@@ -132,11 +132,13 @@ Schema migration: `drizzle/0003_portfolio_import.sql`
 ## Refresh process
 
 1. Export Account Summary PDF from Schwab.
-2. Copy into `CE_IMPORTS_PATH`.
-3. In CE: **IRA → Import latest brokerage export** or **Data → Import latest brokerage export**.
-4. Or `POST /api/portfolio/import` (native SQLite mode only).
+2. In CE: **IRA → Import latest brokerage export**.
+3. Choose the PDF in the native file picker. CE copies it into `CE_IMPORTS_PATH` and runs the existing importer.
+4. Or place a PDF in `CE_IMPORTS_PATH` and `POST /api/portfolio/import` with no body (native SQLite mode only).
 
-No browser file picker is required for files already on the server.
+If the chosen filename already exists in the import directory, CE saves a suffixed copy (`report-1.pdf`) instead of overwriting.
+
+The UI shows `Imported <filename>` on success. Absolute filesystem paths are not shown in the normal UI.
 
 ## Reconciliation
 
@@ -187,7 +189,7 @@ When SWVXX appears in the export:
 | Route | Method | Purpose |
 |-------|--------|---------|
 | `/api/portfolio` | GET | Current portfolio state |
-| `/api/portfolio/import` | POST | Import latest file from directory |
+| `/api/portfolio/import` | POST | Import latest file from directory, or upload a PDF (`multipart/form-data` field `file`) then import that saved file |
 | `/api/portfolio/assets/{assetKey}` | PATCH | Save thesis / asset assessment |
 | `/api/portfolio/positions/{positionId}` | PATCH | Save position assessment |
 
@@ -206,5 +208,7 @@ Requires `CE_PERSISTENCE=sqlite`.
 `tests/portfolio-import.test.mts` uses sanitized fixtures:
 
 - `tests/fixtures/schwab-account-summary-sanitized.layout.txt`
+
+`tests/brokerage-upload.test.mts` covers filename sanitization, duplicate suffixing, path traversal, unsupported types, and the upload API.
 
 Tests do not depend on the live file remaining in `CE_IMPORTS_PATH`.

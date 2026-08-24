@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState, type ChangeEvent } from "react";
 import type { PortfolioState, PortfolioPositionRecord } from "@/db/portfolio-store";
 import { toPortfolioPosition } from "@/lib/portfolio-client";
 import type { HydrationStatus } from "@/lib/ira-view-mode";
@@ -176,7 +176,7 @@ export function IraPortfolioView({
   importing,
   importMessage,
   importError,
-  onImport,
+  onImportFile,
   onSelectPosition,
 }: {
   portfolio: PortfolioState | null;
@@ -186,14 +186,21 @@ export function IraPortfolioView({
   importing: boolean;
   importMessage: string | null;
   importError: string | null;
-  onImport: () => void;
+  onImportFile: (file: File) => void;
   onSelectPosition: (position: PortfolioPositionRecord) => void;
 }) {
   const mode = iraViewMode(portfolioStatus, portfolio, loadError);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const positions = portfolio?.positions ?? [];
   const optionsValue = positions.filter((p) => p.instrumentType === "option").reduce((sum, p) => sum + (p.marketValue ?? 0), 0);
   const equitiesValue = positions.filter((p) => p.instrumentType === "equity" || p.instrumentType === "etf").reduce((sum, p) => sum + (p.marketValue ?? 0), 0);
   const swvxx = positions.find((p) => p.assetKey === "SWVXX");
+  const pickBrokerageFile = () => fileInputRef.current?.click();
+  const onBrokerageFile = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file) onImportFile(file);
+  };
 
   if (mode === "loading") {
     return <section className="page-view"><div className="empty-state"><span className="eyebrow">IRA HOLDINGS</span><h2>Loading brokerage portfolio…</h2><p>Reading the last imported Schwab snapshot from server storage.</p></div></section>;
@@ -210,11 +217,12 @@ export function IraPortfolioView({
       <div>
         <span className="eyebrow">IMPORT-DRIVEN IRA</span>
         <h1>IRA holdings from brokerage export</h1>
-        <p>Place a Schwab Account Summary PDF in the local import directory and refresh. Holdings are brokerage facts; CE thesis and assessments persist across imports.</p>
+        <p>Select a Schwab Account Summary PDF export. CE copies it into the local import directory and refreshes holdings. Thesis and assessments persist across imports.</p>
         {hasImport && <p className="section-intro">IRA snapshot updated: <strong>{fmtTime(portfolio?.sourceUpdatedAt ?? portfolio?.portfolioUpdatedAt)}</strong></p>}
       </div>
       <div className="top-actions-inline">
-        <button className="refresh-button" onClick={onImport} disabled={importing}>{importing ? "Importing…" : "Import latest brokerage export"}</button>
+        <input ref={fileInputRef} type="file" accept=".pdf,application/pdf" hidden onChange={onBrokerageFile}/>
+        <button className="refresh-button" onClick={pickBrokerageFile} disabled={importing}>{importing ? "Importing…" : "Import latest brokerage export"}</button>
         {portfolio?.portfolioNav && <Pill>NAV {money(portfolio.portfolioNav)}</Pill>}
         {hasImport && <Pill tone={freshnessTone(portfolio?.freshness)}>{freshnessLabel(portfolio?.freshness)}</Pill>}
       </div>
@@ -257,8 +265,8 @@ export function IraPortfolioView({
     </> : <div className="empty-state">
       <span className="eyebrow">NO BROKERAGE IMPORT YET</span>
       <h2>No brokerage portfolio has been imported yet.</h2>
-      <p>Export Account Summary from Schwab, place the PDF in the server import directory, then import the latest file.</p>
-      <button className="primary-button" onClick={onImport} disabled={importing}>{importing ? "Importing…" : "Import latest brokerage export"}</button>
+      <p>Export Account Summary from Schwab, then import the PDF here.</p>
+      <button className="primary-button" onClick={pickBrokerageFile} disabled={importing}>{importing ? "Importing…" : "Import latest brokerage export"}</button>
     </div>}
   </section>;
 }

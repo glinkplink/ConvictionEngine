@@ -164,6 +164,8 @@ export type ImportResult = {
   import?: PortfolioImportRecord;
   state?: PortfolioState;
   error?: string;
+  savedFilename?: string;
+  renamed?: boolean;
 };
 
 type PortfolioStoreRow = Record<string, unknown>;

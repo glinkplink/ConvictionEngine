@@ -43,6 +43,17 @@ export async function importPortfolio(): Promise<ImportResult> {
   return payload;
 }
 
+export async function importPortfolioFile(file: File): Promise<ImportResult> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await fetch("/api/portfolio/import", { method: "POST", body: form });
+  const payload = await response.json() as ImportResult;
+  if (!response.ok && !payload.state) {
+    throw new Error(payload.error ?? "Portfolio import failed.");
+  }
+  return payload;
+}
+
 export async function patchAssetMetadata(
   assetKey: string,
   patch: Partial<Pick<AssetMetadataRecord, "thesis" | "theme" | "themeState" | "assetState">>,
