@@ -183,11 +183,14 @@ test("Perps table preserves Hyperliquid column order and explicit aggregate labe
   }
   assert.match(dashboard, /Mark Price[\s\S]*PnlSortableHeader[\s\S]*Liq\. Price/);
   assert.match(dashboard, />PNL \{arrow\("pnl"\)\}</);
-  assert.match(dashboard, /Net downside at stops:/);
-  assert.match(dashboard, /Locked profit at stops:/);
-  assert.match(dashboard, /Protection gaps:/);
-  assert.match(dashboard, /Overall state:/);
-  assert.match(dashboard, /excludes fees, funding, and slippage/);
+  assert.match(dashboard, />Net downside</);
+  assert.match(dashboard, />Locked profit</);
+  assert.match(dashboard, />Protection</);
+  assert.match(dashboard, />Overall risk</);
+  assert.match(dashboard, /Fully protected/);
+  assert.match(dashboard, /\$\{portfolioRisk.positionsWithProtectionGaps\} gap/);
+  assert.match(dashboard, /Risk uses active stop trigger prices; fees, funding and slippage excluded/);
+  assert.doesNotMatch(dashboard, /Overall state:/);
   assert.match(css, /\.hyperliquid-positions thead th\{[^}]*text-align:center/);
   assert.match(css, /\.hyperliquid-positions thead \.table-sort\{[^}]*justify-content:center/);
   assert.match(css, /\.hyperliquid-positions thead \.dual-table-sort\{[^}]*justify-content:center/);

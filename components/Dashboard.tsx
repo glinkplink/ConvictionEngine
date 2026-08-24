@@ -321,7 +321,8 @@ function PerpsView({ data, status, error, refreshing, onRefresh, onConnect }: { 
     {data.status === "STALE" && <div className="refresh-message error"><strong>STALE / API UNAVAILABLE.</strong> {data.error} Showing the last successful snapshot from {fmtTime(snapshot.refreshedAt)}.</div>}
     <div className="metric-grid six"><article><span>Portfolio value</span><strong>{money(snapshot.overview.accountValue)}</strong><small>Unified USDC collateral plus all perp P/L</small></article><article><span>Unrealized P&amp;L</span><strong className={snapshot.overview.unrealizedPnl >= 0 ? "text-green" : "text-red"}>{money(snapshot.overview.unrealizedPnl)}</strong><small>{pct(snapshot.overview.accountValue ? (snapshot.overview.unrealizedPnl / snapshot.overview.accountValue) * 100 : null)} of portfolio value</small></article><article><span>Perps maintenance margin</span><strong>{money(maintenanceMargin)}</strong><small>{pct(marginPct)} of portfolio value</small></article><article><span>Total exposure</span><strong>{money(displayedNotional)}</strong><small>Sum of displayed open-position values</small></article><article><span>Withdrawable</span><strong>{money(snapshot.overview.withdrawable)}</strong><small>USDC available balance</small></article><article><span>Open positions</span><strong>{snapshot.overview.openPositions}</strong><small>{snapshot.accounts.length} account{snapshot.accounts.length === 1 ? "" : "s"}</small></article></div>
     <div className="section-heading"><div><span className="eyebrow">OPEN POSITIONS</span><h2>Actual market facts and existing risk management</h2></div><Pill>{snapshot.positions.length} open</Pill></div>
-    {snapshot.positions.length === 0 ? <div className="empty-state"><span className="eyebrow">NO OPEN PERP POSITIONS</span><h2>Hyperliquid returned no non-zero positions</h2><p>Account balances and open orders remain read-only facts; this view never substitutes examples.</p></div> : <div className="matrix-wrap">
+    {snapshot.positions.length === 0 ? <div className="empty-state"><span className="eyebrow">NO OPEN PERP POSITIONS</span><h2>Hyperliquid returned no non-zero positions</h2><p>Account balances and open orders remain read-only facts; this view never substitutes examples.</p></div> : <>
+    <div className="matrix-wrap">
       <table className="matrix hyperliquid-positions"><thead><tr><th>Market</th><th>Size</th><SortableHeader label="Position Value" sortKey="value" activeKey={sortKey} direction={sortDirection} onSort={sort}/><th>Entry Price</th><th>Mark Price</th><PnlSortableHeader activeKey={sortKey} direction={sortDirection} onSort={sort}/><th>Liq. Price</th><th>Margin</th><th>Funding</th><th>TP/SL</th><SortableHeader label="Theme" sortKey="theme" activeKey={sortKey} direction={sortDirection} onSort={sort}/><SortableHeader label="Risk" sortKey="risk" activeKey={sortKey} direction={sortDirection} onSort={sort}/></tr></thead><tbody>
         {positions.map((position) => {
           const risk = risks.get(position.id)!;
@@ -345,8 +346,31 @@ function PerpsView({ data, status, error, refreshing, onRefresh, onConnect }: { 
           </tr>;
         })}
       </tbody></table>
-      <div className="perp-risk-summary"><strong>Net downside at stops: {portfolioRisk.exact && portfolioRisk.riskDollars !== null ? `${moneyPrecise(portfolioRisk.riskDollars)} · ${portfolioRisk.riskPctOfAccount!.toFixed(2)}% AV` : "unavailable"}</strong>{portfolioRisk.lockedProfitDollars !== null && portfolioRisk.lockedProfitDollars > 0 && <strong>Locked profit at stops: {moneyPrecise(portfolioRisk.lockedProfitDollars)}</strong>}<small>Protection gaps: {portfolioRisk.positionsWithProtectionGaps} partial/unprotected position{portfolioRisk.positionsWithProtectionGaps === 1 ? "" : "s"}</small><small>Net-at-stops uses trigger prices and excludes fees, funding, and slippage; future execution costs and funding are not knowable.</small><span>Overall state: <Pill tone={riskTone(aggregateState)}>{aggregateState}</Pill></span></div>
-    </div>}
+    </div>
+      <div className="perp-risk-summary">
+        <div className="perp-risk-summary-metrics">
+          <article>
+            <span>Net downside</span>
+            <strong className={portfolioRisk.exact && portfolioRisk.riskDollars ? "text-red" : undefined}>{portfolioRisk.exact && portfolioRisk.riskDollars !== null ? moneyPrecise(portfolioRisk.riskDollars) : "unavailable"}</strong>
+            {portfolioRisk.exact && portfolioRisk.riskPctOfAccount !== null && <small className={portfolioRisk.riskDollars ? "text-red" : undefined}>{portfolioRisk.riskPctOfAccount.toFixed(2)}% AV</small>}
+          </article>
+          <article>
+            <span>Locked profit</span>
+            <strong className={portfolioRisk.lockedProfitDollars ? "text-green" : undefined}>{moneyPrecise(portfolioRisk.lockedProfitDollars)}</strong>
+          </article>
+          <article>
+            <span>Protection</span>
+            <strong className={portfolioRisk.positionsWithProtectionGaps === 0 ? "text-green" : "text-amber"}>{portfolioRisk.positionsWithProtectionGaps}</strong>
+            <small className={portfolioRisk.positionsWithProtectionGaps === 0 ? "text-green" : "text-amber"}>{portfolioRisk.positionsWithProtectionGaps === 0 ? "Fully protected" : `${portfolioRisk.positionsWithProtectionGaps} gap${portfolioRisk.positionsWithProtectionGaps === 1 ? "" : "s"}`}</small>
+          </article>
+          <article className="perp-risk-summary-overall">
+            <span>Overall risk</span>
+            <strong><Pill tone={riskTone(aggregateState)}>{aggregateState}</Pill></strong>
+          </article>
+        </div>
+        <small className="perp-risk-summary-note">Risk uses active stop trigger prices; fees, funding and slippage excluded.</small>
+      </div>
+    </>}
     <div className="section-heading"><div><span className="eyebrow">ACCOUNT BREAKDOWN</span><h2>USDC equity and perp positions by account</h2></div><span>Builder DEX cash and non-USDC spot tokens are excluded.</span></div>
     <div className="matrix-wrap"><table className="matrix compact-matrix"><thead><tr><th>Account</th><th>Portfolio value</th><th>Notional</th><th>Maintenance margin</th><th>Withdrawable</th><th>Open positions</th><th>Perp day P/L</th></tr></thead><tbody>{accountSummaries.map((summary) => { const account = snapshot.accounts.find((item) => item.id === summary.accountId); return <tr key={summary.accountId}><td>{account?.name ?? account?.address ?? summary.accountId}</td><td>{money(summary.accountValue)}</td><td>{money(summary.totalNotional)}</td><td>{money(summary.maintenanceMarginUsed)}</td><td>{money(summary.withdrawable)}</td><td>{summary.openPositions}</td><td>{money(snapshot.histories[summary.accountId]?.perpDayPnl)}</td></tr>; })}</tbody></table></div>
     {snapshot.diagnostics.skippedRequests.length > 0 && <details className="documentation"><summary><div><span className="eyebrow">PARTIAL-REFRESH DIAGNOSTICS</span><h2>Some supplemental data was unavailable</h2></div><b>＋</b></summary><div className="manual-body"><p>Basic account state was usable. The following optional public-data calls were skipped; no valid cached data was overwritten.</p><ul>{snapshot.diagnostics.skippedRequests.map((item, index) => <li key={`${item}:${index}`}>{item}</li>)}</ul></div></details>}
