@@ -1,5 +1,5 @@
 import type { CollectorAttempt } from "../engine/evidence.ts";
-import { expiresAt } from "../engine/evidence.ts";
+import { expiresAt, observationInstant, rejectFutureObservations } from "../engine/evidence.ts";
 import {
   evaluateIssuerReportFreshness,
   evaluateStablecoinGate,
@@ -78,18 +78,19 @@ export async function fetchDefiLlamaSupply(symbol: "USDT" | "USDC", sourceUrl: s
   if (!response.ok) throw new Error(`${symbol} DefiLlama supply unavailable`);
   const json = await response.json() as DefiLlamaPoint[];
   if (!Array.isArray(json) || json.length < 2) throw new Error(`${symbol} DefiLlama supply incomplete`);
-  const history = json.flatMap((row) => {
+  const checkedAt = new Date().toISOString();
+  const history = rejectFutureObservations(json.flatMap((row) => {
     const value = row.totalCirculatingUSD?.peggedUSD;
     if (!Number.isFinite(value)) return [];
     const date = new Date(Number(row.date) * 1000).toISOString().slice(0, 10);
     return [{ date, value: value! }];
-  });
+  }), checkedAt);
   if (history.length < 2) throw new Error(`${symbol} DefiLlama supply incomplete`);
   const latest = history.at(-1)!;
   return {
     symbol,
     sourceUrl,
-    observedAt: `${latest.date}T20:00:00.000Z`,
+    observedAt: observationInstant(latest.date),
     history,
   };
 }
@@ -101,10 +102,11 @@ async function fetchKrakenPeg(symbol: "USDT" | "USDC", pair: string, sourceUrl: 
   const key = Object.keys(json.result ?? {}).find((entry) => entry.startsWith(symbol)) ?? Object.keys(json.result ?? {})[0];
   const rows = key ? json.result?.[key] : undefined;
   if (!rows?.length) throw new Error(`Kraken ${symbol} peg incomplete`);
-  const hours: PegHour[] = rows.map((row) => ({
+  const checkedAt = new Date().toISOString();
+  const hours: PegHour[] = rejectFuturePegHours(rows.map((row) => ({
     timestamp: new Date(row[0] * 1000).toISOString(),
     vwap: Number(row[5] ?? row[4]),
-  })).filter((row) => Number.isFinite(row.vwap));
+  })).filter((row) => Number.isFinite(row.vwap)), checkedAt);
   if (!hours.length) throw new Error(`Kraken ${symbol} peg incomplete`);
   return {
     venue: "Kraken",
@@ -120,7 +122,8 @@ async function fetchBitstampPeg(symbol: "USDT" | "USDC", sourceUrl: string): Pro
   if (!response.ok) throw new Error(`Bitstamp ${symbol} peg unavailable`);
   const json = await response.json() as BitstampTrade[];
   if (!Array.isArray(json) || !json.length) throw new Error(`Bitstamp ${symbol} peg incomplete`);
-  const hours = volumeWeightedHourlyPegHours(json);
+  const checkedAt = new Date().toISOString();
+  const hours = rejectFuturePegHours(volumeWeightedHourlyPegHours(json), checkedAt);
   if (!hours.length) throw new Error(`Bitstamp ${symbol} peg incomplete`);
   return {
     venue: "Bitstamp",
@@ -131,9 +134,10 @@ async function fetchBitstampPeg(symbol: "USDT" | "USDC", sourceUrl: string): Pro
   };
 }
 
-export async function fetchTetherReportFreshness(checkedAt: string): Promise<IssuerReportFreshness> {
+export async function fetchTetherReportFreshness(): Promise<IssuerReportFreshness> {
   const response = await fetch(TETHER_TRANSPARENCY, { headers: { "user-agent": "ConvictionEngine/1.0" } });
   if (!response.ok) throw new Error("Tether transparency unavailable");
+  const checkedAt = new Date().toISOString();
   const json = await response.json() as { result?: { data?: { reports?: { nodes?: Array<{ reportDate: string; updatedAt: string; reportFile?: { file?: { url?: string } } }> } } } };
   const latest = json.result?.data?.reports?.nodes?.[0];
   if (!latest?.reportDate || !latest.updatedAt) throw new Error("Tether transparency incomplete");
@@ -145,9 +149,10 @@ export async function fetchTetherReportFreshness(checkedAt: string): Promise<Iss
   return evaluateIssuerReportFreshness("USDT", reportPeriodEnd.slice(0, 10), publishedAt, sourceUrl, TETHER_QUARTERLY_DAYS, checkedAt);
 }
 
-export async function fetchCircleReportFreshness(checkedAt: string): Promise<IssuerReportFreshness> {
+export async function fetchCircleReportFreshness(): Promise<IssuerReportFreshness> {
   const response = await fetch(CIRCLE_TRANSPARENCY, { headers: { "user-agent": "ConvictionEngine/1.0" } });
   if (!response.ok) throw new Error("Circle transparency unavailable");
+  const checkedAt = new Date().toISOString();
   const html = await response.text();
   const urls = [...html.matchAll(/https:\/\/[^"']+USDCAttestationReports\/(\d{4})\/[^"']+/g)];
   if (!urls.length) throw new Error("Circle transparency incomplete");
@@ -178,7 +183,7 @@ function fundingStressFromSnapshot(snapshot: Snapshot) {
   return status.includes("YELLOW") || status.includes("RED");
 }
 
-export async function refreshStablecoinSignal(next: Snapshot, checkedAt: string): Promise<{ attempts: CollectorAttempt[]; updatedSignals: Set<number> }> {
+export async function refreshStablecoinSignal(next: Snapshot): Promise<{ attempts: CollectorAttempt[]; updatedSignals: Set<number> }> {
   const attempts: CollectorAttempt[] = [];
   const updatedSignals = new Set<number>();
   const signal = next.signals.find((item) => item.signal_id === 13)!;
@@ -190,13 +195,17 @@ export async function refreshStablecoinSignal(next: Snapshot, checkedAt: string)
     ["Kraken USDC peg", () => fetchKrakenPeg("USDC", "USDCUSD", KRAKEN_USDC)],
     ["Bitstamp USDT peg", () => fetchBitstampPeg("USDT", BITSTAMP_USDT)],
     ["Bitstamp USDC peg", () => fetchBitstampPeg("USDC", BITSTAMP_USDC)],
-    ["Tether reserve report", () => fetchTetherReportFreshness(checkedAt)],
-    ["Circle reserve report", () => fetchCircleReportFreshness(checkedAt)],
+    ["Tether reserve report", () => fetchTetherReportFreshness()],
+    ["Circle reserve report", () => fetchCircleReportFreshness()],
   ] as const;
 
-  const results = await Promise.allSettled(jobs.map(([, run]) => run()));
+  const results = await Promise.allSettled(jobs.map(async ([, run]) => {
+    const value = await run();
+    return { value, checkedAt: new Date().toISOString() };
+  }));
   jobs.forEach(([label], index) => {
     const result = results[index];
+    const checkedAt = result.status === "fulfilled" ? result.value.checkedAt : new Date().toISOString();
     record(
       attempts,
       label,
@@ -209,13 +218,10 @@ export async function refreshStablecoinSignal(next: Snapshot, checkedAt: string)
     );
   });
 
-  const supply = results.slice(0, 2).flatMap((result) => result.status === "fulfilled" ? [result.value as IssuerSupplySeries] : []);
-  const pegSeries = results.slice(2, 6).flatMap((result) => {
-    if (result.status !== "fulfilled") return [];
-    const series = result.value as PegVenueSeries;
-    return [{ ...series, hours: rejectFuturePegHours(series.hours, checkedAt) }];
-  });
-  const issuerReports = results.slice(6, 8).flatMap((result) => result.status === "fulfilled" ? [result.value as IssuerReportFreshness] : []);
+  const supply = results.slice(0, 2).flatMap((result) => result.status === "fulfilled" ? [result.value.value as IssuerSupplySeries] : []);
+  const pegSeries = results.slice(2, 6).flatMap((result) => result.status === "fulfilled" ? [result.value.value as PegVenueSeries] : []);
+  const issuerReports = results.slice(6, 8).flatMap((result) => result.status === "fulfilled" ? [result.value.value as IssuerReportFreshness] : []);
+  const checkedAt = results.flatMap((result) => result.status === "fulfilled" ? [result.value.checkedAt] : []).sort().at(-1) ?? new Date().toISOString();
 
   if (supply.length || pegSeries.length || issuerReports.length) {
     const evaluation = evaluateStablecoinGate({

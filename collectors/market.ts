@@ -1,5 +1,6 @@
 import type { ClosePoint } from "../calculators/breadth";
 import type { OhlcvPoint } from "../calculators/qvwap";
+import { observationInstant, rejectFutureObservations } from "../engine/evidence.ts";
 
 export type MarketSeries = {
   symbol: string;
@@ -30,14 +31,21 @@ export async function fetchYahooDaily(symbol: string, range = "1y"): Promise<Mar
     points.push({ date: new Date(timestamp * 1000).toISOString().slice(0, 10), high: high! * factor, low: low! * factor, close: adjClose!, volume: volume! / factor });
   });
   if (points.length < 2) throw new Error(`${symbol} market history incomplete`);
+  const checkedAt = new Date().toISOString();
+  const validDates = new Set(
+    rejectFutureObservations(points.map(({ date, close }) => ({ date, value: close })), checkedAt).map((row) => row.date),
+  );
+  const validPoints = points.filter((point) => validDates.has(point.date));
+  if (validPoints.length < 2) throw new Error(`${symbol} market history incomplete`);
+  const latest = validPoints.at(-1)!;
   return {
     symbol,
     sourceUrl,
-    observedAt: `${points.at(-1)!.date}T20:00:00.000Z`,
-    checkedAt: new Date().toISOString(),
-    points,
-    closes: points.map(({ date, close }) => ({ date, close })),
-    latest: points.at(-1)!.close,
-    previous: points.at(-2)!.close,
+    observedAt: observationInstant(latest.date),
+    checkedAt,
+    points: validPoints,
+    closes: validPoints.map(({ date, close }) => ({ date, close })),
+    latest: latest.close,
+    previous: validPoints.at(-2)!.close,
   };
 }

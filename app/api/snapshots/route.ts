@@ -9,7 +9,7 @@ import { collectorRegistry } from "@/collectors/registry";
 import { canonicalRules, seedSnapshot, type Signal, type Snapshot } from "@/data/canonical";
 import { getAppStateStore } from "@/db/app-state-store";
 import { getSnapshotStore } from "@/db/snapshots-store";
-import { effectiveExpiryAt, expiresAt, type CollectorAttempt, type ManualEvidenceReport } from "@/engine/evidence";
+import { effectiveExpiryAt, expiresAt, assertUpdatedEvidenceTimelines, type CollectorAttempt, type ManualEvidenceReport } from "@/engine/evidence";
 import { applyCanonicalTransition } from "@/engine/macro";
 import { mergeVerifiedManualEvidence } from "@/engine/manual-evidence-merge";
 import { copyForwardSnapshot, rebuildSnapshotDerivedFields } from "@/engine/snapshot";
@@ -32,9 +32,12 @@ function historyChange(series: FredSeries, periods: number) {
   return series.history.length > periods ? (series.value - series.history.at(-(periods + 1))!.value) * 100 : Number.NaN;
 }
 
+function latestCheckedAt(...values: string[]) {
+  return values.filter(Boolean).sort().at(-1) ?? new Date().toISOString();
+}
+
 async function collect(previous: Snapshot): Promise<Snapshot> {
-  const checkedAt = new Date().toISOString();
-  const next = copyForwardSnapshot(previous, checkedAt);
+  const next = copyForwardSnapshot(previous, new Date().toISOString());
   next.signals = next.signals.map((signal) => {
     const observed_at = signal.observed_at ?? signal.effective_at;
     const checked_at = signal.checked_at ?? signal.retrieved_at;
@@ -47,7 +50,7 @@ async function collect(previous: Snapshot): Promise<Snapshot> {
   });
   const attempts: CollectorAttempt[] = [];
   const updatedSignals = new Set<number>();
-  const record = (collector: string, signalIds: number[], status: CollectorAttempt["status"], detail: string) => attempts.push({ collector, signal_ids: signalIds, status, checked_at: checkedAt, detail });
+  const record = (collector: string, signalIds: number[], status: CollectorAttempt["status"], detail: string, checked_at: string) => attempts.push({ collector, signal_ids: signalIds, status, checked_at, detail });
 
   const marketJobs = [
     ["QQQ", "1y", [4]], ["SOXX", "1y", [4]], ["SPY", "1y", [5]], ["RSP", "1y", [5]], ["VIX", "1mo", []],
@@ -56,19 +59,20 @@ async function collect(previous: Snapshot): Promise<Snapshot> {
   const market = new Map<string, MarketSeries>();
   marketResults.forEach((result, index) => {
     const [key,, signalIds] = marketJobs[index];
+    const collectorCheckedAt = result.status === "fulfilled" ? result.value.checkedAt : new Date().toISOString();
     if (result.status === "fulfilled") {
       market.set(key, result.value);
       const prefix = key === "VIX" || key === "USDJPY" ? "" : "$";
       next.market[key] = { price: `${prefix}${result.value.latest.toLocaleString("en-US", { maximumFractionDigits: 2 })}`, day_pct: percentChange(result.value), freshness: "LIVE" };
-      record(`${key} public-market adapter`, [...signalIds], "SUCCEEDED", `Checked ${result.value.observedAt.slice(0, 10)} daily observation.`);
-    } else record(`${key} public-market adapter`, [...signalIds], "FAILED", "Prior verified observation preserved; no timestamp changed.");
+      record(`${key} public-market adapter`, [...signalIds], "SUCCEEDED", `Checked ${result.value.observedAt.slice(0, 10)} daily observation.`, collectorCheckedAt);
+    } else record(`${key} public-market adapter`, [...signalIds], "FAILED", "Prior verified observation preserved; no timestamp changed.", collectorCheckedAt);
   });
 
-  const fastFunding = await refreshFastFundingSignals(next, checkedAt);
+  const fastFunding = await refreshFastFundingSignals(next);
   attempts.push(...fastFunding.attempts);
   fastFunding.updatedSignals.forEach((signalId) => updatedSignals.add(signalId));
 
-  const stablecoin = await refreshStablecoinSignal(next, checkedAt);
+  const stablecoin = await refreshStablecoinSignal(next);
   attempts.push(...stablecoin.attempts);
   stablecoin.updatedSignals.forEach((signalId) => updatedSignals.add(signalId));
 
@@ -76,6 +80,7 @@ async function collect(previous: Snapshot): Promise<Snapshot> {
   if (qqq && soxx) {
     const result = evaluateQvwapFailure(qqq.points, soxx.points);
     const signal = next.signals.find((item) => item.signal_id === 4)!;
+    const checkedAt = latestCheckedAt(qqq.checkedAt, soxx.checkedAt);
     signal.current_value = result.qqq && result.soxx ? `QQQ ${result.qqq.close.toFixed(2)} vs qVWAP ${result.qqq.qvwap.toFixed(2)} · SOXX ${result.soxx.close.toFixed(2)} vs qVWAP ${result.soxx.qvwap.toFixed(2)}` : "Quarterly VWAP history insufficient";
     signal.source = "Portable frozen split-adjusted OHLCV calculator";
     signal.freshness = result.reasonCode === "INSUFFICIENT_DATA" ? "STALE" : "CURRENT";
@@ -85,15 +90,16 @@ async function collect(previous: Snapshot): Promise<Snapshot> {
     signal.explanation = result.sequence.length ? result.sequence.join(" ") : "Both proxies remain above the full canonical confirmation sequence.";
     stamp(signal, [qqq.observedAt, soxx.observedAt].sort().at(-1)!, checkedAt, qqq.sourceUrl, result.reasonCode === "INSUFFICIENT_DATA" ? "PARTIAL" : "AUTOMATED");
     next.b2.slow[0] = { condition: "QQQ/SOXX confirmed qVWAP failure", state: result.confirmed ? "SATISFIED" : result.reasonCode === "INSUFFICIENT_DATA" ? "STALE" : "MISSING", nearest: signal.explanation };
-    record("Frozen qVWAP calculator", [4], result.reasonCode === "INSUFFICIENT_DATA" ? "UNAVAILABLE" : "SUCCEEDED", `${result.state} · ${result.reasonCode}`);
+    record("Frozen qVWAP calculator", [4], result.reasonCode === "INSUFFICIENT_DATA" ? "UNAVAILABLE" : "SUCCEEDED", `${result.state} · ${result.reasonCode}`, checkedAt);
     next.what_changed.push({ kind: result.confirmed ? "worse" : "neutral", text: result.confirmed ? "QQQ/SOXX completed the full quarterly-VWAP failure sequence." : `Equity structure recalculated: ${result.state.toLowerCase().replaceAll("_", " ")}.` });
     updatedSignals.add(4);
-  } else record("Frozen qVWAP calculator", [4], "UNAVAILABLE", "QQQ and SOXX history are both required; prior result preserved.");
+  } else record("Frozen qVWAP calculator", [4], "UNAVAILABLE", "QQQ and SOXX history are both required; prior result preserved.", new Date().toISOString());
 
   const spy = market.get("SPY"); const rsp = market.get("RSP");
   if (spy && rsp) {
     const result = evaluateBreadth(spy.closes, rsp.closes);
     const signal = next.signals.find((item) => item.signal_id === 5)!;
+    const checkedAt = latestCheckedAt(spy.checkedAt, rsp.checkedAt);
     signal.current_value = result.latestRatio === null ? "Historical breadth series insufficient" : `RSP/SPY ${result.latestRatio.toFixed(4)} · SPY ${Math.abs(result.spyDistanceFromHighPct ?? 0).toFixed(2)}% from 26-week high`;
     signal.source = "Portable RSP/SPY weekly confirmation calculator";
     signal.freshness = result.state === "INSUFFICIENT_DATA" ? "STALE" : "CURRENT";
@@ -103,10 +109,10 @@ async function collect(previous: Snapshot): Promise<Snapshot> {
     signal.explanation = result.confirmed ? "The 13-week ratio-low and 26-week SPY-high conditions held for two consecutive weekly closes." : result.state === "WATCH" ? "One weekly close qualifies; a second consecutive close is required." : "The canonical two-week breadth condition is not confirmed.";
     stamp(signal, [spy.observedAt, rsp.observedAt].sort().at(-1)!, checkedAt, rsp.sourceUrl, result.state === "INSUFFICIENT_DATA" ? "PARTIAL" : "AUTOMATED");
     next.b2.slow[2] = { condition: "Breadth / forced-flow confirmation", state: result.confirmed ? "SATISFIED" : result.state === "INSUFFICIENT_DATA" ? "STALE" : "MISSING", nearest: signal.explanation };
-    record("Frozen breadth calculator", [5], result.state === "INSUFFICIENT_DATA" ? "UNAVAILABLE" : "SUCCEEDED", `${result.state} · ${result.reasonCode}`);
+    record("Frozen breadth calculator", [5], result.state === "INSUFFICIENT_DATA" ? "UNAVAILABLE" : "SUCCEEDED", `${result.state} · ${result.reasonCode}`, checkedAt);
     next.what_changed.push({ kind: result.confirmed ? "worse" : "neutral", text: result.confirmed ? "Breadth deterioration is now confirmed for two weekly closes." : "Breadth remains short of the two-week confirmation rule." });
     updatedSignals.add(5);
-  } else record("Frozen breadth calculator", [5], "UNAVAILABLE", "SPY and RSP history are both required; prior result preserved.");
+  } else record("Frozen breadth calculator", [5], "UNAVAILABLE", "SPY and RSP history are both required; prior result preserved.", new Date().toISOString());
 
   const btcResult = await Promise.allSettled([fetchCoinbaseBtc()]);
   if (btcResult[0].status === "fulfilled") {
@@ -116,14 +122,17 @@ async function collect(previous: Snapshot): Promise<Snapshot> {
     signal.current_value = `BTC $${btc.value.toLocaleString("en-US", { maximumFractionDigits: 0 })} · ETF and leverage confirmation still required`;
     signal.source = "Coinbase spot + retained canonical ETF/derivatives context";
     signal.freshness = "LIVE"; signal.coverage = "PARTIAL"; signal.last_change = "Spot refreshed; leverage legs unchanged";
-    stamp(signal, btc.observedAt, checkedAt, btc.sourceUrl, "PARTIAL");
-    record("Coinbase BTC spot adapter", [12], "SUCCEEDED", "Spot updated; derivatives coverage remains partial.");
+    stamp(signal, btc.observedAt, btc.checkedAt, btc.sourceUrl, "PARTIAL");
+    record("Coinbase BTC spot adapter", [12], "SUCCEEDED", "Spot updated; derivatives coverage remains partial.", btc.checkedAt);
     updatedSignals.add(12);
-  } else record("Coinbase BTC spot adapter", [12], "FAILED", "Prior verified observation preserved; no timestamp changed.");
+  } else record("Coinbase BTC spot adapter", [12], "FAILED", "Prior verified observation preserved; no timestamp changed.", new Date().toISOString());
 
   const fredNames = ["BAMLC0A4CBBB", "BAMLH0A0HYM2", "BAA10Y"] as const;
-  const fredResults = await Promise.allSettled(fredNames.map((series) => fetchFredSeries(series, checkedAt)));
-  fredResults.forEach((result, index) => record(`FRED ${fredNames[index]} adapter`, [6], result.status === "fulfilled" ? "SUCCEEDED" : "FAILED", result.status === "fulfilled" ? `Checked observation ${result.value.observedAt.slice(0, 10)}.` : "Prior verified observation preserved; no timestamp changed."));
+  const fredResults = await Promise.allSettled(fredNames.map((series) => fetchFredSeries(series)));
+  fredResults.forEach((result, index) => {
+    const collectorCheckedAt = result.status === "fulfilled" ? result.value.checkedAt : new Date().toISOString();
+    record(`FRED ${fredNames[index]} adapter`, [6], result.status === "fulfilled" ? "SUCCEEDED" : "FAILED", result.status === "fulfilled" ? `Checked observation ${result.value.observedAt.slice(0, 10)}.` : "Prior verified observation preserved; no timestamp changed.", collectorCheckedAt);
+  });
   const [bbb, hy, baa] = fredResults;
   if (bbb.status === "fulfilled" && hy.status === "fulfilled" && baa.status === "fulfilled") {
     const baa63 = historyChange(baa.value, 63); const bbb63 = historyChange(bbb.value, 63); const hy63 = historyChange(hy.value, 63);
@@ -132,18 +141,19 @@ async function collect(previous: Snapshot): Promise<Snapshot> {
     signal.current_value = `BBB ${bbb.value.value.toFixed(2)}% · HY ${hy.value.value.toFixed(2)}% · Baa–10Y ${baa.value.value.toFixed(2)}%`;
     signal.source = "FRED / ICE BofA"; signal.freshness = "CURRENT"; signal.coverage = "FULL"; signal.status = red ? "RED" : yellow ? "YELLOW" : "CLEAR"; signal.state_vote = red ? "Broad-credit red" : yellow ? (confirm ? "Yellow + confirmer" : "Yellow without confirmer") : "No yellow";
     signal.explanation = `63-observation changes: Baa ${Number.isFinite(baa63) ? baa63.toFixed(0) : "unavailable"} bp, BBB ${Number.isFinite(bbb63) ? bbb63.toFixed(0) : "unavailable"} bp, HY ${Number.isFinite(hy63) ? hy63.toFixed(0) : "unavailable"} bp.`;
-    stamp(signal, [bbb.value.observedAt, hy.value.observedAt, baa.value.observedAt].sort().at(-1)!, checkedAt, baa.value.sourceUrl, "AUTOMATED");
+    stamp(signal, [bbb.value.observedAt, hy.value.observedAt, baa.value.observedAt].sort().at(-1)!, latestCheckedAt(bbb.value.checkedAt, hy.value.checkedAt, baa.value.checkedAt), baa.value.sourceUrl, "AUTOMATED");
     next.what_changed.push({ kind: red || yellow ? "worse" : "neutral", text: red ? "Broad credit reached a red-equivalent threshold." : yellow ? "Broad credit reached its yellow threshold." : "Broad credit remains below its deterioration threshold." });
     updatedSignals.add(6);
   }
 
   const emptyManual: ManualEvidenceReport = { applied: 0, skipped_stale_or_older: 0, awaiting_verification: 0, details: [] };
   let manualReport = emptyManual;
+  const manualMergeAt = new Date().toISOString();
   try {
     const appStateStore = await getAppStateStore();
     await appStateStore.ensureSchema();
     const appState = await appStateStore.readState();
-    const merged = mergeVerifiedManualEvidence(next, appState.manual_evidence, checkedAt);
+    const merged = mergeVerifiedManualEvidence(next, appState.manual_evidence, manualMergeAt);
     attempts.push(...merged.attempts);
     merged.updatedSignals.forEach((signalId) => updatedSignals.add(signalId));
     manualReport = {
@@ -157,13 +167,17 @@ async function collect(previous: Snapshot): Promise<Snapshot> {
       collector: "Manual evidence inbox",
       signal_ids: [],
       status: "UNAVAILABLE",
-      checked_at: checkedAt,
+      checked_at: manualMergeAt,
       detail: "Application state was unavailable; verified inbox entries were not merged.",
     });
   }
 
+  const snapshotAt = new Date().toISOString();
+  next.snapshot_at = snapshotAt;
+
   const transition = applyCanonicalTransition(next);
   rebuildSnapshotDerivedFields(next, previous);
+  assertUpdatedEvidenceTimelines(next, updatedSignals);
   next.what_changed = [
     ...next.what_changed.slice(0, 4),
     ...(transition.changed ? [{ kind: "worse" as const, text: `Canonical transition confirmed through the ${transition.path} path.` }] : [{ kind: "neutral" as const, text: `No deterministic state change: ${next.state.code} remains controlling.` }]),
@@ -171,7 +185,7 @@ async function collect(previous: Snapshot): Promise<Snapshot> {
   const humanReview = collectorRegistry.filter((entry) => entry.currentRefreshMethod === "Human verification").length + manualReport.awaiting_verification;
   const unavailable = collectorRegistry.filter((entry) => entry.currentRefreshMethod === "Not implemented").length + attempts.filter((attempt) => attempt.status === "UNAVAILABLE").length;
   next.refresh_report = {
-    checked_at: checkedAt,
+    checked_at: snapshotAt,
     succeeded: attempts.filter((attempt) => attempt.status === "SUCCEEDED").length,
     failed: attempts.filter((attempt) => attempt.status === "FAILED").length,
     unavailable,
