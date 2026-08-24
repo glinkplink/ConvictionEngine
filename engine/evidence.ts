@@ -154,3 +154,32 @@ export function evidenceCanConfirmGate(signal: RetainedObservation | undefined, 
   if (signal.evidence_path === "NOT_IMPLEMENTED") return false;
   return evaluateRetainedObservationStatus(signal, now) === "VALID";
 }
+
+export function assertEvidenceTimeline(
+  signal: Pick<RetainedObservation, "observed_at" | "effective_at" | "checked_at" | "retrieved_at" | "evidence_path">,
+  snapshotAt: string,
+  context?: string,
+) {
+  const observedAt = signal.observed_at || signal.effective_at;
+  const checkedAt = signal.checked_at || signal.retrieved_at;
+  const observed = parseTime(observedAt);
+  const checked = parseTime(checkedAt);
+  const snapshot = parseTime(snapshotAt);
+  if (!Number.isFinite(observed) || !Number.isFinite(checked) || !Number.isFinite(snapshot)) {
+    throw new Error(`Impossible evidence timeline${context ? ` (${context})` : ""}: missing timestamp`);
+  }
+  const sameDayHumanCheck = signal.evidence_path === "HUMAN_VERIFIED" && utcDay(checked) === utcDay(snapshot);
+  if (observed > checked || (checked > snapshot && !sameDayHumanCheck)) {
+    throw new Error(
+      `Impossible evidence timeline${context ? ` (${context})` : ""}: observed_at=${observedAt}, checked_at=${checkedAt}, snapshot_at=${snapshotAt}`,
+    );
+  }
+}
+
+export function assertUpdatedEvidenceTimelines(snapshot: { snapshot_at: string; signals: Array<{ signal_id: number } & RetainedObservation> }, updatedSignalIds: Iterable<number>) {
+  for (const signalId of updatedSignalIds) {
+    const signal = snapshot.signals.find((item) => item.signal_id === signalId);
+    if (!signal) continue;
+    assertEvidenceTimeline(signal, snapshot.snapshot_at, `signal ${signalId}`);
+  }
+}

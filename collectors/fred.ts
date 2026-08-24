@@ -9,10 +9,11 @@ export type FredSeries = {
   history: DatedValue[];
 };
 
-export async function fetchFredSeries(series: string, checkedAt = new Date().toISOString()): Promise<FredSeries> {
+export async function fetchFredSeries(series: string): Promise<FredSeries> {
   const sourceUrl = `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${encodeURIComponent(series)}`;
   const response = await fetch(sourceUrl);
   if (!response.ok) throw new Error(`${series} unavailable`);
+  const checkedAt = new Date().toISOString();
   const rows = rejectFutureObservations(
     (await response.text()).trim().split(/\r?\n/).slice(1).flatMap((line) => {
       const split = line.lastIndexOf(",");
