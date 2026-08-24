@@ -118,6 +118,8 @@ export type HyperliquidDexAccountState = {
   accountValue: number | null;
   totalNotional: number | null;
   totalMarginUsed: number | null;
+  /** Hyperliquid cross-maintenance margin; this is the Unified Account Summary margin metric. */
+  maintenanceMarginUsed: number | null;
   withdrawable: number | null;
   positions: number;
 };
@@ -134,6 +136,7 @@ export type HyperliquidAccountSummary = {
   accountValue: number;
   totalNotional: number;
   totalMarginUsed: number;
+  maintenanceMarginUsed: number;
   withdrawable: number;
   openPositions: number;
 };
@@ -165,6 +168,7 @@ export type HyperliquidAccountSnapshot = {
     accountValue: number;
     totalNotional: number;
     totalMarginUsed: number;
+    maintenanceMarginUsed: number;
     withdrawable: number;
     unrealizedPnl: number;
     openPositions: number;

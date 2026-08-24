@@ -51,11 +51,12 @@ test("normalizes long, short, subaccount, standard, and HIP-3 positions without 
   assert.equal(snapshot.histories[`master:${fixture.master}`].perpDayPnl, 20);
 });
 
-test("unified-account overview uses USDC equity, not summed HIP-3 DEX clearinghouse balances", async () => {
+test("unified-account overview uses USDC collateral plus P/L across every active perp DEX", async () => {
   const snapshot = await new HyperliquidClient(fixtureFetch()).getAccountSnapshot(fixture.master);
-  assert.equal(snapshot.overview.accountValue, 2000);
+  assert.equal(snapshot.overview.accountValue, 2005);
   assert.equal(snapshot.overview.withdrawable, 1900);
   assert.equal(snapshot.overview.unrealizedPnl, 5);
+  assert.equal(snapshot.overview.maintenanceMarginUsed, 120);
   assert.equal(snapshot.overview.openPositions, 3);
   assert.ok(snapshot.spotUsdc);
   assert.ok(snapshot.spotUsdc.every((item) => item.coin === "USDC"));
@@ -63,8 +64,9 @@ test("unified-account overview uses USDC equity, not summed HIP-3 DEX clearingho
   assert.equal(snapshot.spotUsdc.find((item) => item.accountId === `master:${fixture.master}`)?.available, 1900);
   assert.ok(snapshot.accountSummaries);
   const masterSummary = snapshot.accountSummaries.find((item) => item.accountId === `master:${fixture.master}`);
-  assert.equal(masterSummary?.accountValue, 2000);
+  assert.equal(masterSummary?.accountValue, 2005);
   assert.equal(masterSummary?.withdrawable, 1900);
+  assert.equal(masterSummary?.maintenanceMarginUsed, 120);
 });
 
 test("standard-account overview uses native perp balances and still ignores HIP-3 DEX equity", async () => {

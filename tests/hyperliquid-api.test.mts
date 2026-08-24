@@ -23,7 +23,7 @@ const liveSnapshot: HyperliquidAccountSnapshot = {
   accountStates: [],
   positions: [],
   histories: {},
-  overview: { accountValue: 1000, totalNotional: 0, totalMarginUsed: 0, withdrawable: 900, unrealizedPnl: 0, openPositions: 0 },
+  overview: { accountValue: 1000, totalNotional: 0, totalMarginUsed: 0, maintenanceMarginUsed: 0, withdrawable: 900, unrealizedPnl: 0, openPositions: 0 },
   diagnostics: { dexesChecked: ["standard"], skippedRequests: [] },
 };
 
