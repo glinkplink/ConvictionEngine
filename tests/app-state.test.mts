@@ -99,7 +99,7 @@ test("Hyperliquid last-good account snapshots survive database reopen", async ()
         masterAddress: "0x1111111111111111111111111111111111111111",
         refreshedAt: "2026-08-22T00:00:00.000Z",
         accounts: [], dexes: [], accountStates: [], positions: [], histories: {},
-        overview: { accountValue: 0, totalNotional: 0, totalMarginUsed: 0, maintenanceMarginUsed: 0, withdrawable: 0, unrealizedPnl: 0, openPositions: 0 },
+        overview: { accountValue: 0, usdcBalance: 0, availableBalance: 0, availableBalanceSource: null, abstractionMode: "disabled", totalNotional: 0, totalMarginUsed: 0, maintenanceMarginUsed: 0, withdrawable: 0, unrealizedPnl: 0, openPositions: 0 },
         diagnostics: { dexesChecked: ["standard"], skippedRequests: [] },
       };
       await store.setHyperliquidMasterAddress(snapshot.masterAddress);

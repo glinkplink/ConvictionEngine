@@ -6,6 +6,7 @@ import { HyperliquidApiError, HyperliquidClient } from "../lib/hyperliquid-clien
 import { refreshHyperliquidAccount } from "../lib/hyperliquid-service.ts";
 
 const fixture = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "fixtures/hyperliquid-account-sanitized.json"), "utf8"));
+const emptyPortfolio = [["day", { accountValueHistory: [[1735689600000, "0"]], pnlHistory: [[1735689600000, "0"]], vlm: "0" }]];
 
 function stateKey(user: string, dex: string) {
   return `${user === fixture.master ? "master" : "subaccount"}:${dex || "standard"}`;
@@ -26,7 +27,8 @@ function fixtureFetch(overrides: Partial<Record<string, unknown>> = {}) {
     else if (key === "metaAndAssetCtxs") payload = fixture.contexts[body.dex || "standard"];
     else if (key === "frontendOpenOrders") payload = fixture.orders[stateKey(body.user, body.dex)];
     else if (key === "userFills" || key === "userFillsByTime") payload = body.user === fixture.master ? fixture.fills : [];
-    else if (key === "portfolio") payload = fixture.portfolio;
+    else if (key === "portfolio") payload = body.user === fixture.master ? fixture.portfolio : emptyPortfolio;
+    else if (key === "delegatorSummary") payload = body.user === fixture.master ? fixture.delegatorSummary : { delegated: "0.0", undelegated: "0.0", totalPendingWithdrawal: "0.0", nPendingWithdrawals: 0 };
     else if (key === "candleSnapshot") payload = fixture.candles;
     else if (key === "l2Book") payload = fixture.l2Book;
     else if (key === "recentTrades") payload = fixture.recentTrades;
@@ -51,30 +53,121 @@ test("normalizes long, short, subaccount, standard, and HIP-3 positions without 
   assert.equal(snapshot.histories[`master:${fixture.master}`].perpDayPnl, 20);
 });
 
-test("unified-account overview uses USDC collateral plus P/L across every active perp DEX", async () => {
+test("unified-account overview uses portfolio day equity minus staked HYPE, not USDC+P/L or summed DEX account values", async () => {
   const snapshot = await new HyperliquidClient(fixtureFetch()).getAccountSnapshot(fixture.master);
-  assert.equal(snapshot.overview.accountValue, 2005);
-  assert.equal(snapshot.overview.withdrawable, 1900);
+  const dexAccountValues = snapshot.accountStates
+    .filter((state) => state.accountId === `master:${fixture.master}`)
+    .reduce((total, state) => total + (state.accountValue ?? 0), 0);
+  assert.equal(snapshot.overview.abstractionMode, "unifiedAccount");
+  // day accountValueHistory 2505 − 10 HYPE × $10 mark. Includes unrealized perp P/L.
+  assert.equal(snapshot.overview.accountValue, 2405);
+  assert.notEqual(snapshot.overview.accountValue, 2000 + 5);
+  assert.notEqual(snapshot.overview.accountValue, dexAccountValues);
+  assert.equal(snapshot.overview.usdcBalance, 2000);
+  assert.equal(snapshot.overview.availableBalance, 1880);
+  assert.equal(snapshot.overview.availableBalanceSource, "spotClearinghouseState.tokenToAvailableAfterMaintenance.USDC");
+  assert.notEqual(snapshot.overview.availableBalance, snapshot.overview.withdrawable);
+  assert.notEqual(snapshot.overview.availableBalance, 1900);
   assert.equal(snapshot.overview.unrealizedPnl, 5);
   assert.equal(snapshot.overview.maintenanceMarginUsed, 120);
   assert.equal(snapshot.overview.openPositions, 3);
   assert.ok(snapshot.spotUsdc);
   assert.ok(snapshot.spotUsdc.every((item) => item.coin === "USDC"));
   assert.equal(snapshot.spotUsdc.find((item) => item.accountId === `master:${fixture.master}`)?.total, 2000);
-  assert.equal(snapshot.spotUsdc.find((item) => item.accountId === `master:${fixture.master}`)?.available, 1900);
   assert.ok(snapshot.accountSummaries);
   const masterSummary = snapshot.accountSummaries.find((item) => item.accountId === `master:${fixture.master}`);
-  assert.equal(masterSummary?.accountValue, 2005);
-  assert.equal(masterSummary?.withdrawable, 1900);
+  assert.equal(masterSummary?.abstractionMode, "unifiedAccount");
+  assert.equal(masterSummary?.accountValue, 2405);
+  assert.equal(masterSummary?.usdcBalance, 2000);
+  assert.equal(masterSummary?.availableBalance, 1880);
   assert.equal(masterSummary?.maintenanceMarginUsed, 120);
 });
 
+test("unified account with another HIP-3 DEX does not duplicate shared USDC/account equity", async () => {
+  const perpDexs = [...fixture.perpDexs, { name: "km", fullName: "Kinetiq" }];
+  const states = structuredClone(fixture.states);
+  states["master:km"] = {
+    marginSummary: { accountValue: "2000", totalNtlPos: "50", totalRawUsd: "2000", totalMarginUsed: "10" },
+    crossMarginSummary: { accountValue: "2000", totalNtlPos: "50", totalRawUsd: "2000", totalMarginUsed: "10" },
+    crossMaintenanceMarginUsed: "5",
+    withdrawable: "15",
+    assetPositions: [{ position: {
+      coin: "KM100", szi: "1", entryPx: "40", positionValue: "50", unrealizedPnl: "10", returnOnEquity: "0.2",
+      leverage: { type: "cross", value: 5 }, marginUsed: "10", liquidationPx: "20",
+      cumFunding: { allTime: "0", sinceOpen: "0" }, maxLeverage: 10,
+    } }],
+    time: 1735689600000,
+  };
+  states["subaccount:km"] = states["subaccount:xyz"];
+  const contexts = structuredClone(fixture.contexts);
+  contexts.km = [{ universe: [{ name: "KM100", szDecimals: 1, maxLeverage: 10, marginTableId: 1 }], marginTables: [], collateralToken: 0 }, [{ funding: "0", openInterest: "1", prevDayPx: "40", dayNtlVlm: "1", markPx: "50", midPx: "50" }]];
+  const fetchExtraDex = async (_input: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.type === "perpDexs") return new Response(JSON.stringify(perpDexs));
+    if (body.type === "clearinghouseState") {
+      const key = stateKey(body.user, body.dex);
+      return new Response(JSON.stringify(states[key] ?? states["subaccount:xyz"]));
+    }
+    if (body.type === "metaAndAssetCtxs") return new Response(JSON.stringify(contexts[body.dex || "standard"]));
+    if (body.type === "frontendOpenOrders") return new Response(JSON.stringify([]));
+    return fixtureFetch()(_input, init);
+  };
+  const snapshot = await new HyperliquidClient(fetchExtraDex).getAccountSnapshot(fixture.master);
+  const masterStates = snapshot.accountStates.filter((state) => state.accountId === `master:${fixture.master}`);
+  const summedDexEquity = masterStates.reduce((total, state) => total + (state.accountValue ?? 0), 0);
+  assert.equal(snapshot.overview.accountValue, 2405);
+  assert.ok(summedDexEquity > snapshot.overview.accountValue);
+  assert.equal(snapshot.overview.usdcBalance, 2000);
+  assert.equal(snapshot.overview.unrealizedPnl, 15);
+  const displayed = snapshot.positions.reduce((total, position) => total + (position.positionValue ?? 0), 0);
+  assert.equal(displayed, 690);
+  assert.equal(snapshot.overview.openPositions, 4);
+});
+
+test("unified USDC balance ignores non-USDC spot holdings", async () => {
+  const snapshot = await new HyperliquidClient(fixtureFetch()).getAccountSnapshot(fixture.master);
+  assert.equal(snapshot.overview.usdcBalance, 2000);
+  assert.equal(snapshot.overview.availableBalance, 1880);
+  assert.equal(snapshot.spotUsdc?.every((item) => item.coin === "USDC"), true);
+});
+
+test("unified available balance is not mapped from withdrawable or USDC total-hold", async () => {
+  const snapshot = await new HyperliquidClient(fixtureFetch()).getAccountSnapshot(fixture.master);
+  const native = snapshot.accountStates.find((state) => state.accountId.startsWith("master:") && state.dex === "");
+  const usdc = snapshot.spotUsdc?.find((item) => item.accountId.startsWith("master:"));
+  assert.equal(native?.withdrawable, 850);
+  assert.equal(usdc?.available, 1900);
+  assert.equal(snapshot.overview.availableBalance, 1880);
+  assert.notEqual(snapshot.overview.availableBalance, native?.withdrawable);
+  assert.notEqual(snapshot.overview.availableBalance, usdc?.available);
+});
+
 test("standard-account overview uses native perp balances and still ignores HIP-3 DEX equity", async () => {
-  const snapshot = await new HyperliquidClient(fixtureFetch({ userAbstraction: false })).getAccountSnapshot(fixture.master);
+  const snapshot = await new HyperliquidClient(fixtureFetch({ userAbstraction: "disabled" })).getAccountSnapshot(fixture.master);
+  assert.equal(snapshot.overview.abstractionMode, "disabled");
   assert.equal(snapshot.overview.accountValue, 1000);
-  assert.equal(snapshot.overview.withdrawable, 850);
+  assert.equal(snapshot.overview.availableBalance, 850);
+  assert.equal(snapshot.overview.availableBalanceSource, "clearinghouseState.withdrawable");
   assert.equal(snapshot.overview.unrealizedPnl, 5);
   assert.equal(snapshot.positions.length, 3);
+});
+
+test("portfolio-margin mode stays distinct from unified account and does not invent eligible-spot collateral", async () => {
+  const snapshot = await new HyperliquidClient(fixtureFetch({ userAbstraction: "portfolioMargin" })).getAccountSnapshot(fixture.master);
+  assert.equal(snapshot.overview.abstractionMode, "portfolioMargin");
+  assert.equal(snapshot.overview.accountValue, 2405);
+  assert.equal(snapshot.overview.usdcBalance, 2000);
+  assert.equal(snapshot.overview.availableBalance, 1880);
+  assert.equal(snapshot.accountSummaries?.[0]?.abstractionMode, "portfolioMargin");
+});
+
+test("Perps summary cards expose Account Value, USDC Balance, and Available Balance", () => {
+  const dashboard = fs.readFileSync(new URL("../components/Dashboard.tsx", import.meta.url), "utf8");
+  assert.match(dashboard, />Account value</);
+  assert.match(dashboard, />USDC balance</);
+  assert.match(dashboard, />Available balance</);
+  assert.doesNotMatch(dashboard, />Portfolio value</);
+  assert.doesNotMatch(dashboard, />Withdrawable</);
 });
 
 test("handles an empty account and keeps multiple DEX discovery intact", async () => {
@@ -176,6 +269,28 @@ test("Hyperliquid totalNtlPos can differ from displayed position values, so expo
 test("rejects malformed account-state responses instead of treating them as an empty portfolio", async () => {
   const client = new HyperliquidClient(fixtureFetch({ clearinghouseState: { marginSummary: [], assetPositions: [] } }));
   await assert.rejects(() => client.getAccountSnapshot(fixture.master), HyperliquidApiError);
+});
+
+test("rejects missing or malformed portfolio-day equity for shared-collateral accounts", async () => {
+  const missing = new HyperliquidClient(fixtureFetch({ portfolio: [] }));
+  const malformed = new HyperliquidClient(fixtureFetch({ portfolio: [["day", { accountValueHistory: [[1735689600000, "not-a-number"]], pnlHistory: [], vlm: "0" }]] }));
+
+  await assert.rejects(() => missing.getAccountSnapshot(fixture.master), /portfolio-day equity is unavailable/);
+  await assert.rejects(() => malformed.getAccountSnapshot(fixture.master), /portfolio-day equity is unavailable/);
+});
+
+test("missing portfolio-day equity preserves the matching last-good snapshot", async () => {
+  const cached = await new HyperliquidClient(fixtureFetch()).getAccountSnapshot(fixture.master);
+  const incomplete = new HyperliquidClient(fixtureFetch({ portfolio: [] }));
+  let saveCalls = 0;
+  const result = await refreshHyperliquidAccount({
+    address: fixture.master, configurationSource: "SAVED", stored: { masterAddress: fixture.master, lastGoodSnapshot: cached },
+    store: { saveHyperliquidLastGoodSnapshot() { saveCalls += 1; } }, client: incomplete,
+  });
+
+  assert.equal(result.status, "STALE");
+  assert.equal(result.snapshot?.overview.accountValue, cached.overview.accountValue);
+  assert.equal(saveCalls, 0);
 });
 
 test("API failure preserves a matching last-good snapshot", async () => {

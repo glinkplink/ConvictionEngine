@@ -2,13 +2,17 @@
   "master": "0x1111111111111111111111111111111111111111",
   "subaccount": "0x2222222222222222222222222222222222222222",
   "userAbstraction": "unifiedAccount",
+  "delegatorSummary": {"delegated": "10", "undelegated": "0.0", "totalPendingWithdrawal": "0.0", "nPendingWithdrawals": 0},
   "spotStates": {
-    "master": {"balances": [
-      {"coin": "USDC", "token": 0, "total": "2000", "hold": "100", "entryNtl": "0"},
-      {"coin": "PURR", "token": 1, "total": "2000", "hold": "0", "entryNtl": "1234.56"},
-      {"coin": "HYPE", "token": 150, "total": "10", "hold": "0", "entryNtl": "50"},
-      {"coin": "CATBAL", "token": 76, "total": "8", "hold": "0", "entryNtl": "40"}
-    ]},
+    "master": {
+      "balances": [
+        {"coin": "USDC", "token": 0, "total": "2000", "hold": "100", "entryNtl": "0"},
+        {"coin": "PURR", "token": 1, "total": "2000", "hold": "0", "entryNtl": "1234.56"},
+        {"coin": "HYPE", "token": 150, "total": "10", "hold": "0", "entryNtl": "50"},
+        {"coin": "CATBAL", "token": 76, "total": "8", "hold": "0", "entryNtl": "40"}
+      ],
+      "tokenToAvailableAfterMaintenance": [[0, "1880"]]
+    },
     "subaccount": {"balances": []}
   },
   "perpDexs": [null, {"name": "xyz", "fullName": "XYZ perp DEX"}],
@@ -20,7 +24,7 @@
     "subaccount:xyz": {"marginSummary": {"accountValue": "0", "totalNtlPos": "0", "totalRawUsd": "0", "totalMarginUsed": "0"}, "crossMarginSummary": {"accountValue": "0", "totalNtlPos": "0", "totalRawUsd": "0", "totalMarginUsed": "0"}, "crossMaintenanceMarginUsed": "0", "withdrawable": "0", "assetPositions": [], "time": 1735689600000}
   },
   "contexts": {
-    "standard": [{"universe": [{"name": "SOL", "szDecimals": 2, "maxLeverage": 20, "marginTableId": 1}, {"name": "ETH", "szDecimals": 3, "maxLeverage": 20, "marginTableId": 1}], "marginTables": [], "collateralToken": 0}, [{"funding": "0.0001", "openInterest": "10200", "prevDayPx": "210", "dayNtlVlm": "9000000", "markPx": "110", "midPx": "110"}, {"funding": "-0.0002", "openInterest": "22000", "prevDayPx": "3150", "dayNtlVlm": "12000000", "markPx": "3200", "midPx": "3200"}]],
+    "standard": [{"universe": [{"name": "SOL", "szDecimals": 2, "maxLeverage": 20, "marginTableId": 1}, {"name": "ETH", "szDecimals": 3, "maxLeverage": 20, "marginTableId": 1}, {"name": "HYPE", "szDecimals": 2, "maxLeverage": 10, "marginTableId": 1}], "marginTables": [], "collateralToken": 0}, [{"funding": "0.0001", "openInterest": "10200", "prevDayPx": "210", "dayNtlVlm": "9000000", "markPx": "110", "midPx": "110"}, {"funding": "-0.0002", "openInterest": "22000", "prevDayPx": "3150", "dayNtlVlm": "12000000", "markPx": "3200", "midPx": "3200"}, {"funding": "0.0001", "openInterest": "8000", "prevDayPx": "10", "dayNtlVlm": "1000", "markPx": "10", "midPx": "10"}]],
     "xyz": [{"universe": [{"name": "XYZ100", "szDecimals": 1, "maxLeverage": 10, "marginTableId": 1}], "marginTables": [], "collateralToken": 0}, [{"funding": "0.0003", "openInterest": "500", "prevDayPx": "98", "dayNtlVlm": "500000", "markPx": "100", "midPx": "100"}]]
   },
   "orders": {
@@ -28,7 +32,10 @@
     "master:xyz": [], "subaccount:standard": [], "subaccount:xyz": []
   },
   "fills": [{"closedPnl": "0", "coin": "SOL", "crossed": false, "dir": "Open Long", "fee": "0.04", "feeToken": "USDC", "hash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "oid": 10, "px": "100", "side": "B", "startPosition": "0", "sz": "2", "tid": 10, "time": 1735689600000, "twapId": null}, {"closedPnl": "0", "coin": "xyz:XYZ100", "crossed": false, "dir": "Open Long", "fee": "0.02", "feeToken": "USDC", "hash": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "oid": 11, "px": "95", "side": "B", "startPosition": "0", "sz": "1", "tid": 11, "time": 1735689600000, "twapId": null}],
-  "portfolio": [["perpDay", {"accountValueHistory": [[1735680000000, "980"], [1735689600000, "1000"]], "pnlHistory": [[1735680000000, "0"], [1735689600000, "20"]], "vlm": "1000"}]],
+  "portfolio": [
+    ["day", {"accountValueHistory": [[1735680000000, "2480"], [1735689600000, "2505"]], "pnlHistory": [[1735680000000, "0"], [1735689600000, "20"]], "vlm": "1000"}],
+    ["perpDay", {"accountValueHistory": [[1735680000000, "980"], [1735689600000, "1000"]], "pnlHistory": [[1735680000000, "0"], [1735689600000, "20"]], "vlm": "1000"}]
+  ],
   "candles": [{"T": 1735689599999, "c": "110", "h": "111", "i": "15m", "l": "99", "n": 12, "o": "100", "s": "SOL", "t": 1735688700000, "v": "123.4"}],
   "l2Book": {"coin": "SOL", "time": 1735689600000, "levels": [[{"px": "109.9", "sz": "5", "n": 2}], [{"px": "110.1", "sz": "4", "n": 1}]]},
   "recentTrades": [{"coin": "SOL", "side": "B", "px": "110", "sz": "0.2", "time": 1735689600000, "hash": "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}]

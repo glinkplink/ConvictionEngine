@@ -113,6 +113,8 @@ export type HyperliquidPosition = {
   historicalFills?: HyperliquidFill[];
 };
 
+export type HyperliquidAbstractionMode = "unifiedAccount" | "portfolioMargin" | "disabled" | "default" | "dexAbstraction";
+
 export type HyperliquidDexAccountState = {
   accountId: string;
   dex: string;
@@ -129,12 +131,19 @@ export type HyperliquidSpotUsdc = {
   accountId: string;
   coin: "USDC";
   total: number;
+  /** USDC total minus hold. This is not Hyperliquid's Available Balance. */
   available: number;
+  /** Canonical Unified Account Available Balance when returned by Hyperliquid. */
+  availableAfterMaintenance: number | null;
 };
 
 export type HyperliquidAccountSummary = {
   accountId: string;
+  abstractionMode: HyperliquidAbstractionMode;
   accountValue: number;
+  usdcBalance: number;
+  availableBalance: number | null;
+  availableBalanceSource: string | null;
   totalNotional: number;
   totalMarginUsed: number;
   maintenanceMarginUsed: number;
@@ -151,6 +160,8 @@ export type HyperliquidHistory = {
   perpWeekPnl: number | null;
   perpMonthPnl: number | null;
   perpAllTimePnl: number | null;
+  /** Latest portfolio-day account value; Unified Account Summary equity source. */
+  dayAccountValue: number | null;
 };
 
 export type HyperliquidAccountSnapshot = {
@@ -167,6 +178,10 @@ export type HyperliquidAccountSnapshot = {
   histories: Record<string, HyperliquidHistory>;
   overview: {
     accountValue: number;
+    usdcBalance: number;
+    availableBalance: number | null;
+    availableBalanceSource: string | null;
+    abstractionMode: HyperliquidAbstractionMode | null;
     totalNotional: number;
     totalMarginUsed: number;
     maintenanceMarginUsed: number;
