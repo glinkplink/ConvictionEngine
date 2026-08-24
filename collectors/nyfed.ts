@@ -19,9 +19,10 @@ type NyFedRepoResponse = {
 
 const REPO_RESULTS_URL = "https://markets.newyorkfed.org/api/rp/all/all/results/lastTwoWeeks.json";
 
-export async function fetchRecentRepoOperations(checkedAt = new Date().toISOString()): Promise<NyFedRepoOperation[]> {
+export async function fetchRecentRepoOperations(): Promise<NyFedRepoOperation[]> {
   const response = await fetch(REPO_RESULTS_URL);
   if (!response.ok) throw new Error("NY Fed repo operations unavailable");
+  const checkedAt = new Date().toISOString();
   const json = await response.json() as NyFedRepoResponse;
   const operations = json.repo?.operations ?? [];
   return operations.flatMap((operation) => {

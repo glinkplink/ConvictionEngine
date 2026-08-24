@@ -10,6 +10,10 @@ const FRED_YEN = "DEXJPUS";
 const FRED_VIX = "VIXCLS";
 const FUNDING_SERIES = ["SOFR", "SOFR25", "SOFR99", "TGCR", "IORB"] as const;
 
+function latestCheckedAt(...values: string[]) {
+  return values.filter(Boolean).sort().at(-1) ?? new Date().toISOString();
+}
+
 function stamp(signal: Signal, observedAt: string, checkedAt: string, sourceUrl: string, evidencePath: Signal["evidence_path"]) {
   signal.effective_at = observedAt;
   signal.retrieved_at = checkedAt;
@@ -24,13 +28,14 @@ function record(attempts: CollectorAttempt[], collector: string, signalIds: numb
   attempts.push({ collector, signal_ids: signalIds, status, checked_at: checkedAt, detail });
 }
 
-export async function refreshFastFundingSignals(next: Snapshot, checkedAt: string): Promise<{ attempts: CollectorAttempt[]; updatedSignals: Set<number> }> {
+export async function refreshFastFundingSignals(next: Snapshot): Promise<{ attempts: CollectorAttempt[]; updatedSignals: Set<number> }> {
   const attempts: CollectorAttempt[] = [];
   const updatedSignals = new Set<number>();
 
-  const yenResult = await Promise.allSettled([fetchFredSeries(FRED_YEN, checkedAt), fetchFredSeries(FRED_VIX, checkedAt)]);
+  const yenResult = await Promise.allSettled([fetchFredSeries(FRED_YEN), fetchFredSeries(FRED_VIX)]);
   yenResult.forEach((result, index) => {
     const label = index === 0 ? "FRED DEXJPUS adapter" : "FRED VIXCLS adapter";
+    const checkedAt = result.status === "fulfilled" ? result.value.checkedAt : new Date().toISOString();
     record(attempts, label, [2], result.status === "fulfilled" ? "SUCCEEDED" : "FAILED", result.status === "fulfilled" ? `Checked observation ${result.value.observedAt.slice(0, 10)}.` : "Prior verified observation preserved; no timestamp changed.", checkedAt);
   });
 
@@ -38,6 +43,7 @@ export async function refreshFastFundingSignals(next: Snapshot, checkedAt: strin
   const vixSeries = yenResult[1].status === "fulfilled" ? yenResult[1].value : null;
   if (dexjpus && vixSeries) {
     const signal = next.signals.find((item) => item.signal_id === 2)!;
+    const checkedAt = latestCheckedAt(dexjpus.checkedAt, vixSeries.checkedAt);
     const evaluation = evaluateYenVolatilityGate({
       dexjpus: dexjpus.history,
       dexjpusObservedAt: dexjpus.observedAt,
@@ -91,21 +97,23 @@ export async function refreshFastFundingSignals(next: Snapshot, checkedAt: strin
   }
 
   const fundingResults = await Promise.allSettled([
-    ...FUNDING_SERIES.map((series) => fetchFredSeries(series, checkedAt)),
-    fetchRecentRepoOperations(checkedAt),
+    ...FUNDING_SERIES.map((series) => fetchFredSeries(series)),
+    fetchRecentRepoOperations(),
   ]);
   FUNDING_SERIES.forEach((series, index) => {
     const result = fundingResults[index];
+    const checkedAt = result.status === "fulfilled" ? result.value.checkedAt : new Date().toISOString();
     record(attempts, `FRED ${series} adapter`, [3], result.status === "fulfilled" ? "SUCCEEDED" : "FAILED", result.status === "fulfilled" ? `Checked observation ${result.value.observedAt.slice(0, 10)}.` : "Prior verified observation preserved; no timestamp changed.", checkedAt);
   });
   const repoResult = fundingResults[FUNDING_SERIES.length];
-  record(attempts, "NY Fed repo/SRF adapter", [3], repoResult.status === "fulfilled" ? "SUCCEEDED" : "UNAVAILABLE", repoResult.status === "fulfilled" ? `${repoResult.value.length} recent operations checked.` : "Facility operations unavailable; prior observation preserved.", checkedAt);
+  record(attempts, "NY Fed repo/SRF adapter", [3], repoResult.status === "fulfilled" ? "SUCCEEDED" : "UNAVAILABLE", repoResult.status === "fulfilled" ? `${repoResult.value.length} recent operations checked.` : "Facility operations unavailable; prior observation preserved.", new Date().toISOString());
 
   const [sofr, sofr25, sofr99, tgcr, iorb] = FUNDING_SERIES.map((series, index) => fundingResults[index].status === "fulfilled" ? fundingResults[index].value : null);
   if (sofr && sofr25 && sofr99 && tgcr && iorb) {
     const signal = next.signals.find((item) => item.signal_id === 3)!;
     const srf = repoResult.status === "fulfilled" ? recentSrfStress(repoResult.value) : { qualifying: [], latest: null, observed: false };
     const observedAt = [sofr.observedAt, tgcr.observedAt, iorb.observedAt].sort().at(-1)!;
+    const checkedAt = latestCheckedAt(sofr.checkedAt, sofr25.checkedAt, sofr99.checkedAt, tgcr.checkedAt, iorb.checkedAt);
     const observationStatus = combineObservationStatus(FUNDING_SERIES.map((series, index) => evaluateObservationStatus(
       fundingResults[index].status === "fulfilled" ? fundingResults[index].value.observedAt : "",
       checkedAt,
