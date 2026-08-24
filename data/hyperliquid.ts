@@ -108,6 +108,8 @@ export type HyperliquidPosition = {
   unrealizedPnlToAccountValuePct: number | null;
   orders: HyperliquidOrder[];
   recentFills: HyperliquidFill[];
+  /** Returned fill history for deterministic reconstruction of the currently open campaign. */
+  historicalFills?: HyperliquidFill[];
 };
 
 export type HyperliquidDexAccountState = {
