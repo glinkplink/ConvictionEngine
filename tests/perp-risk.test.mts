@@ -199,5 +199,7 @@ test("renders stop severity and defined-risk footer outside the Theme column", (
   assert.match(dashboard, /Defined stop risk:/);
   assert.match(dashboard, /formatStopAllocation\(risk, position\.size\)/);
   assert.match(dashboard, /totalDisplayedNotional\(snapshot\.positions\)/);
+  assert.match(dashboard, /const aggregateState = portfolioRisk\.state;/);
+  assert.doesNotMatch(dashboard, /const aggregateState = portfolioRisk\.exact \? classifyAggregatePerpRisk/);
   assert.doesNotMatch(dashboard, /<td>\{theme\}<small className=\{`text-\$\{riskTone\(state\)\}`\}>\{state\}<\/small><\/td>/);
 });
