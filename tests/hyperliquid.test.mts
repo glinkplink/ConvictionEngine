@@ -108,6 +108,49 @@ test("keeps historical fills bound to their queried account and canonical closed
   assert.equal(timed.length, fills.length);
 });
 
+test("does not attach one account's stops to the same symbol on another account", async () => {
+  const states = structuredClone(fixture.states);
+  states["subaccount:standard"] = {
+    ...states["subaccount:standard"],
+    marginSummary: { accountValue: "400", totalNtlPos: "110", totalRawUsd: "400", totalMarginUsed: "22" },
+    crossMarginSummary: { accountValue: "400", totalNtlPos: "110", totalRawUsd: "400", totalMarginUsed: "22" },
+    assetPositions: [{ position: {
+      coin: "SOL", szi: "1", entryPx: "100", positionValue: "110", unrealizedPnl: "10", returnOnEquity: "0.1",
+      leverage: { type: "cross", value: 5 }, marginUsed: "22", liquidationPx: "70",
+      cumFunding: { allTime: "0", sinceOpen: "0" }, maxLeverage: 20,
+    } }],
+  };
+  const orders = structuredClone(fixture.orders);
+  orders["subaccount:standard"] = [{
+    coin: "SOL", isPositionTpsl: false, isTrigger: true, limitPx: "0", oid: 99, orderType: "Stop Market",
+    origSz: "1", reduceOnly: true, side: "A", sz: "1", timestamp: 1735689600000,
+    triggerCondition: "Stop Market", triggerPx: "50",
+  }];
+  const fetchSplit = async (_input: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.type === "clearinghouseState") return new Response(JSON.stringify(states[stateKey(body.user, body.dex)]));
+    if (body.type === "frontendOpenOrders") return new Response(JSON.stringify(orders[stateKey(body.user, body.dex)]));
+    return fixtureFetch()(_input, init);
+  };
+  const snapshot = await new HyperliquidClient(fetchSplit).getAccountSnapshot(fixture.master);
+  const masterSol = snapshot.positions.find((position) => position.marketId === "SOL" && position.accountId.startsWith("master"))!;
+  const subSol = snapshot.positions.find((position) => position.marketId === "SOL" && position.accountId.startsWith("subaccount"))!;
+
+  assert.equal(masterSol.orders.find((order) => order.kind === "STOP_LOSS")?.triggerPrice, 90);
+  assert.equal(subSol.orders.find((order) => order.kind === "STOP_LOSS")?.triggerPrice, 50);
+  assert.equal(masterSol.orders.some((order) => order.id === "99"), false);
+  assert.equal(subSol.orders.some((order) => order.id === "1"), false);
+});
+
+test("Hyperliquid totalNtlPos can differ from displayed position values, so exposure uses the table's notionals", async () => {
+  const snapshot = await new HyperliquidClient(fixtureFetch()).getAccountSnapshot(fixture.master);
+  const displayed = snapshot.positions.reduce((total, position) => total + (position.positionValue ?? 0), 0);
+
+  assert.equal(snapshot.overview.totalNotional, 700);
+  assert.equal(displayed, 640);
+  assert.notEqual(snapshot.overview.totalNotional, displayed);
+});
+
 test("rejects malformed account-state responses instead of treating them as an empty portfolio", async () => {
   const client = new HyperliquidClient(fixtureFetch({ clearinghouseState: { marginSummary: [], assetPositions: [] } }));
   await assert.rejects(() => client.getAccountSnapshot(fixture.master), HyperliquidApiError);

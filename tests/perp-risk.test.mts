@@ -7,7 +7,9 @@ import {
   calculatePerpPortfolioRisk,
   classifyPerpRisk,
   classifyPerpTheme,
+  formatStopAllocation,
   sortPerpPositions,
+  totalDisplayedNotional,
 } from "../engine/perp-risk.ts";
 
 function position(overrides: Partial<HyperliquidPosition> = {}): HyperliquidPosition {
@@ -21,9 +23,9 @@ function position(overrides: Partial<HyperliquidPosition> = {}): HyperliquidPosi
   };
 }
 
-function stop(id: string, price: number | null, size: number | null, side: "BUY" | "SELL" = "SELL") {
+function stop(id: string, price: number | null, size: number | null, side: "BUY" | "SELL" = "SELL", marketId = "SOL") {
   return {
-    id, marketId: "SOL", coin: "SOL", kind: "STOP_LOSS" as const, side, limitPrice: 0, triggerPrice: price, triggerCondition: "Stop Market",
+    id, marketId, coin: marketId, kind: "STOP_LOSS" as const, side, limitPrice: 0, triggerPrice: price, triggerCondition: "Stop Market",
     orderType: "Stop Market", size, originalSize: size, reduceOnly: true, isTrigger: true, isPositionTpsl: false, timestamp: null,
   };
 }
@@ -94,7 +96,7 @@ test("reports incomplete order quantities instead of fabricating exact risk", ()
 
 test("aggregates valid per-position drawdowns and separately counts protection gaps", () => {
   const full = position({ id: "SOL", orders: [stop("sol", 90, 2)] });
-  const partial = position({ id: "ETH", displaySymbol: "ETH", marketId: "ETH", size: 10, markPrice: 100, positionValue: 1_000, orders: [stop("eth", 95, 5)] });
+  const partial = position({ id: "ETH", displaySymbol: "ETH", marketId: "ETH", size: 10, markPrice: 100, positionValue: 1_000, orders: [stop("eth", 95, 5, "SELL", "ETH")] });
   const noStop = position({ id: "HYPE", displaySymbol: "HYPE", marketId: "HYPE", orders: [] });
   const total = calculatePerpPortfolioRisk([full, partial, noStop], 1_000);
 
@@ -102,6 +104,63 @@ test("aggregates valid per-position drawdowns and separately counts protection g
   assert.equal(total.riskPctOfAccount, 6.5);
   assert.equal(total.positionsWithProtectionGaps, 2);
   assert.equal(total.exact, true);
+  assert.equal(total.state, "CRITICAL");
+});
+
+test("does not classify low defined stop risk as NORMAL when another position is unprotected", () => {
+  const protectedSol = position({ orders: [stop("sol", 109, 2)] });
+  const unprotectedEth = position({ id: "ETH", displaySymbol: "ETH", marketId: "ETH", orders: [] });
+  const total = calculatePerpPortfolioRisk([protectedSol, unprotectedEth], 2_000);
+
+  assert.equal(total.riskDollars, 2);
+  assert.equal(total.riskPctOfAccount, 0.1);
+  assert.equal(total.positionsWithProtectionGaps, 1);
+  assert.equal(total.state, "CRITICAL");
+});
+
+test("raises aggregate state to at least ELEVATED when a position is only partially covered", () => {
+  const full = position({ orders: [stop("sol", 109.5, 2)] });
+  const partial = position({
+    id: "ETH", displaySymbol: "ETH", marketId: "ETH", size: 10, markPrice: 100, positionValue: 1_000,
+    orders: [stop("eth", 99.9, 6, "SELL", "ETH")],
+  });
+  const total = calculatePerpPortfolioRisk([full, partial], 2_000);
+
+  assert.ok((total.riskDollars ?? 0) < 2);
+  assert.equal(total.positionsWithProtectionGaps, 1);
+  assert.equal(total.state, "ELEVATED");
+});
+
+test("formats matched stop-leg sizes instead of equally weighting stop prices", () => {
+  const risk = calculatePerpPositionRisk(position({
+    size: 10, markPrice: 100, orders: [stop("first", 80.51, 3), stop("second", 89.57, 7)],
+  }), 1_000);
+
+  assert.equal(formatStopAllocation(risk, 10), "$80.51 × 30% · $89.57 × 70%");
+  assert.deepEqual(risk.stopLegs.map((leg) => leg.quantity), [3, 7]);
+});
+
+test("calculates the same symbol independently per account instead of sharing stops", () => {
+  const master = position({ id: "master:SOL", accountId: "master", orders: [stop("master-stop", 90, 2)] });
+  const sub = position({
+    id: "sub:SOL", accountId: "sub", size: 1, markPrice: 110, positionValue: 110,
+    orders: [stop("sub-stop", 50, 1)],
+  });
+
+  assert.equal(calculatePerpPositionRisk(master, 2_000).markToStopPnl, -40);
+  assert.equal(calculatePerpPositionRisk(sub, 500).markToStopPnl, -60);
+  assert.equal(calculatePerpPositionRisk(master, 2_000).stopLegs[0]?.orderId, "master-stop");
+  assert.equal(calculatePerpPositionRisk(sub, 500).stopLegs[0]?.orderId, "sub-stop");
+});
+
+test("displayed total exposure equals the sum of the same snapshot's position notionals", () => {
+  const rows = [
+    position({ id: "SOL", positionValue: 220 }),
+    position({ id: "ETH", displaySymbol: "ETH", marketId: "ETH", positionValue: 320 }),
+    position({ id: "XYZ", displaySymbol: "XYZ100", marketId: "xyz:XYZ100", positionValue: 100 }),
+  ];
+
+  assert.equal(totalDisplayedNotional(rows), 640);
 });
 
 test("classifies metals with their wider configured thresholds and coverage overrides", () => {
@@ -113,8 +172,8 @@ test("classifies metals with their wider configured thresholds and coverage over
 });
 
 test("classifies themes and sorts local table rows by value, P&L, theme, and calculated risk", () => {
-  const lowRisk = position({ id: "BTC", displaySymbol: "BTC", marketId: "BTC", positionValue: 100, unrealizedPnl: 5, orders: [stop("btc", 109, 2)] });
-  const highRisk = position({ id: "NVDA", displaySymbol: "NVDA", marketId: "NVDA", positionValue: 500, unrealizedPnl: -5, orders: [stop("nvda", 80, 2)] });
+  const lowRisk = position({ id: "BTC", displaySymbol: "BTC", marketId: "BTC", positionValue: 100, unrealizedPnl: 5, orders: [stop("btc", 109, 2, "SELL", "BTC")] });
+  const highRisk = position({ id: "NVDA", displaySymbol: "NVDA", marketId: "NVDA", positionValue: 500, unrealizedPnl: -5, orders: [stop("nvda", 80, 2, "SELL", "NVDA")] });
   const risks = new Map([[lowRisk.id, calculatePerpPositionRisk(lowRisk, 1_000)], [highRisk.id, calculatePerpPositionRisk(highRisk, 1_000)]]);
 
   assert.equal(classifyPerpTheme("BTC"), "Crypto");
@@ -131,4 +190,14 @@ test("uses each position account's equity for per-position risk percentages", ()
 
   assert.match(dashboard, /new Map\(accountSummaries\.map\(\(summary\) => \[summary\.accountId, summary\.accountValue\]\)\)/);
   assert.match(dashboard, /calculatePerpPositionRisk\(position, accountEquityById\.get\(position\.accountId\) \?\? null\)/);
+});
+
+test("renders stop severity and defined-risk footer outside the Theme column", () => {
+  const dashboard = readFileSync(new URL("../components/Dashboard.tsx", import.meta.url), "utf8");
+
+  assert.match(dashboard, /label="STOP \/ RISK"/);
+  assert.match(dashboard, /Defined stop risk:/);
+  assert.match(dashboard, /formatStopAllocation\(risk, position\.size\)/);
+  assert.match(dashboard, /totalDisplayedNotional\(snapshot\.positions\)/);
+  assert.doesNotMatch(dashboard, /<td>\{theme\}<small className=\{`text-\$\{riskTone\(state\)\}`\}>\{state\}<\/small><\/td>/);
 });

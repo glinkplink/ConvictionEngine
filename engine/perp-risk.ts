@@ -37,6 +37,7 @@ export type PerpPortfolioRisk = {
   riskPctOfAccount: number | null;
   exact: boolean;
   positionsWithProtectionGaps: number;
+  state: PerpRiskState;
 };
 
 function validNumber(value: number | null | undefined): value is number {
@@ -49,7 +50,10 @@ function expectedExitSide(position: HyperliquidPosition): HyperliquidOrder["side
 
 function stopOrders(position: HyperliquidPosition) {
   return position.orders.filter((order) =>
-    order.kind === "STOP_LOSS" && order.reduceOnly && order.side === expectedExitSide(position),
+    order.kind === "STOP_LOSS"
+    && order.reduceOnly
+    && order.side === expectedExitSide(position)
+    && order.marketId === position.marketId,
   );
 }
 
@@ -135,17 +139,38 @@ export function classifyAggregatePerpRisk(riskPctOfAccount: number | null): Perp
   return stateForPct(riskPctOfAccount, CE_PERP_RISK_POLICY.aggregate);
 }
 
+function mostSevere(states: PerpRiskState[]): PerpRiskState {
+  return states.reduce((worst, state) => SEVERITY[state] > SEVERITY[worst] ? state : worst, "NORMAL");
+}
+
 export function calculatePerpPortfolioRisk(positions: HyperliquidPosition[], accountValue: number | null | undefined): PerpPortfolioRisk {
   const risks = positions.map((position) => calculatePerpPositionRisk(position, accountValue));
   const exact = risks.every((risk) => !risk.hasUnavailableStopData);
-  const riskDollars = exact ? risks.reduce((total, risk) => total + (risk.riskDollars ?? 0), 0) : null;
+  const definedRisks = risks.filter((risk) => risk.protection === "FULL" || risk.protection === "PARTIAL");
+  const riskDollars = exact ? definedRisks.reduce((total, risk) => total + (risk.riskDollars ?? 0), 0) : null;
   const riskPctOfAccount = riskDollars !== null && validNumber(accountValue) && accountValue > 0 ? (riskDollars / accountValue) * 100 : null;
+  const positionStates = positions.map((position, index) => classifyPerpRisk(risks[index], classifyPerpTheme(position.displaySymbol)));
   return {
     riskDollars,
     riskPctOfAccount,
     exact,
     positionsWithProtectionGaps: risks.filter((risk) => risk.protection !== "FULL").length,
+    state: mostSevere([exact ? classifyAggregatePerpRisk(riskPctOfAccount) : "CRITICAL", ...positionStates]),
   };
+}
+
+export function formatStopAllocation(risk: PerpPositionRisk, positionSize: number): string {
+  if (!risk.stopLegs.length || !(positionSize > 0)) return "—";
+  if (risk.stopLegs.length === 1 && risk.protection === "FULL") return `$${risk.stopLegs[0].triggerPrice.toFixed(2)}`;
+  return risk.stopLegs.map((leg) => {
+    const share = (leg.quantity / positionSize) * 100;
+    const formatted = Number.isInteger(Number(share.toFixed(1))) ? share.toFixed(0) : share.toFixed(1);
+    return `$${leg.triggerPrice.toFixed(2)} × ${formatted}%`;
+  }).join(" · ");
+}
+
+export function totalDisplayedNotional(positions: HyperliquidPosition[]): number {
+  return positions.reduce((total, position) => total + (validNumber(position.positionValue) ? position.positionValue : 0), 0);
 }
 
 export function sortPerpPositions(
