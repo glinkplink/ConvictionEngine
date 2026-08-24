@@ -1,5 +1,25 @@
 import type { NormalizedObservation } from "../engine/evidence";
 
+export type EquityLocationObservation = {
+  symbol: "QQQ" | "SPY";
+  close: number;
+  sixMonthHigh: number;
+  sourceUrl: string;
+  observedAt: string;
+};
+
+export type FinraMonthlyFacts = {
+  referenceMonth: string;
+  debitBalanceUsd: number;
+  priorYearDebitBalanceUsd: number;
+  priorMonthDebitBalanceUsd?: number | null;
+  twoMonthsPriorDebitBalanceUsd?: number | null;
+  sourceUrl: string;
+  sourceDate: string;
+  qqq?: EquityLocationObservation | null;
+  spy?: EquityLocationObservation | null;
+};
+
 export type ManualEvidenceEntry = {
   id: string;
   signalId: number;
@@ -13,6 +33,7 @@ export type ManualEvidenceEntry = {
   reviewDate: string;
   notes: string;
   verificationStatus: "DRAFT" | "VERIFIED";
+  finraMonthly?: FinraMonthlyFacts;
 };
 
 export function normalizeManualEvidence(entry: ManualEvidenceEntry): NormalizedObservation<string> {

@@ -9,7 +9,7 @@ export type CollectorRegistryEntry = {
 };
 
 export const collectorRegistry: CollectorRegistryEntry[] = [
-  { signalId: 1, targetCadence: "Monthly", currentRefreshMethod: "Human verification", evidencePath: "HUMAN_VERIFIED", implementation: "FINRA release review" },
+  { signalId: 1, targetCadence: "Monthly · third week after month-end", currentRefreshMethod: "Human verification", evidencePath: "HUMAN_VERIFIED", implementation: "FINRA monthly template · official Margin Statistics" },
   { signalId: 2, targetCadence: "Daily close", currentRefreshMethod: "Manual refresh", evidencePath: "AUTOMATED", implementation: "FRED DEXJPUS + FRED VIXCLS (Cboe VIX close)" },
   { signalId: 3, targetCadence: "Daily", currentRefreshMethod: "Manual refresh", evidencePath: "PARTIAL", implementation: "FRED SOFR/SOFR25/SOFR99/TGCR/IORB + NY Fed SRF; DTCC fails and dealer/prime manual" },
   { signalId: 4, targetCadence: "Daily; Friday sequence freeze", currentRefreshMethod: "Manual refresh", evidencePath: "AUTOMATED", implementation: "Portable QQQ/SOXX OHLCV calculator" },

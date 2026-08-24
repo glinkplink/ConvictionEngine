@@ -73,7 +73,7 @@ const seedSignalRecords: Signal[] = [
     source: "FINRA Margin Statistics", source_url: urls.finra, freshness: "CURRENT", coverage: "FULL",
     threshold: "WATCH if margin >25% YoY while QQQ/SPY is within 3% of six-month high; forced-flow confirmer only after two monthly declines totaling ≥10% plus equity break.",
     status: "WATCH", state_vote: "0 actionable votes", explanation: "Vulnerability is high, but leverage alone cannot trigger an unwind state.",
-    cadence: "Monthly · issuer lag", fallback: "Last verified FINRA release; mark STALE after the canonical monthly window.", last_change: "+6.11% MoM",
+    cadence: "Monthly · FINRA third week after month-end", fallback: "Last verified FINRA release; mark STALE after the canonical monthly window.", last_change: "+6.11% MoM",
   },
   {
     signal_id: 2, name: "Yen / volatility", domain: "Fast funding",
