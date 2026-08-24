@@ -1,6 +1,10 @@
 import type { HyperliquidFill, HyperliquidOrder, HyperliquidPosition } from "@/data/hyperliquid";
 
-export type PerpTheme = "Crypto" | "Memory" | "Metals" | "AI / Compute" | "Energy" | "Other";
+/** Live-position / book risk policy version. Distinct from trading strategy version `ce-perps-v1`. */
+export const CE_PERP_LIVE_RISK_POLICY_VERSION = "ce-perps-live-risk-v1" as const;
+
+export type RecognizedPerpTheme = "Crypto" | "Memory" | "Metals" | "AI / Compute" | "Energy";
+export type PerpTheme = RecognizedPerpTheme | "UNCLASSIFIED";
 export type PerpRiskState = "NORMAL" | "ELEVATED" | "HIGH" | "CRITICAL";
 export type PerpProtection = "FULL" | "PARTIAL" | "UNPROTECTED" | "UNKNOWN";
 export type PerpSortKey = "value" | "pnl" | "roe" | "theme" | "risk";
@@ -9,12 +13,13 @@ export type PerpSortDirection = "asc" | "desc";
 export const CE_PERP_RISK_POLICY = {
   standard: { normalMaxPctOfAccount: 1, elevatedMaxPctOfAccount: 2, highMaxPctOfAccount: 4 },
   metals: { normalMaxPctOfAccount: 2, elevatedMaxPctOfAccount: 4, highMaxPctOfAccount: 6 },
-  aggregate: { normalMaxPctOfAccount: 10, elevatedMaxPctOfAccount: 15, highMaxPctOfAccount: 20 },
+  aggregate: { normalMaxPctOfAccount: 10, elevatedMaxPctOfAccount: 15, highMaxPctOfAccount: 25 },
+  theme: { normalMaxPctOfAccount: 5, elevatedMaxPctOfAccount: 8, highMaxPctOfAccount: 12 },
   coverage: { unprotectedMaxPct: 0, materiallyIncompleteMaxPct: 50, fullPct: 100 },
 } as const;
 
 /** One deterministic registry; normalized keys make namespaced HIP-3 symbols work unchanged. */
-const THEMES: Record<Exclude<PerpTheme, "Other">, ReadonlySet<string>> = {
+const THEMES: Record<RecognizedPerpTheme, ReadonlySet<string>> = {
   Crypto: new Set(["BTC", "ETH", "SOL", "BNB", "HYPE", "LIT", "JTO", "ENA", "XRP", "DOGE", "AVAX", "SUI", "LINK", "AAVE", "UNI", "ARB", "OP", "LTC", "BCH"]),
   Memory: new Set(["MU", "DRAM", "SNDK", "WDC", "STX", "SKHYNIX", "SKHX", "000660"]),
   Metals: new Set(["GOLD", "XAU", "SILVER", "XAG", "PAXG", "XAUT"]),
@@ -44,13 +49,68 @@ export type PerpPositionRisk = {
   stopLegs: Array<{ orderId: string; quantity: number; triggerPrice: number; expectedPnl: number; givebackFromMark: number; positionWide: boolean }>;
 };
 
+export type PerpThemeConcentration = {
+  theme: RecognizedPerpTheme;
+  positionCount: number;
+  riskDollars: number;
+  riskPctOfAccount: number | null;
+  positionNotional: number;
+  notionalPctOfAccount: number | null;
+  state: PerpRiskState;
+  symbols: string[];
+};
+
+export type PerpRiskPostureAction =
+  | "PROTECT NOW"
+  | "REDUCE RISK NOW"
+  | "REDUCE CONCENTRATION"
+  | "TAKE PROFITS / TIGHTEN PROTECTION"
+  | "REDUCE RISK"
+  | "HOLD RISK"
+  | "RISK CAPACITY AVAILABLE";
+
+export type PerpRiskPostureReason =
+  | "PROTECTION_GAP"
+  | "ACCOUNT_CRITICAL"
+  | "THEME_CRITICAL"
+  | "POSITION_CRITICAL"
+  | "ACCOUNT_HIGH"
+  | "THEME_HIGH"
+  | "POSITION_HIGH"
+  | "ACCOUNT_ELEVATED"
+  | "THEME_ELEVATED"
+  | "THEME_CLASSIFICATION_INCOMPLETE"
+  | "CAPACITY_AVAILABLE";
+
+export type PerpRiskPosture = {
+  action: PerpRiskPostureAction;
+  reason: PerpRiskPostureReason;
+  state: PerpRiskState;
+  symbol?: string;
+  theme?: RecognizedPerpTheme;
+  riskPctOfAccount?: number | null;
+  summary: string;
+};
+
 export type PerpPortfolioRisk = {
   riskDollars: number | null;
   riskPctOfAccount: number | null;
   lockedProfitDollars: number | null;
+  modeledStopBookPnl: number | null;
   exact: boolean;
   positionsWithProtectionGaps: number;
-  state: PerpRiskState;
+  accountRiskState: PerpRiskState;
+  worstPositionRiskState: PerpRiskState;
+  worstPositionRiskSymbol: string | null;
+  worstPositionRiskPctOfAccount: number | null;
+  themes: PerpThemeConcentration[];
+  worstThemeRiskState: PerpRiskState;
+  worstTheme: RecognizedPerpTheme | null;
+  worstThemeRiskPctOfAccount: number | null;
+  themeCoverageExact: boolean;
+  unclassifiedRiskPctOfAccount: number;
+  unclassifiedSymbols: string[];
+  posture: PerpRiskPosture;
 };
 
 function validNumber(value: number | null | undefined): value is number {
@@ -120,8 +180,12 @@ function stopOrders(position: HyperliquidPosition) {
 
 export function classifyPerpTheme(symbol: string): PerpTheme {
   const normalized = symbol.toUpperCase().trim().replace(/^.*:/, "").replace(/[^A-Z0-9]/g, "");
-  return (Object.keys(THEMES) as Array<Exclude<PerpTheme, "Other">>)
-    .find((theme) => THEMES[theme].has(normalized)) ?? "Other";
+  return (Object.keys(THEMES) as RecognizedPerpTheme[])
+    .find((theme) => THEMES[theme].has(normalized)) ?? "UNCLASSIFIED";
+}
+
+export function isRecognizedPerpTheme(theme: PerpTheme): theme is RecognizedPerpTheme {
+  return theme !== "UNCLASSIFIED";
 }
 
 export function calculatePerpPositionRisk(position: HyperliquidPosition, accountValue: number | null | undefined): PerpPositionRisk {
@@ -199,8 +263,176 @@ export function classifyAggregatePerpRisk(riskPctOfAccount: number | null): Perp
   return stateForPct(riskPctOfAccount, CE_PERP_RISK_POLICY.aggregate);
 }
 
+export function classifyThemePerpRisk(riskPctOfAccount: number | null): PerpRiskState {
+  return stateForPct(riskPctOfAccount, CE_PERP_RISK_POLICY.theme);
+}
+
 function mostSevere(states: PerpRiskState[]): PerpRiskState {
   return states.reduce((worst, state) => SEVERITY[state] > SEVERITY[worst] ? state : worst, "NORMAL");
+}
+
+function pctOfAccount(dollars: number, accountValue: number | null | undefined): number | null {
+  return validNumber(accountValue) && accountValue > 0 ? (dollars / accountValue) * 100 : null;
+}
+
+function hasMeaningfulProfitableExposure(
+  positions: HyperliquidPosition[],
+  risks: PerpPositionRisk[],
+  modeledStopBookPnl: number | null,
+): boolean {
+  if (modeledStopBookPnl !== null && modeledStopBookPnl > 0) return true;
+  if (positions.some((position) => validNumber(position.unrealizedPnl) && position.unrealizedPnl > 0)) return true;
+  return risks.some((risk) => risk.netPnlAtStops !== null && risk.netPnlAtStops > 0);
+}
+
+export function derivePerpRiskPosture(input: {
+  accountRiskState: PerpRiskState;
+  accountRiskPctOfAccount: number | null;
+  worstPositionRiskState: PerpRiskState;
+  worstPositionRiskSymbol: string | null;
+  worstPositionRiskPctOfAccount: number | null;
+  worstThemeRiskState: PerpRiskState;
+  worstTheme: RecognizedPerpTheme | null;
+  worstThemeRiskPctOfAccount: number | null;
+  positionsWithProtectionGaps: number;
+  exact: boolean;
+  themeCoverageExact: boolean;
+  hasProfitableExposure: boolean;
+}): PerpRiskPosture {
+  const {
+    accountRiskState, accountRiskPctOfAccount, worstPositionRiskState, worstPositionRiskSymbol,
+    worstPositionRiskPctOfAccount, worstThemeRiskState, worstTheme, worstThemeRiskPctOfAccount,
+    positionsWithProtectionGaps, exact, themeCoverageExact, hasProfitableExposure,
+  } = input;
+
+  if (positionsWithProtectionGaps > 0 || !exact) {
+    return {
+      action: "PROTECT NOW",
+      reason: "PROTECTION_GAP",
+      state: "CRITICAL",
+      symbol: worstPositionRiskSymbol ?? undefined,
+      summary: worstPositionRiskSymbol
+        ? `${worstPositionRiskSymbol} has incomplete stop coverage or unavailable stop data. Define protection before adding risk.`
+        : "One or more positions lack complete stop coverage or required stop data. Define protection before adding risk.",
+    };
+  }
+
+  if (accountRiskState === "CRITICAL") {
+    return {
+      action: "REDUCE RISK NOW",
+      reason: "ACCOUNT_CRITICAL",
+      state: "CRITICAL",
+      riskPctOfAccount: accountRiskPctOfAccount,
+      summary: accountRiskPctOfAccount !== null
+        ? `Book downside is ${accountRiskPctOfAccount.toFixed(1)}% AV, above the 25% account-critical threshold.`
+        : "Aggregate book downside cannot be treated as below the account-critical threshold.",
+    };
+  }
+
+  if (worstThemeRiskState === "CRITICAL" && worstTheme) {
+    return {
+      action: "REDUCE RISK NOW",
+      reason: "THEME_CRITICAL",
+      state: "CRITICAL",
+      theme: worstTheme,
+      riskPctOfAccount: worstThemeRiskPctOfAccount,
+      summary: worstThemeRiskPctOfAccount !== null
+        ? `${worstTheme} contributes ${worstThemeRiskPctOfAccount.toFixed(1)}% AV of defined downside, above the 12% theme limit.`
+        : `${worstTheme} theme concentration is above the critical theme limit.`,
+    };
+  }
+
+  if (worstPositionRiskState === "CRITICAL") {
+    return {
+      action: "REDUCE CONCENTRATION",
+      reason: "POSITION_CRITICAL",
+      state: "CRITICAL",
+      symbol: worstPositionRiskSymbol ?? undefined,
+      riskPctOfAccount: worstPositionRiskPctOfAccount,
+      summary: worstPositionRiskSymbol && worstPositionRiskPctOfAccount !== null
+        ? `${worstPositionRiskSymbol} exceeds the single-position risk budget at ${worstPositionRiskPctOfAccount.toFixed(1)}% AV. Total book risk remains below the account-critical threshold.`
+        : "A single position exceeds its risk budget while total book risk remains below the account-critical threshold.",
+    };
+  }
+
+  if (accountRiskState === "HIGH" || worstThemeRiskState === "HIGH") {
+    if (hasProfitableExposure) {
+      const binding = accountRiskState === "HIGH"
+        ? { reason: "ACCOUNT_HIGH" as const, riskPctOfAccount: accountRiskPctOfAccount, detail: accountRiskPctOfAccount !== null ? `Book downside is ${accountRiskPctOfAccount.toFixed(1)}% AV.` : "Book downside is HIGH." }
+        : { reason: "THEME_HIGH" as const, riskPctOfAccount: worstThemeRiskPctOfAccount, detail: worstTheme && worstThemeRiskPctOfAccount !== null ? `${worstTheme} theme downside is ${worstThemeRiskPctOfAccount.toFixed(1)}% AV.` : "A recognized theme is HIGH." };
+      return {
+        action: "TAKE PROFITS / TIGHTEN PROTECTION",
+        reason: binding.reason,
+        state: "HIGH",
+        theme: accountRiskState === "HIGH" ? undefined : worstTheme ?? undefined,
+        riskPctOfAccount: binding.riskPctOfAccount,
+        summary: `${binding.detail} Preserve upside, but reduce open giveback before adding more risk.`,
+      };
+    }
+    return {
+      action: "REDUCE RISK",
+      reason: accountRiskState === "HIGH" ? "ACCOUNT_HIGH" : "THEME_HIGH",
+      state: "HIGH",
+      theme: accountRiskState === "HIGH" ? undefined : worstTheme ?? undefined,
+      riskPctOfAccount: accountRiskState === "HIGH" ? accountRiskPctOfAccount : worstThemeRiskPctOfAccount,
+      summary: accountRiskState === "HIGH"
+        ? "Book downside is HIGH and there is no meaningful profitable exposure to harvest. Reduce open risk."
+        : `${worstTheme ?? "Theme"} concentration is HIGH without meaningful profits to take. Reduce open risk.`,
+    };
+  }
+
+  if (
+    accountRiskState === "ELEVATED"
+    || worstThemeRiskState === "ELEVATED"
+    || worstPositionRiskState === "HIGH"
+    || worstPositionRiskState === "ELEVATED"
+  ) {
+    return {
+      action: "HOLD RISK",
+      reason: accountRiskState === "ELEVATED" ? "ACCOUNT_ELEVATED"
+        : worstThemeRiskState === "ELEVATED" ? "THEME_ELEVATED"
+          : "POSITION_HIGH",
+      state: mostSevere([accountRiskState, worstThemeRiskState, worstPositionRiskState]),
+      symbol: worstPositionRiskState === "HIGH" || worstPositionRiskState === "ELEVATED" ? worstPositionRiskSymbol ?? undefined : undefined,
+      theme: worstThemeRiskState === "ELEVATED" ? worstTheme ?? undefined : undefined,
+      riskPctOfAccount: accountRiskState === "ELEVATED" ? accountRiskPctOfAccount
+        : worstThemeRiskState === "ELEVATED" ? worstThemeRiskPctOfAccount
+          : worstPositionRiskPctOfAccount,
+      summary: "Current exposure is acceptable but elevated. New risk should come only from a materially better setup and should not increase the stressed theme.",
+    };
+  }
+
+  if (!themeCoverageExact) {
+    return {
+      action: "HOLD RISK",
+      reason: "THEME_CLASSIFICATION_INCOMPLETE",
+      state: "NORMAL",
+      summary: "Material downside remains in unclassified symbols. Theme concentration is incomplete, so capacity is not confirmed.",
+    };
+  }
+
+  if (
+    accountRiskState === "NORMAL"
+    && worstThemeRiskState === "NORMAL"
+    && worstPositionRiskState === "NORMAL"
+    && positionsWithProtectionGaps === 0
+    && exact
+    && themeCoverageExact
+  ) {
+    return {
+      action: "RISK CAPACITY AVAILABLE",
+      reason: "CAPACITY_AVAILABLE",
+      state: "NORMAL",
+      summary: "The book has room for selective new risk. An add still requires an independently valid setup, entry, invalidation, and acceptable incremental risk.",
+    };
+  }
+
+  return {
+    action: "HOLD RISK",
+    reason: "THEME_CLASSIFICATION_INCOMPLETE",
+    state: mostSevere([accountRiskState, worstThemeRiskState, worstPositionRiskState]),
+    summary: "Current measurable risk does not support a capacity conclusion.",
+  };
 }
 
 export function calculatePerpPortfolioRisk(
@@ -212,15 +444,128 @@ export function calculatePerpPortfolioRisk(
   const defined = risks.filter((risk) => risk.protection === "FULL" || risk.protection === "PARTIAL");
   const exact = risks.every((risk) => (risk.protection === "FULL" || risk.protection === "PARTIAL")
     && !risk.hasUnavailableStopData && risk.netPnlAtStops !== null);
+  const fullyCoveredExact = risks.every((risk) => risk.protection === "FULL" && !risk.hasUnavailableStopData && risk.netPnlAtStops !== null);
   const riskDollars = exact ? defined.reduce((total, risk) => total + Math.max(0, -(risk.netPnlAtStops ?? 0)), 0) : null;
   const lockedProfitDollars = defined.filter((risk) => risk.protection === "FULL" && risk.netPnlAtStops !== null)
     .reduce((total, risk) => total + Math.max(0, risk.netPnlAtStops ?? 0), 0);
-  const riskPctOfAccount = riskDollars !== null && validNumber(accountValue) && accountValue > 0 ? (riskDollars / accountValue) * 100 : null;
-  const positionStates = positions.map((position, index) => classifyPerpRisk(risks[index], classifyPerpTheme(position.displaySymbol)));
+  const modeledStopBookPnl = fullyCoveredExact
+    ? risks.reduce((total, risk) => total + (risk.netPnlAtStops ?? 0), 0)
+    : null;
+  const riskPctOfAccount = riskDollars !== null ? pctOfAccount(riskDollars, accountValue) : null;
+  const accountRiskState = classifyAggregatePerpRisk(riskPctOfAccount);
+
+  const positionRows = positions.map((position, index) => {
+    const theme = classifyPerpTheme(position.displaySymbol);
+    const risk = risks[index];
+    const state = classifyPerpRisk(risk, theme);
+    return { position, risk, theme, state };
+  });
+
+  let worstPositionRiskState: PerpRiskState = "NORMAL";
+  let worstPositionRiskSymbol: string | null = null;
+  let worstPositionRiskPctOfAccount: number | null = null;
+  for (const row of positionRows) {
+    if (SEVERITY[row.state] > SEVERITY[worstPositionRiskState]
+      || (row.state === worstPositionRiskState && (row.risk.riskPctOfAccount ?? -1) > (worstPositionRiskPctOfAccount ?? -1))) {
+      worstPositionRiskState = row.state;
+      worstPositionRiskSymbol = row.position.displaySymbol;
+      worstPositionRiskPctOfAccount = row.risk.riskPctOfAccount;
+    }
+  }
+
+  const themeBuckets = new Map<RecognizedPerpTheme, {
+    symbols: string[];
+    riskDollars: number;
+    positionNotional: number;
+  }>();
+  const unclassifiedSymbols: string[] = [];
+  let unclassifiedRiskDollars = 0;
+  for (const row of positionRows) {
+    const notional = validNumber(row.position.positionValue) ? row.position.positionValue : 0;
+    const downside = row.risk.riskDollars ?? 0;
+    if (!isRecognizedPerpTheme(row.theme)) {
+      unclassifiedSymbols.push(row.position.displaySymbol);
+      unclassifiedRiskDollars += downside;
+      continue;
+    }
+    const bucket = themeBuckets.get(row.theme) ?? { symbols: [], riskDollars: 0, positionNotional: 0 };
+    bucket.symbols.push(row.position.displaySymbol);
+    bucket.riskDollars += downside;
+    bucket.positionNotional += notional;
+    themeBuckets.set(row.theme, bucket);
+  }
+
+  const themes: PerpThemeConcentration[] = [...themeBuckets.entries()]
+    .map(([theme, bucket]) => {
+      const riskPct = pctOfAccount(bucket.riskDollars, accountValue);
+      return {
+        theme,
+        positionCount: bucket.symbols.length,
+        riskDollars: bucket.riskDollars,
+        riskPctOfAccount: riskPct,
+        positionNotional: bucket.positionNotional,
+        notionalPctOfAccount: pctOfAccount(bucket.positionNotional, accountValue),
+        state: classifyThemePerpRisk(riskPct),
+        symbols: bucket.symbols.slice().sort((left, right) => left.localeCompare(right)),
+      };
+    })
+    .sort((left, right) => {
+      const severity = SEVERITY[right.state] - SEVERITY[left.state];
+      if (severity !== 0) return severity;
+      return (right.riskPctOfAccount ?? 0) - (left.riskPctOfAccount ?? 0);
+    });
+
+  let worstThemeRiskState: PerpRiskState = "NORMAL";
+  let worstTheme: RecognizedPerpTheme | null = null;
+  let worstThemeRiskPctOfAccount: number | null = null;
+  for (const theme of themes) {
+    if (SEVERITY[theme.state] > SEVERITY[worstThemeRiskState]
+      || (theme.state === worstThemeRiskState && (theme.riskPctOfAccount ?? -1) > (worstThemeRiskPctOfAccount ?? -1))) {
+      worstThemeRiskState = theme.state;
+      worstTheme = theme.theme;
+      worstThemeRiskPctOfAccount = theme.riskPctOfAccount;
+    }
+  }
+
+  const unclassifiedRiskPctOfAccount = pctOfAccount(unclassifiedRiskDollars, accountValue) ?? 0;
+  // Material downside in unclassified symbols blocks “theme concentration fully known.”
+  const themeCoverageExact = unclassifiedRiskDollars <= 0;
+
+  const positionsWithProtectionGaps = risks.filter((risk) => risk.protection !== "FULL").length;
+  const posture = derivePerpRiskPosture({
+    accountRiskState,
+    accountRiskPctOfAccount: riskPctOfAccount,
+    worstPositionRiskState,
+    worstPositionRiskSymbol,
+    worstPositionRiskPctOfAccount,
+    worstThemeRiskState,
+    worstTheme,
+    worstThemeRiskPctOfAccount,
+    positionsWithProtectionGaps,
+    exact,
+    themeCoverageExact,
+    hasProfitableExposure: hasMeaningfulProfitableExposure(positions, risks, modeledStopBookPnl),
+  });
+
   return {
-    riskDollars, riskPctOfAccount, lockedProfitDollars, exact,
-    positionsWithProtectionGaps: risks.filter((risk) => risk.protection !== "FULL").length,
-    state: mostSevere([exact ? classifyAggregatePerpRisk(riskPctOfAccount) : "CRITICAL", ...positionStates]),
+    riskDollars,
+    riskPctOfAccount,
+    lockedProfitDollars,
+    modeledStopBookPnl,
+    exact,
+    positionsWithProtectionGaps,
+    accountRiskState,
+    worstPositionRiskState,
+    worstPositionRiskSymbol,
+    worstPositionRiskPctOfAccount,
+    themes,
+    worstThemeRiskState,
+    worstTheme,
+    worstThemeRiskPctOfAccount,
+    themeCoverageExact,
+    unclassifiedRiskPctOfAccount,
+    unclassifiedSymbols: unclassifiedSymbols.slice().sort((left, right) => left.localeCompare(right)),
+    posture,
   };
 }
 

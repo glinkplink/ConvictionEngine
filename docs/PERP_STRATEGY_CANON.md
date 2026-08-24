@@ -427,9 +427,115 @@ book risk after add
 
 If a required risk figure cannot be computed, the action is `MANUAL REVIEW`, not a guessed size.
 
-Maximum values for entry-attempt, campaign, and book risk are **OPEN POLICY QUESTIONS**. They must be configurable when adopted. They are not silently filled with 1% or 2%.
+Maximum values for **entry-attempt risk** and **campaign risk** remain **OPEN POLICY QUESTIONS** (see OPQ-1 / OPQ-2). They are not silently filled with 1% or 2%.
 
 Operating Model research ranges (10–15% strategic leader, 2–7% satellite, 35–50% correlated-cluster) are explicitly **not personalized capital policy** and are **not** adopted as perp limits.
+
+Live position / book monitoring thresholds are adopted separately in **§15A** under policy version `ce-perps-live-risk-v1`. That version does **not** rewrite historical `ce-perps-v1` trade reviews or replays.
+
+---
+
+## 15A. Adopted live position and book risk policy (`ce-perps-live-risk-v1`)
+
+**Adopted:** 2026-08-24  
+**Policy version:** `ce-perps-live-risk-v1`  
+**Scope:** Current live-position risk, current book downside at stops, correlated theme concentration, and deterministic risk-posture labels on the Perps risk surface.
+
+This section does **not** resolve entry-attempt sizing (OPQ-1), campaign-risk caps (OPQ-2), macro→risk mapping (OPQ-12), or ADD NOW veto wiring beyond naming measurable live-risk facts. Historical reviews/replays produced under `ce-perps-v1` / `ce-perps-v1-open-policy` must continue to treat those as `POLICY OPEN` unless recomputed under a later strategy version.
+
+### Separate risk objects
+
+These answers must remain distinct:
+
+| Object | Question |
+|---|---|
+| **Gross downside / downside at stops** | How much can the whole book lose at active stops? |
+| **Protected / locked profit** | How much positive stop-book P&L is already defined? |
+| **Modeled stop-book outcome** | Sum of `netPnlAtStops` when the stop book is fully covered and exactly calculable |
+| **Account risk** | Severity of aggregate defined book downside only |
+| **Position concentration** | Worst single-position defined downside vs single-position thresholds |
+| **Theme concentration** | Worst recognized correlated-theme defined downside vs theme thresholds |
+| **Risk posture** | Deterministic suggested action from the facts above |
+
+Protected profit and a positive modeled stop-book outcome **do not** erase account, position, or theme concentration severity. Gross downside remains gross.
+
+### Single-position thresholds (unchanged)
+
+**Standard positions**
+
+```text
+NORMAL      <= 1% AV risk-to-stop
+ELEVATED    >1% to 2%
+HIGH        >2% to 4%
+CRITICAL    >4%
+```
+
+**Metals positions**
+
+```text
+NORMAL      <= 2% AV
+ELEVATED    >2% to 4%
+HIGH        >4% to 6%
+CRITICAL    >6%
+```
+
+### Aggregate book-risk thresholds
+
+```text
+NORMAL      <= 10% AV
+ELEVATED    >10% to 15%
+HIGH        >15% to 25%
+CRITICAL    >25%
+```
+
+`HIGH` (15–25% defined book downside) is intentionally tolerated for this aggressive tactical sleeve. `CRITICAL` is reserved for genuinely extreme book-level loss exposure.
+
+Account risk is derived **only** from aggregate defined book downside. A single-position `CRITICAL` must not rewrite account risk to `CRITICAL`.
+
+### Theme concentration
+
+Severity uses **defined downside risk-to-stop as % of account value**, aggregated from the same reconciled position-risk objects used for single-position risk. Notional is secondary context only.
+
+Recognized themes come from the explicit deterministic registry (Crypto, Memory, Metals, AI / Compute, Energy). Unmapped symbols are `UNCLASSIFIED`.
+
+Do **not** treat all unclassified symbols as one correlated `Other` theme.
+
+```text
+NORMAL      <= 5% AV
+ELEVATED    >5% to 8%
+HIGH        >8% to 12%
+CRITICAL    >12%
+```
+
+No special relaxed metals theme threshold in this version. Metals already receive wider individual-position allowances; correlated metal exposure remains one theme bet.
+
+Material unclassified downside prevents claiming that theme concentration is fully known and blocks `RISK CAPACITY AVAILABLE`. Zero-risk / protected-profit unclassified artifacts do not poison coverage.
+
+### Modeled stop-book outcome
+
+When every relevant live position is fully covered and stop outcomes are exactly calculable:
+
+```text
+modeledStopBookPnl = sum(netPnlAtStops)
+```
+
+Otherwise show unavailable. Do not manufacture a floor from partial data. Fees, future funding, slippage, gaps, and execution differences remain excluded/unknown.
+
+### Deterministic risk posture (not a market signal)
+
+Posture answers portfolio-risk facts only. It must not recommend buys, longs, or market direction.
+
+Precedence:
+
+1. `PROTECT NOW` — unprotected / unknown / incomplete stop data
+2. `REDUCE RISK NOW` — account `CRITICAL` (>25% AV) or recognized theme `CRITICAL` (>12% AV)
+3. `REDUCE CONCENTRATION` — position `CRITICAL` while account/themes are below critical
+4. `TAKE PROFITS / TIGHTEN PROTECTION` — account or theme `HIGH` **and** meaningful profitable exposure exists
+5. `REDUCE RISK` — account or theme `HIGH` without meaningful profits to harvest
+6. `HOLD RISK` — elevated/high-but-subcritical pressure, or incomplete theme classification
+7. `RISK CAPACITY AVAILABLE` — all account/theme/position states `NORMAL`, protection complete, calculations exact, theme classification complete
+
+`RISK CAPACITY AVAILABLE` is permission for selective new risk only. An add still requires an independently valid setup, entry, invalidation, and acceptable incremental risk under the strategy engine. Capacity alone never authorizes averaging down.
 
 ---
 
@@ -757,6 +863,7 @@ Changelog for this version:
 | Date | Change |
 |---|---|
 | 2026-08-22 | Initial Canon. Encodes aggressive tactical compounding policy; leaves numeric risk/structure thresholds open. |
+| 2026-08-24 | Adopted live position/book/theme risk monitoring as `ce-perps-live-risk-v1` (§15A). Does not change historical `ce-perps-v1` review grading of still-open entry/campaign OPQs. |
 
 ---
 
@@ -800,15 +907,15 @@ Do not resolve these by importing generic best practices. Each needs an explicit
 
 ### OPQ-3 — Maximum total book risk
 
-**Decision needed:** Maximum aggregate open risk-to-stop across campaigns.  
+**Partial adoption (2026-08-24):** Live monitoring severity for aggregate defined downside uses §15A (`NORMAL ≤10%`, `ELEVATED ≤15%`, `HIGH ≤25%`, `CRITICAL >25%`) under `ce-perps-live-risk-v1`.  
+**Still open:** Whether those same caps hard-block `ADD NOW` / entry sizing, and how campaign-level book risk interacts with live position risk.  
 **Controls:** `HOLD / ADD BLOCKED` versus `ADD NOW` when several campaigns are live.  
-**Plausible options:** (a) sum of position risk; (b) correlated-cluster stress; (c) both, with cluster dominating.
+**Plausible remaining options:** (a) monitoring-only labels until entry engine exists; (b) hard veto at CRITICAL; (c) hard veto at HIGH.
 
 ### OPQ-4 — Correlation / concentration limits
 
-**Decision needed:** When two campaigns count as one risk (e.g. SOL + ETH, or BTC + BTC-beta alts).  
-**Controls:** Book veto; whether “diversified perps” are real.  
-**Plausible options:** (a) per-asset only until later; (b) named beta clusters; (c) simple count/notional concentration caps.
+**Partial adoption (2026-08-24):** Live theme concentration uses the deterministic theme registry and §15A theme thresholds (`NORMAL ≤5%`, `ELEVATED ≤8%`, `HIGH ≤12%`, `CRITICAL >12%`). Unclassified symbols are not treated as one correlated theme.  
+**Still open:** Whether theme CRITICAL hard-blocks adds; whether additional beta clusters beyond the registry are required; entry-time concentration veto wiring.
 
 ### OPQ-5 — HTF score classification thresholds
 
