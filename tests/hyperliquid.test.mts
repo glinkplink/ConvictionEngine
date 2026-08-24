@@ -144,6 +144,26 @@ test("does not attach one account's stops to the same symbol on another account"
   assert.equal(subSol.orders.some((order) => order.id === "1"), false);
 });
 
+test("maps already-signed cumFunding.sinceOpen to Hyperliquid UI trader-P&L sign", async () => {
+  const states = structuredClone(fixture.states);
+  // API positive = trader paid funding; API negative = trader received funding.
+  states["master:standard"].assetPositions[0].position.cumFunding = { allTime: "1.25", sinceOpen: "0.12" };
+  states["master:standard"].assetPositions[1].position.cumFunding = { allTime: "-0.50", sinceOpen: "-0.40" };
+  const fetchSigned = async (_input: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.type === "clearinghouseState") return new Response(JSON.stringify(states[stateKey(body.user, body.dex)]));
+    return fixtureFetch()(_input, init);
+  };
+  const snapshot = await new HyperliquidClient(fetchSigned).getAccountSnapshot(fixture.master);
+  const paid = snapshot.positions.find((position) => position.marketId === "SOL")!;
+  const received = snapshot.positions.find((position) => position.marketId === "ETH")!;
+
+  assert.equal(paid.fundingSinceOpen, -0.12);
+  assert.equal(paid.fundingAllTime, -1.25);
+  assert.equal(received.fundingSinceOpen, 0.40);
+  assert.equal(received.fundingAllTime, 0.50);
+});
+
 test("Hyperliquid totalNtlPos can differ from displayed position values, so exposure uses the table's notionals", async () => {
   const snapshot = await new HyperliquidClient(fixtureFetch()).getAccountSnapshot(fixture.master);
   const displayed = snapshot.positions.reduce((total, position) => total + (position.positionValue ?? 0), 0);

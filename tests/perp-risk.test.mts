@@ -162,8 +162,18 @@ test("displayed total exposure equals the sum of position values", () => {
   assert.equal(totalDisplayedNotional([position({ positionValue: 220 }), position({ id: "ETH", positionValue: 320 })]), 540);
 });
 
+test("net-at-stops excludes funding so a sign flip cannot change stop simulation", () => {
+  const orders = [stop("core", 90, 2)];
+  const without = calculatePerpPositionRisk(position({ fundingSinceOpen: null, orders }), 1_000);
+  const paid = calculatePerpPositionRisk(position({ fundingSinceOpen: -0.12, orders }), 1_000);
+  const received = calculatePerpPositionRisk(position({ fundingSinceOpen: 0.12, orders }), 1_000);
+  assert.equal(without.netPnlAtStops, paid.netPnlAtStops);
+  assert.equal(without.netPnlAtStops, received.netPnlAtStops);
+});
+
 test("Perps table preserves Hyperliquid column order and explicit aggregate labels", () => {
   const dashboard = readFileSync(new URL("../components/Dashboard.tsx", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
   const headers = ["Market", "Size", "Position Value", "Entry Price", "Mark Price", "Liq. Price", "Margin", "Funding", "TP/SL", "Theme", "Risk"];
   let cursor = 0;
   for (const header of headers) {
@@ -178,4 +188,7 @@ test("Perps table preserves Hyperliquid column order and explicit aggregate labe
   assert.match(dashboard, /Protection gaps:/);
   assert.match(dashboard, /Overall state:/);
   assert.match(dashboard, /excludes fees, funding, and slippage/);
+  assert.match(css, /\.hyperliquid-positions thead th\{[^}]*text-align:center/);
+  assert.match(css, /\.hyperliquid-positions thead \.table-sort\{[^}]*justify-content:center/);
+  assert.match(css, /\.hyperliquid-positions thead \.dual-table-sort\{[^}]*justify-content:center/);
 });

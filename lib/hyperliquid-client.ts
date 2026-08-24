@@ -232,6 +232,13 @@ function percentage(value: number | null, total: number | null): number | null {
   return (value / total) * 100;
 }
 
+function traderPnlFromCumFunding(apiValue: number | null): number | null {
+  // Hyperliquid's cumFunding is already signed, but as amount paid by the trader
+  // (positive = paid). Negate so stored/displayed values match the UI P&L sign
+  // (paid negative, received positive).
+  return apiValue === null ? null : -apiValue;
+}
+
 function normalizePosition({ raw, account, dex, accountValue, context, orders, fills }: {
   raw: RecordValue; account: HyperliquidAccount; dex: string; accountValue: number | null; context: HyperliquidMarketContext | undefined; orders: HyperliquidOrder[]; fills: HyperliquidFill[];
 }): HyperliquidPosition | null {
@@ -250,8 +257,8 @@ function normalizePosition({ raw, account, dex, accountValue, context, orders, f
     coin, displaySymbol: displaySymbol(coin), side: positionSide, size: Math.abs(size), entryPrice: numberOrNull(raw.entryPx), markPrice: mark,
     positionValue: numberOrNull(raw.positionValue), unrealizedPnl, returnOnEquity: numberOrNull(raw.returnOnEquity),
     leverage: leverageRecord ? numberOrNull(leverageRecord.value) : null, marginMode: leverageRecord ? stringOrNull(leverageRecord.type) : null,
-    marginUsed: numberOrNull(raw.marginUsed), liquidationPrice: liquidation, fundingSinceOpen: funding ? numberOrNull(funding.sinceOpen) : null,
-    fundingAllTime: funding ? numberOrNull(funding.allTime) : null, funding: context?.funding ?? null, openInterest: context?.openInterest ?? null,
+    marginUsed: numberOrNull(raw.marginUsed), liquidationPrice: liquidation, fundingSinceOpen: traderPnlFromCumFunding(funding ? numberOrNull(funding.sinceOpen) : null),
+    fundingAllTime: traderPnlFromCumFunding(funding ? numberOrNull(funding.allTime) : null), funding: context?.funding ?? null, openInterest: context?.openInterest ?? null,
     previousDayPrice: context?.previousDayPrice ?? null, dayNotionalVolume: context?.dayNotionalVolume ?? null,
     distanceToLiquidationPct: distanceToLiquidation(positionSide, mark, liquidation),
     notionalToAccountValuePct: percentage(numberOrNull(raw.positionValue), accountValue), unrealizedPnlToAccountValuePct: percentage(unrealizedPnl, accountValue),

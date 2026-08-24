@@ -97,6 +97,7 @@ export type HyperliquidPosition = {
   marginMode: string | null;
   marginUsed: number | null;
   liquidationPrice: number | null;
+  /** Trader P&L from funding since open; matches Hyperliquid UI (paid negative, received positive). */
   fundingSinceOpen: number | null;
   fundingAllTime: number | null;
   funding: number | null;
