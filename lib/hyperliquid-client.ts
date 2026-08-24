@@ -254,6 +254,7 @@ function normalizePosition({ raw, account, dex, accountValue, context, orders, f
     previousDayPrice: context?.previousDayPrice ?? null, dayNotionalVolume: context?.dayNotionalVolume ?? null,
     distanceToLiquidationPct: distanceToLiquidation(positionSide, mark, liquidation),
     notionalToAccountValuePct: percentage(numberOrNull(raw.positionValue), accountValue), unrealizedPnlToAccountValuePct: percentage(unrealizedPnl, accountValue),
+    // Orders are already scoped to this Hyperliquid account + DEX; match the market, never symbol alone.
     orders: orders.filter((order) => order.marketId === id), recentFills: fills.filter((fill) => fill.marketId === id).slice(0, 8),
   };
 }
