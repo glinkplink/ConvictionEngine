@@ -48,7 +48,9 @@ export default defineConfig(async () => {
   return {
     server: {
       host: "0.0.0.0",
-      allowedHosts: ["terminal.local"],
+      port: 3000,
+      strictPort: true,
+      allowedHosts: ["terminal.local", "theimp", "TheImp"],
       ...(isCodexSeatbeltSandbox
         ? { watch: { useFsEvents: false, usePolling: true } }
         : {}),

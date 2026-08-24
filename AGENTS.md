@@ -139,6 +139,7 @@ Writable project-scoped paths during install/build use `scripts/sites-env.sh` an
 | Persistence mode | `CE_PERSISTENCE=sqlite` (default when unset) |
 | Dev command | `npm run dev:local` (binds `0.0.0.0`, Tailscale-accessible) |
 | Prod command | `npm run build:local` then `npm run start:local` (binds `0.0.0.0`) |
+| Always-on (TheImp) | User systemd unit `conviction-engine.service` on port 3000 (`http://theimp:3000/`). Linger enabled. Rebuild then `systemctl --user restart conviction-engine`. Do not run `dev:local` while the service owns port 3000. |
 
 The native local path uses `better-sqlite3` behind `db/snapshots-store.ts` and `db/app-state-store.ts`. On first database open, the server logs the resolved SQLite path. Snapshot seeding happens only when the database is genuinely empty (first `GET /api/snapshots`); existing rows are never replaced on startup. Application state (SWVXX %, manual positions, manual evidence) is authoritative on the server; browser `localStorage` keys are legacy migration/backup only (see `docs/BROWSER_STATE_MIGRATION.md`).
 
