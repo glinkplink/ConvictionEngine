@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { HyperliquidPosition } from "../data/hyperliquid.ts";
 import {
@@ -123,4 +124,11 @@ test("classifies themes and sorts local table rows by value, P&L, theme, and cal
   assert.deepEqual(sortPerpPositions([lowRisk, highRisk], risks, "upnl", "asc").map((item) => item.id), ["NVDA", "BTC"]);
   assert.deepEqual(sortPerpPositions([lowRisk, highRisk], risks, "theme", "asc").map((item) => item.id), ["NVDA", "BTC"]);
   assert.deepEqual(sortPerpPositions([lowRisk, highRisk], risks, "risk", "desc").map((item) => item.id), ["NVDA", "BTC"]);
+});
+
+test("uses each position account's equity for per-position risk percentages", () => {
+  const dashboard = readFileSync(new URL("../components/Dashboard.tsx", import.meta.url), "utf8");
+
+  assert.match(dashboard, /new Map\(accountSummaries\.map\(\(summary\) => \[summary\.accountId, summary\.accountValue\]\)\)/);
+  assert.match(dashboard, /calculatePerpPositionRisk\(position, accountEquityById\.get\(position\.accountId\) \?\? null\)/);
 });

@@ -292,7 +292,8 @@ function PerpsView({ data, status, error, refreshing, onRefresh, onConnect }: { 
     const native = snapshot.accountStates.find((state) => state.accountId === account.id && !state.dex);
     return { accountId: account.id, accountValue: native?.accountValue ?? 0, totalNotional: native?.totalNotional ?? 0, totalMarginUsed: native?.totalMarginUsed ?? 0, withdrawable: native?.withdrawable ?? 0, openPositions: snapshot.positions.filter((position) => position.accountId === account.id).length };
   });
-  const risks = new Map(snapshot.positions.map((position) => [position.id, calculatePerpPositionRisk(position, snapshot.overview.accountValue)]));
+  const accountEquityById = new Map(accountSummaries.map((summary) => [summary.accountId, summary.accountValue]));
+  const risks = new Map(snapshot.positions.map((position) => [position.id, calculatePerpPositionRisk(position, accountEquityById.get(position.accountId) ?? null)]));
   const portfolioRisk = calculatePerpPortfolioRisk(snapshot.positions, snapshot.overview.accountValue);
   const positions = sortPerpPositions(snapshot.positions, risks, sortKey, sortDirection);
   const aggregateState = portfolioRisk.exact ? classifyAggregatePerpRisk(portfolioRisk.riskPctOfAccount) : null;
