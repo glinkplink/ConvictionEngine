@@ -151,7 +151,6 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
       label: item.label,
       observed_at: result.value.observedAt,
       checked_at: result.value.checkedAt,
-      released_at: result.value.releasedAt,
       expires_at: expiresAt(result.value.observedAt, signal.cadence),
       source_url: result.value.sourceUrl,
       payload: {
