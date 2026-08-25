@@ -168,6 +168,63 @@ export function PortfolioPositionDetail({
   </div>;
 }
 
+function valueOf(positions: PortfolioPositionRecord[]) {
+  return positions.reduce((sum, position) => sum + (position.marketValue ?? 0), 0);
+}
+
+function allocationOf(value: number, nav: number | null | undefined) {
+  return nav && nav > 0 ? (value / nav) * 100 : null;
+}
+
+function allocationLabel(value: number | null | undefined) {
+  return value === null || value === undefined || !Number.isFinite(value) ? "—" : `${value.toFixed(1)}%`;
+}
+
+function pnlTone(value: number | null | undefined) {
+  if (value === null || value === undefined || value === 0) return "text-muted";
+  return value > 0 ? "text-green" : "text-red";
+}
+
+function IraHoldingsSection({
+  eyebrow,
+  title,
+  positions,
+  nav,
+  onSelectPosition,
+}: {
+  eyebrow: string;
+  title: string;
+  positions: PortfolioPositionRecord[];
+  nav: number | null | undefined;
+  onSelectPosition: (position: PortfolioPositionRecord) => void;
+}) {
+  const marketValue = valueOf(positions);
+  const unrealizedPnl = positions.reduce((sum, position) => sum + (position.unrealizedPnl ?? 0), 0);
+
+  return <section className="ira-holdings-section">
+    <header className="ira-section-heading">
+      <div><span className="eyebrow">{eyebrow}</span><h2>{title}</h2></div>
+      <dl>
+        <div><dt>Positions</dt><dd>{positions.length}</dd></div>
+        <div><dt>Market value</dt><dd>{money(marketValue)}</dd></div>
+        <div><dt>Unrealized P / L</dt><dd className={pnlTone(unrealizedPnl)}>{money(unrealizedPnl)}</dd></div>
+        <div><dt>Allocation</dt><dd>{allocationLabel(allocationOf(marketValue, nav))}</dd></div>
+      </dl>
+    </header>
+    <div className="matrix-wrap ira-matrix-wrap"><table className="matrix decision-table ira-holdings-table"><thead><tr><th>Asset</th><th>Instrument</th><th>Quantity</th><th>Mark</th><th>Market value</th><th>Total return</th><th>Allocation</th></tr></thead><tbody>
+      {positions.length > 0 ? positions.map((position) => <tr key={position.id} tabIndex={0} onClick={() => onSelectPosition(position)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onSelectPosition(position); } }}>
+        <td><strong>{position.assetKey}</strong><small>{position.description || position.underlying || "Brokerage position"}</small></td>
+        <td><strong>{position.displayInstrument}</strong><small>{position.instrumentType === "option" && position.expiration ? `Expires ${new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(new Date(`${position.expiration}T00:00:00Z`))}` : position.instrumentType === "etf" ? "ETF / closed-end fund" : position.instrumentType === "cash" ? "Cash reserve" : "Equity"}</small></td>
+        <td>{position.quantity}</td>
+        <td>{money(position.currentPrice)}</td>
+        <td><strong>{money(position.marketValue)}</strong></td>
+        <td className={pnlTone(position.unrealizedPnl)}><strong>{money(position.unrealizedPnl)}</strong><small>{pct(position.unrealizedPnlPct)}</small></td>
+        <td>{allocationLabel(allocationOf(position.marketValue ?? 0, nav))}</td>
+      </tr>) : <tr className="ira-empty-row"><td colSpan={7}>No positions in this section.</td></tr>}
+    </tbody></table></div>
+  </section>;
+}
+
 export function IraPortfolioView({
   portfolio,
   portfolioStatus,
@@ -192,9 +249,23 @@ export function IraPortfolioView({
   const mode = iraViewMode(portfolioStatus, portfolio, loadError);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const positions = portfolio?.positions ?? [];
-  const optionsValue = positions.filter((p) => p.instrumentType === "option").reduce((sum, p) => sum + (p.marketValue ?? 0), 0);
-  const equitiesValue = positions.filter((p) => p.instrumentType === "equity" || p.instrumentType === "etf").reduce((sum, p) => sum + (p.marketValue ?? 0), 0);
-  const swvxx = positions.find((p) => p.assetKey === "SWVXX");
+  const equities = positions.filter((position) => position.instrumentType === "equity");
+  const funds = positions.filter((position) => position.instrumentType === "etf");
+  const options = positions.filter((position) => position.instrumentType === "option");
+  const cash = positions.filter((position) => position.instrumentType === "cash");
+  const brokerageNav = portfolio?.portfolioNav;
+  const holdingsTotal = valueOf(positions);
+  const allocationNav = brokerageNav ?? holdingsTotal;
+  const allocationBasis = brokerageNav != null ? "NAV" : "holdings total";
+  const totalUnrealizedPnl = positions.reduce((sum, position) => sum + (position.unrealizedPnl ?? 0), 0);
+  const totalCostBasis = positions.reduce((sum, position) => sum + (position.averageCost ?? 0), 0);
+  const totalUnrealizedPnlPct = totalCostBasis > 0 ? (totalUnrealizedPnl / totalCostBasis) * 100 : null;
+  const equitiesValue = valueOf(equities);
+  const fundsValue = valueOf(funds);
+  const optionsValue = valueOf(options);
+  const cashValue = valueOf(cash);
+  const reconciliation = portfolio?.lastImport?.reconciliation;
+  const importChanges = (reconciliation?.added.length ?? 0) + (reconciliation?.changed.length ?? 0) + (reconciliation?.removed.length ?? 0);
   const pickBrokerageFile = () => fileInputRef.current?.click();
   const onBrokerageFile = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -215,15 +286,13 @@ export function IraPortfolioView({
   return <section className="page-view">
     <div className="page-heading compact">
       <div>
-        <span className="eyebrow">IMPORT-DRIVEN IRA</span>
-        <h1>IRA holdings from brokerage export</h1>
-        <p>Select a Schwab Account Summary PDF export. CE copies it into the local import directory and refreshes holdings. Thesis and assessments persist across imports.</p>
-        {hasImport && <p className="section-intro">IRA snapshot updated: <strong>{fmtTime(portfolio?.sourceUpdatedAt ?? portfolio?.portfolioUpdatedAt)}</strong></p>}
+        <span className="eyebrow">IRA PORTFOLIO</span>
+        <h1>Brokerage holdings</h1>
+        <p>A readable view of the latest Schwab snapshot. Select any position to review its instrument facts, thesis, and CE assessment.</p>
       </div>
       <div className="top-actions-inline">
         <input ref={fileInputRef} type="file" accept=".pdf,application/pdf" hidden onChange={onBrokerageFile}/>
-        <button className="refresh-button" onClick={pickBrokerageFile} disabled={importing}>{importing ? "Importing…" : "Import latest brokerage export"}</button>
-        {portfolio?.portfolioNav && <Pill>NAV {money(portfolio.portfolioNav)}</Pill>}
+        <button className="refresh-button" onClick={pickBrokerageFile} disabled={importing}>{importing ? "Importing…" : "Import Schwab PDF"}</button>
         {hasImport && <Pill tone={freshnessTone(portfolio?.freshness)}>{freshnessLabel(portfolio?.freshness)}</Pill>}
       </div>
     </div>
@@ -233,35 +302,32 @@ export function IraPortfolioView({
     {importMessage && <div className="refresh-message success"><strong>Import finished.</strong> {importMessage}</div>}
 
     {hasImport ? <>
-      <div className="metric-grid six">
-        <article><span>Portfolio updated</span><strong>{fmtTime(portfolio?.portfolioUpdatedAt)}</strong><small><Pill tone={freshnessTone(portfolio?.freshness)}>{freshnessLabel(portfolio?.freshness)}</Pill></small></article>
-        <article><span>Brokerage snapshot</span><strong>{fmtTime(portfolio?.sourceUpdatedAt)}</strong><small>Last brokerage snapshot</small></article>
-        <article><span>Positions</span><strong>{positions.length}</strong><small>Imported holdings</small></article>
-        <article><span>Equities + ETFs</span><strong>{money(equitiesValue)}</strong><small>Excludes options / cash</small></article>
-        <article><span>Options market value</span><strong>{money(optionsValue)}</strong><small>Premium at mark</small></article>
-        <article><span>Imported SWVXX</span><strong>{money(swvxx?.marketValue)}</strong><small>{swvxx?.holdingsPct != null ? `${swvxx.holdingsPct.toFixed(2)}% of portfolio` : "—"}</small></article>
+      <div className="metric-grid ira-summary-grid">
+        <article className="ira-summary-primary"><span>{brokerageNav != null ? "Portfolio NAV" : "Holdings total"}</span><strong>{money(brokerageNav ?? holdingsTotal)}</strong><small>{brokerageNav == null ? "Brokerage NAV not in export · " : ""}{positions.length} positions · Snapshot {fmtTime(portfolio?.sourceUpdatedAt)}</small></article>
+        <article className="ira-summary-primary"><span>Total unrealized P / L</span><strong className={pnlTone(totalUnrealizedPnl)}>{money(totalUnrealizedPnl)}</strong><small className={pnlTone(totalUnrealizedPnlPct)}>{pct(totalUnrealizedPnlPct)} on imported cost basis</small></article>
+        <article><span>Direct equities</span><strong>{money(equitiesValue)}</strong><small>{allocationLabel(allocationOf(equitiesValue, allocationNav))} of {allocationBasis}</small></article>
+        <article><span>ETFs / closed-end funds</span><strong>{money(fundsValue)}</strong><small>{allocationLabel(allocationOf(fundsValue, allocationNav))} of {allocationBasis}</small></article>
+        <article><span>Options exposure</span><strong>{money(optionsValue)}</strong><small>{allocationLabel(allocationOf(optionsValue, allocationNav))} of {allocationBasis} at mark</small></article>
+        <article><span>Cash / money market</span><strong>{money(cashValue)}</strong><small>{allocationLabel(allocationOf(cashValue, allocationNav))} of {allocationBasis}</small></article>
       </div>
 
-      {portfolio?.lastImport?.reconciliation && (portfolio.lastImport.reconciliation.added.length > 0 || portfolio.lastImport.reconciliation.removed.length > 0 || portfolio.lastImport.reconciliation.changed.length > 0) && <details className="input-panel"><summary><div><span className="eyebrow">LAST IMPORT CHANGES</span><h2>Reconciliation</h2></div><b>＋</b></summary>
-        <ul className="reconciliation-list">
-          {portfolio.lastImport.reconciliation.added.map((item) => <li key={item.positionId}>{item.label}</li>)}
-          {portfolio.lastImport.reconciliation.changed.map((item) => <li key={item.positionId}>{item.label} — {item.detail}</li>)}
-          {portfolio.lastImport.reconciliation.removed.map((item) => <li key={item.positionId}>{item.label}</li>)}
-        </ul>
-      </details>}
+      <div className="ira-holdings-stack">
+        <IraHoldingsSection eyebrow="DIRECT OWNERSHIP" title="Equities" positions={equities} nav={allocationNav} onSelectPosition={onSelectPosition}/>
+        <IraHoldingsSection eyebrow="DIVERSIFIED / STRUCTURED FUNDS" title="ETFs & closed-end funds" positions={funds} nav={allocationNav} onSelectPosition={onSelectPosition}/>
+        <IraHoldingsSection eyebrow="DEFINED-DURATION EXPOSURE" title="Options" positions={options} nav={allocationNav} onSelectPosition={onSelectPosition}/>
+        <IraHoldingsSection eyebrow="RESERVE" title="Cash & money market" positions={cash} nav={allocationNav} onSelectPosition={onSelectPosition}/>
+      </div>
 
-      <div className="section-heading"><div><span className="eyebrow">HOLDINGS</span><h2>Click a row for position detail</h2></div></div>
-      <div className="matrix-wrap"><table className="matrix decision-table"><thead><tr><th>Asset</th><th>Instrument</th><th>Qty</th><th>Mark</th><th>Value</th><th>P / L</th><th>% portfolio</th></tr></thead><tbody>
-        {positions.map((position) => <tr key={position.id} tabIndex={0} onClick={() => onSelectPosition(position)} onKeyDown={(event) => { if (event.key === "Enter") onSelectPosition(position); }}>
-          <td><strong>{position.assetKey}</strong><small>{position.description}</small></td>
-          <td>{position.displayInstrument}</td>
-          <td>{position.quantity}</td>
-          <td>{money(position.currentPrice)}</td>
-          <td>{money(position.marketValue)}</td>
-          <td>{pct(position.unrealizedPnlPct)}</td>
-          <td>{position.holdingsPct != null ? `${position.holdingsPct.toFixed(2)}%` : "—"}</td>
-        </tr>)}
-      </tbody></table></div>
+      {portfolio?.lastImport && <details className="ira-import-changes">
+        <summary><div><span className="eyebrow">LAST IMPORT CHANGES</span><strong>{importChanges === 0 ? "No position changes" : `${importChanges} position change${importChanges === 1 ? "" : "s"}`}</strong><small>{portfolio.lastImport.sourceFilename} · Imported {fmtTime(portfolio.lastImport.importedAt)}</small></div><div className="ira-change-counts"><span className="text-green">+{reconciliation?.added.length ?? 0}</span><span className="text-amber">~{reconciliation?.changed.length ?? 0}</span><span className="text-red">−{reconciliation?.removed.length ?? 0}</span><b aria-hidden="true">⌄</b></div></summary>
+        <div className="ira-import-body">
+          {!reconciliation || importChanges === 0 ? <p>No holdings were added, removed, or materially changed in the latest import.</p> : <div className="ira-change-groups">
+            {reconciliation.added.length > 0 && <section><h3 className="text-green">Added</h3><ul>{reconciliation.added.map((item) => <li key={item.positionId}>{item.label}</li>)}</ul></section>}
+            {reconciliation.changed.length > 0 && <section><h3 className="text-amber">Changed</h3><ul>{reconciliation.changed.map((item) => <li key={item.positionId}>{item.label}{item.detail ? ` — ${item.detail}` : ""}</li>)}</ul></section>}
+            {reconciliation.removed.length > 0 && <section><h3 className="text-red">Removed</h3><ul>{reconciliation.removed.map((item) => <li key={item.positionId}>{item.label}</li>)}</ul></section>}
+          </div>}
+        </div>
+      </details>}
     </> : <div className="empty-state">
       <span className="eyebrow">NO BROKERAGE IMPORT YET</span>
       <h2>No brokerage portfolio has been imported yet.</h2>

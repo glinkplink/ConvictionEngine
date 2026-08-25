@@ -56,6 +56,17 @@ test("parses sanitized Schwab layout fixture", () => {
   assert.equal(swvxx?.marketValue, 100);
 });
 
+test("sanitized Schwab fixture omits brokerage NAV but holdings total drives allocation", () => {
+  assert.equal(sanitizedParsed.accountNav, null);
+  const holdingsTotal = sanitizedParsed.holdings.reduce((sum, holding) => sum + holding.marketValue, 0);
+  assert.equal(holdingsTotal, 1300);
+  const equity = sanitizedParsed.holdings.find((holding) => holding.assetKey === "EXAM");
+  assert.ok(equity);
+  assert.equal(equity?.holdingsPct, 50);
+  const equityAllocationPct = (equity!.marketValue / holdingsTotal) * 100;
+  assert.ok(equityAllocationPct > 76.8 && equityAllocationPct < 77.0);
+});
+
 test("decodes Schwab option symbols", () => {
   const decoded = decodeSchwabOptionSymbol("MOS 01/21/2028 50.00 CMOS");
   assert.ok(decoded);
