@@ -26,7 +26,7 @@ CHECK OFF EACH TO-DO AND CROSS OUT EACH PR ONCE COMPLETE.
 
 ## Priority 0 — Correct false stale/unknown states
 
-Four PRs. ~~Ship **P0-1** first (standalone hotfix);~~ **P0-2** is ready to merge; **P0-3** and **P0-4** can follow in order or in parallel after P0-2.
+Four PRs. ~~Ship **P0-1** first (standalone hotfix);~~ ~~**P0-2** is ready to merge;~~ **P0-3** and **P0-4** can follow in order or in parallel.
 
 ### ~~PR P0-1 — TGCR FRED ID fix~~ ✅ merged ([#8](https://github.com/glinkplink/ConvictionEngine/pull/8))
 
@@ -35,7 +35,7 @@ Four PRs. ~~Ship **P0-1** first (standalone hotfix);~~ **P0-2** is ready to merg
 
 
 
-### PR P0-2 — Signal 2 H.10 release-aware freshness (READY TO MERGE)
+### ~~PR P0-2 — Signal 2 H.10 release-aware freshness~~ ✅ merged ([#9](https://github.com/glinkplink/ConvictionEngine/pull/9))
 
 - [x] Add `released_at`/`available_at` to Signal 2 evidence only, preserving its existing `observed_at` and `checked_at` fields.
 - [x] Make Signal 2 fresh through the next expected H.10 release plus a small documented grace period; do not use a generic hourly or daily-duration expiry for DEXJPUS.
