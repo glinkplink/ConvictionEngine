@@ -36,3 +36,47 @@
 .finra-preview small{color:var(--dim);font-size:13px}
 .evidence-form .wide{grid-column:1/-1}
 @media(max-width:960px){.finra-workflow{grid-template-columns:1fr}}
+.perps-overview{margin:0 0 28px;padding:22px 26px 26px;border:1px solid var(--line);border-radius:16px;background:linear-gradient(145deg,rgba(5,20,25,.98),rgba(7,23,28,.98))}
+.perps-overview-header{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;margin-bottom:18px}
+.perps-overview-header h2{margin:7px 0 0;font-size:24px;letter-spacing:-.025em}
+.perps-overview-header p{margin:5px 0 0;color:var(--dim);font-size:13px}
+.perps-overview-header>span{color:var(--dim);font-size:13px;text-align:right}
+.perps-overview-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.9fr) minmax(0,1.35fr);gap:14px}
+.perps-overview-card{min-width:0;padding:20px;border:1px solid var(--line-2);border-radius:12px;background:linear-gradient(145deg,rgba(12,31,37,.96),rgba(7,21,26,.96))}
+.perps-account-card{border-top:2px solid rgba(79,222,176,.6)}
+.perps-capacity-card{border-top:2px solid rgba(98,204,227,.58)}
+.perps-performance-card{border-top:2px solid rgba(241,184,93,.58)}
+.perps-card-header{display:flex;align-items:flex-start;justify-content:space-between;gap:14px}
+.perps-card-header h3{margin:5px 0 0;font-size:17px}
+.perps-primary-value{display:block;margin-top:18px;color:var(--text);font:650 34px/1 var(--mono);letter-spacing:-.035em}
+.perps-primary-caption{margin:8px 0 0;color:var(--muted);font-size:14px}
+.perps-open-pnl{display:flex;align-items:baseline;gap:9px;margin:14px 0 0;padding:12px 0;border-top:1px solid var(--line-2);border-bottom:1px solid var(--line-2)}
+.perps-open-pnl span{color:var(--dim);font-size:13px}
+.perps-open-pnl strong{font:750 18px var(--mono)}
+.perps-open-pnl small{margin-left:auto;color:var(--dim);font-size:12px}
+.perps-stat-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:14px 0 0}
+.perps-stat-grid div{min-width:0;padding:10px 11px;border:1px solid var(--line-2);border-radius:8px;background:#08171c}
+.perps-stat-grid dt{color:var(--dim);font-size:11px;line-height:1.25;text-transform:uppercase;letter-spacing:.055em}
+.perps-stat-grid dd{margin:6px 0 0;color:#dce5e7;font:700 15px/1.25 var(--mono)}
+.perps-capacity-meters{display:flex;flex-direction:column;gap:18px;margin-top:25px}
+.perps-capacity-meters>div>span{display:flex;align-items:baseline;justify-content:space-between;gap:14px}
+.perps-capacity-meters b{font-size:13px}
+.perps-capacity-meters small{color:var(--dim);font-size:12px;text-align:right}
+.perps-capacity-meters>div>i{display:block;height:7px;margin-top:9px;overflow:hidden;border-radius:999px;background:#14303a}
+.perps-capacity-meters>div>i>b{display:block;height:100%;border-radius:inherit}
+.perps-capacity-meters .amber{background:var(--amber)}
+.perps-capacity-meters .green{background:var(--green)}
+.perps-performance-lead{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:18px}
+.perps-performance-lead>div{padding:13px 14px;border:1px solid var(--line-2);border-radius:9px;background:#08171c}
+.perps-performance-lead span,.perps-performance-lead small{display:block}
+.perps-performance-lead span{color:var(--dim);font-size:12px;text-transform:uppercase;letter-spacing:.06em}
+.perps-performance-lead strong{display:block;margin:7px 0 3px;font:750 26px/1.1 var(--mono)}
+.perps-performance-lead small{color:var(--dim);font-size:11px}
+.perps-stat-grid.performance{grid-template-columns:repeat(4,1fr)}
+.perps-performance-note{margin:12px 0 0;color:var(--dim);font-size:12px;line-height:1.45}
+.perps-performance-footer{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line-2)}
+.perps-performance-footer small{color:var(--dim);font-size:12px}
+.perps-performance-footer .text-button{flex:0 0 auto;font-size:13px}
+@media(max-width:1320px){.perps-overview-grid{grid-template-columns:1fr 1fr}.perps-performance-card{grid-column:1/-1}.perps-stat-grid.performance{grid-template-columns:repeat(4,1fr)}}
+@media(max-width:960px){.perps-overview{padding:20px}.perps-overview-header{align-items:flex-start;flex-direction:column}.perps-overview-header>span{text-align:left}.perps-overview-grid{grid-template-columns:1fr}.perps-performance-card{grid-column:auto}}
+@media(max-width:640px){.perps-overview{padding:16px}.perps-overview-card{padding:17px}.perps-stat-grid.performance{grid-template-columns:1fr 1fr}.perps-performance-lead{grid-template-columns:1fr}.perps-performance-footer{align-items:flex-start;flex-direction:column}.perps-primary-value{font-size:30px}}
