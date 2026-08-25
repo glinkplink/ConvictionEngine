@@ -31,6 +31,7 @@ export const portfolioImports = sqliteTable("portfolio_imports", {
   errorMessage: text("error_message"),
   reconciliationJson: text("reconciliation_json"),
   portfolioNav: real("portfolio_nav"),
+  accountCashAndInvestments: real("account_cash_and_investments"),
 });
 
 export const portfolioPositions = sqliteTable("portfolio_positions", {

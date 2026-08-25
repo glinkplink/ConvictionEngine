@@ -25,6 +25,8 @@ export type ParsedSchwabExport = {
   snapshotUpdatedAt: string | null;
   accountLabel: string;
   accountNav: number | null;
+  /** Cash & Cash Investments from the IRA account row (includes SWVXX when swept). */
+  accountCashAndInvestments: number | null;
   holdings: NormalizedHolding[];
   rowsParsed: number;
   rowsIgnored: number;

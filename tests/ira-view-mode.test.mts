@@ -4,10 +4,12 @@ import { iraViewMode } from "../lib/ira-view-mode.ts";
 import type { PortfolioState } from "../db/portfolio-store.ts";
 
 const emptyPortfolio: PortfolioState = {
+  account: "IRA",
   positions: [],
   assets: {},
   positionMeta: {},
   portfolioNav: null,
+  accountCashAndInvestments: null,
   portfolioUpdatedAt: null,
   sourceUpdatedAt: null,
   freshness: "UNKNOWN",

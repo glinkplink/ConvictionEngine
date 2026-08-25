@@ -26,7 +26,8 @@ const ENSURE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS portfolio_imports (
   status TEXT NOT NULL,
   error_message TEXT,
   reconciliation_json TEXT,
-  portfolio_nav REAL
+  portfolio_nav REAL,
+  account_cash_and_investments REAL
 );
 
 CREATE TABLE IF NOT EXISTS portfolio_positions (
@@ -142,6 +143,7 @@ export type PortfolioImportRecord = {
   errorMessage: string | null;
   reconciliation: ReconciliationReport | null;
   portfolioNav: number | null;
+  accountCashAndInvestments: number | null;
 };
 
 export type PortfolioState = {
@@ -152,6 +154,7 @@ export type PortfolioState = {
   lastImport: PortfolioImportRecord | null;
   importedSwvxxPct: number | null;
   portfolioNav: number | null;
+  accountCashAndInvestments: number | null;
   freshness: PortfolioFreshness | null;
   portfolioUpdatedAt: string | null;
   sourceUpdatedAt: string | null;
@@ -248,6 +251,9 @@ function rowToImport(row: PortfolioStoreRow): PortfolioImportRecord {
     errorMessage: row.error_message ? String(row.error_message) : null,
     reconciliation: parseJson<ReconciliationReport | null>(row.reconciliation_json, null),
     portfolioNav: row.portfolio_nav === null ? null : Number(row.portfolio_nav),
+    accountCashAndInvestments: row.account_cash_and_investments === null || row.account_cash_and_investments === undefined
+      ? null
+      : Number(row.account_cash_and_investments),
   };
 }
 
@@ -258,6 +264,10 @@ export function createPortfolioStore() {
 
   function ensureSchema() {
     db.exec(ENSURE_SCHEMA_SQL);
+    const columns = db.prepare("PRAGMA table_info(portfolio_imports)").all() as Array<{ name: string }>;
+    if (!columns.some((column) => column.name === "account_cash_and_investments")) {
+      db.exec("ALTER TABLE portfolio_imports ADD COLUMN account_cash_and_investments REAL");
+    }
   }
 
   function readPositions(account = ACCOUNT): PortfolioPositionRecord[] {
@@ -302,6 +312,7 @@ export function createPortfolioStore() {
     const swvxx = positions.find((position) => position.assetKey === "SWVXX");
     const importedSwvxxPct = swvxx?.holdingsPct ?? null;
     const portfolioNav = lastImport?.portfolioNav ?? null;
+    const accountCashAndInvestments = lastImport?.accountCashAndInvestments ?? null;
     const portfolioUpdatedAt = lastImport?.importedAt ?? null;
     const sourceUpdatedAt = lastImport?.snapshotUpdatedAt ?? null;
     const freshness = portfolioUpdatedAt ? portfolioFreshness(portfolioUpdatedAt) : null;
@@ -314,6 +325,7 @@ export function createPortfolioStore() {
       lastImport,
       importedSwvxxPct,
       portfolioNav,
+      accountCashAndInvestments,
       freshness,
       portfolioUpdatedAt,
       sourceUpdatedAt,
@@ -335,8 +347,8 @@ export function createPortfolioStore() {
       `INSERT INTO portfolio_imports (
         source_filename, source_file_mtime, source_file_hash, imported_at,
         account, rows_parsed, positions_imported, rows_ignored, warnings_json,
-        status, error_message, reconciliation_json, portfolio_nav
-      ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 'failed', ?, NULL, NULL)`,
+        status, error_message, reconciliation_json, portfolio_nav, account_cash_and_investments
+      ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 'failed', ?, NULL, NULL, NULL)`,
     ).run(
       input.sourceFilename,
       input.sourceFileMtime,
@@ -364,6 +376,7 @@ export function createPortfolioStore() {
       errorMessage: input.errorMessage,
       reconciliation: null,
       portfolioNav: null,
+      accountCashAndInvestments: null,
     };
   }
 
@@ -451,8 +464,8 @@ export function createPortfolioStore() {
       `INSERT INTO portfolio_imports (
         source_filename, source_file_mtime, source_file_hash, imported_at, snapshot_updated_at,
         account, rows_parsed, positions_imported, rows_ignored, warnings_json, status,
-        error_message, reconciliation_json, portfolio_nav
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'success', NULL, ?, ?)`,
+        error_message, reconciliation_json, portfolio_nav, account_cash_and_investments
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'success', NULL, ?, ?, ?)`,
     ).run(
       sourceFilename,
       sourceFileMtime,
@@ -466,6 +479,7 @@ export function createPortfolioStore() {
       JSON.stringify(parsed.warnings),
       JSON.stringify(reconciliation),
       parsed.accountNav,
+      parsed.accountCashAndInvestments,
     );
 
     const importId = Number(insertResult.lastInsertRowid);
@@ -487,6 +501,7 @@ export function createPortfolioStore() {
       errorMessage: null,
       reconciliation,
       portfolioNav: parsed.accountNav,
+      accountCashAndInvestments: parsed.accountCashAndInvestments,
     };
 
     return { ok: true, import: importRecord, state: readState() };
