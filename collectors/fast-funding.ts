@@ -1,7 +1,7 @@
 import { fetchFredSeries, type FredSeries } from "./fred.ts";
 import { fetchRecentRepoOperations, recentSrfStress } from "./nyfed.ts";
 import type { CollectorAttempt } from "../engine/evidence.ts";
-import { combineObservationStatus, evaluateObservationStatus, expiresAt, h10Timing, observationInstant, type DatedValue } from "../engine/evidence.ts";
+import { expiresAt, h10Timing, observationInstant, type DatedValue } from "../engine/evidence.ts";
 import { evaluateFundingGate, evaluateYenVolatilityGate } from "../engine/fast-funding.ts";
 import { aggregateFundingComponentCoverage, evaluateFundingComponentStatus, FUNDING_COMPONENT_REQUIREMENTS, retainFundingComponent, type FundingComponentId, type FundingComponentObservation, type FundingFredPayload, type FundingRepoPayload } from "../engine/funding-components.ts";
 import type { Signal, Snapshot } from "../data/canonical.ts";
