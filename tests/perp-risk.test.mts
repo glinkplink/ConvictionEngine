@@ -63,7 +63,7 @@ function downsidePosition(symbol: string, riskPct: number, accountValue: number,
   });
 }
 
-function protectedProfitPosition(symbol: string, lockedProfit: number, accountValue: number): HyperliquidPosition {
+function protectedProfitPosition(symbol: string, lockedProfit: number): HyperliquidPosition {
   const size = 2;
   // entry 100, stop 100 + lockedProfit/size → positive net at stops
   const stopPrice = 100 + lockedProfit / size;
@@ -291,7 +291,7 @@ test("memory theme above 12% AV is CRITICAL", () => {
 test("protected-profit positions contribute zero downside and do not offset another theme", () => {
   const accountValue = 1_000;
   const cryptoLoser = downsidePosition("SOL", 10, accountValue, -5);
-  const metalWinner = protectedProfitPosition("GOLD", 60.77, accountValue);
+  const metalWinner = protectedProfitPosition("GOLD", 60.77);
   const total = calculatePerpPortfolioRisk([cryptoLoser, metalWinner], accountValue);
   assert.equal(total.riskDollars, 100);
   assert.ok(Math.abs(total.lockedProfitDollars - 60.77) < 1e-9);
@@ -346,7 +346,7 @@ test("unrelated unclassified symbols are not summed into one correlated theme", 
 });
 
 test("zero-risk unclassified protected profit does not poison theme coverage", () => {
-  const winner = protectedProfitPosition("ZZZ", 10, 1_000);
+  const winner = protectedProfitPosition("ZZZ", 10);
   assert.equal(classifyPerpTheme("ZZZ"), "UNCLASSIFIED");
   const total = calculatePerpPortfolioRisk([winner], 1_000);
   assert.equal(total.themeCoverageExact, true);

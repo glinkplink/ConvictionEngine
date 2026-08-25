@@ -437,8 +437,8 @@ Live position / book monitoring thresholds are adopted separately in **§15A** u
 
 ## 15A. Adopted live position and book risk policy (`ce-perps-live-risk-v1`)
 
-**Adopted:** 2026-08-24  
-**Policy version:** `ce-perps-live-risk-v1`  
+**Adopted:** 2026-08-24
+**Policy version:** `ce-perps-live-risk-v1`
 **Scope:** Current live-position risk, current book downside at stops, correlated theme concentration, and deterministic risk-posture labels on the Perps risk surface.
 
 This section does **not** resolve entry-attempt sizing (OPQ-1), campaign-risk caps (OPQ-2), macro→risk mapping (OPQ-12), or ADD NOW veto wiring beyond naming measurable live-risk facts. Historical reviews/replays produced under `ce-perps-v1` / `ce-perps-v1-open-policy` must continue to treat those as `POLICY OPEN` unless recomputed under a later strategy version.
@@ -907,14 +907,14 @@ Do not resolve these by importing generic best practices. Each needs an explicit
 
 ### OPQ-3 — Maximum total book risk
 
-**Partial adoption (2026-08-24):** Live monitoring severity for aggregate defined downside uses §15A (`NORMAL ≤10%`, `ELEVATED ≤15%`, `HIGH ≤25%`, `CRITICAL >25%`) under `ce-perps-live-risk-v1`.  
-**Still open:** Whether those same caps hard-block `ADD NOW` / entry sizing, and how campaign-level book risk interacts with live position risk.  
+**Partial adoption (2026-08-24):** Live monitoring severity for aggregate defined downside uses §15A (`NORMAL ≤10%`, `ELEVATED ≤15%`, `HIGH ≤25%`, `CRITICAL >25%`) under `ce-perps-live-risk-v1`.
+**Still open:** Whether those same caps hard-block `ADD NOW` / entry sizing, and how campaign-level book risk interacts with live position risk.
 **Controls:** `HOLD / ADD BLOCKED` versus `ADD NOW` when several campaigns are live.  
 **Plausible remaining options:** (a) monitoring-only labels until entry engine exists; (b) hard veto at CRITICAL; (c) hard veto at HIGH.
 
 ### OPQ-4 — Correlation / concentration limits
 
-**Partial adoption (2026-08-24):** Live theme concentration uses the deterministic theme registry and §15A theme thresholds (`NORMAL ≤5%`, `ELEVATED ≤8%`, `HIGH ≤12%`, `CRITICAL >12%`). Unclassified symbols are not treated as one correlated theme.  
+**Partial adoption (2026-08-24):** Live theme concentration uses the deterministic theme registry and §15A theme thresholds (`NORMAL ≤5%`, `ELEVATED ≤8%`, `HIGH ≤12%`, `CRITICAL >12%`). Unclassified symbols are not treated as one correlated theme.
 **Still open:** Whether theme CRITICAL hard-blocks adds; whether additional beta clusters beyond the registry are required; entry-time concentration veto wiring.
 
 ### OPQ-5 — HTF score classification thresholds
