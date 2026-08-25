@@ -71,6 +71,11 @@ const H10_RELEASE_MINUTE_ET = 15;
 // H.10 is published Mondays at 4:15 p.m. ET. Allow one hour for the FRED
 // mirror to propagate before the prior weekly release becomes stale.
 export const H10_PUBLICATION_GRACE_MS = 60 * 60 * 1_000;
+const VIX_SESSION_CLOSE_HOUR_ET = 16;
+// FRED's VIXCLS mirror can lag one completed session. Keep the last observed
+// close through the following session's publication window; this is a
+// market-session boundary, not a 72-hour timestamp window.
+export const VIX_SESSION_PUBLICATION_GRACE_MS = 90 * 60 * 1_000;
 
 type H10Timing = {
   observedAt: string;
@@ -137,27 +142,58 @@ function h10ReleaseAtOn(date: Date) {
   ) + (H10_RELEASE_HOUR_ET + easternOffsetHours(date)) * 3_600_000 + H10_RELEASE_MINUTE_ET * 60_000).toISOString();
 }
 
-function nextH10ReleaseDate(observedAt: string) {
+function easternTimeAt(date: Date, hour: number, minute = 0) {
+  return new Date(dateAtUtc(
+    date.getUTCFullYear(),
+    date.getUTCMonth(),
+    date.getUTCDate(),
+  ) + (hour + easternOffsetHours(date)) * 3_600_000 + minute * 60_000);
+}
+
+function nextUsBusinessSessionDate(date: Date) {
+  const next = new Date(dateAtUtc(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  next.setUTCDate(next.getUTCDate() + 1);
+  while (next.getUTCDay() === 0 || next.getUTCDay() === 6 || isUsFederalHoliday(next)) {
+    next.setUTCDate(next.getUTCDate() + 1);
+  }
+  return next;
+}
+
+function nextH10ScheduledMonday(observedAt: string) {
   const observed = new Date(observedAt);
   const releaseDate = new Date(dateAtUtc(observed.getUTCFullYear(), observed.getUTCMonth(), observed.getUTCDate()));
   const daysUntilNextMonday = (8 - releaseDate.getUTCDay()) % 7 || 7;
   releaseDate.setUTCDate(releaseDate.getUTCDate() + daysUntilNextMonday);
-  while (isUsFederalHoliday(releaseDate)) releaseDate.setUTCDate(releaseDate.getUTCDate() + 1);
   return releaseDate;
 }
 
 export function h10Timing(observedAt: string, availableAt: string): H10Timing {
-  const releaseDate = nextH10ReleaseDate(observedAt);
+  const scheduledReleaseMonday = nextH10ScheduledMonday(observedAt);
+  const releaseDate = isUsFederalHoliday(scheduledReleaseMonday)
+    ? nextUsBusinessSessionDate(scheduledReleaseMonday)
+    : scheduledReleaseMonday;
   const releasedAt = h10ReleaseAtOn(releaseDate);
-  const nextReleaseDate = new Date(releaseDate);
-  nextReleaseDate.setUTCDate(nextReleaseDate.getUTCDate() + 7);
-  while (isUsFederalHoliday(nextReleaseDate)) nextReleaseDate.setUTCDate(nextReleaseDate.getUTCDate() + 1);
+  const nextScheduledReleaseMonday = new Date(scheduledReleaseMonday);
+  nextScheduledReleaseMonday.setUTCDate(nextScheduledReleaseMonday.getUTCDate() + 7);
+  const nextReleaseDate = isUsFederalHoliday(nextScheduledReleaseMonday)
+    ? nextUsBusinessSessionDate(nextScheduledReleaseMonday)
+    : nextScheduledReleaseMonday;
   return {
     observedAt,
     releasedAt,
     availableAt,
     expiresAt: new Date(new Date(h10ReleaseAtOn(nextReleaseDate)).getTime() + H10_PUBLICATION_GRACE_MS).toISOString(),
   };
+}
+
+export function evaluateVixSessionObservationStatus(observedAt: string, checkedAt: string): ObservationStatus {
+  const observed = parseTime(observedAt);
+  const checked = parseTime(checkedAt);
+  if (!Number.isFinite(observed) || !Number.isFinite(checked) || observed > checked) return "UNKNOWN";
+  const nextCompletedSession = nextUsBusinessSessionDate(new Date(observed));
+  const publicationDeadline = nextUsBusinessSessionDate(nextCompletedSession);
+  const expires = easternTimeAt(publicationDeadline, VIX_SESSION_CLOSE_HOUR_ET).getTime() + VIX_SESSION_PUBLICATION_GRACE_MS;
+  return checked > expires ? "STALE" : "VALID";
 }
 
 export function evaluateH10ObservationStatus(timing: H10Timing, now: string): ObservationStatus {

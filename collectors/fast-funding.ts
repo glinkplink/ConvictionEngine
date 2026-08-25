@@ -1,7 +1,7 @@
-import { fetchFredSeries } from "./fred.ts";
+import { fetchFredSeries, type FredSeries } from "./fred.ts";
 import { fetchRecentRepoOperations, recentSrfStress } from "./nyfed.ts";
 import type { CollectorAttempt } from "../engine/evidence.ts";
-import { combineObservationStatus, evaluateObservationStatus, expiresAt, h10Timing } from "../engine/evidence.ts";
+import { combineObservationStatus, evaluateObservationStatus, expiresAt, h10Timing, observationInstant, type DatedValue } from "../engine/evidence.ts";
 import { evaluateFundingGate, evaluateYenVolatilityGate } from "../engine/fast-funding.ts";
 import type { Signal, Snapshot } from "../data/canonical.ts";
 
@@ -28,11 +28,30 @@ function record(attempts: CollectorAttempt[], collector: string, signalIds: numb
   attempts.push({ collector, signal_ids: signalIds, status, checked_at: checkedAt, detail });
 }
 
-export async function refreshFastFundingSignals(next: Snapshot): Promise<{ attempts: CollectorAttempt[]; updatedSignals: Set<number> }> {
+function latestPublishedH10Observation(series: FredSeries): { row: DatedValue; observedAt: string; timing: ReturnType<typeof h10Timing> } | null {
+  for (let index = series.history.length - 1; index >= 0; index -= 1) {
+    const row = series.history[index]!;
+    const observedAt = observationInstant(row.date);
+    const timing = h10Timing(observedAt, series.checkedAt);
+    if (new Date(timing.releasedAt).getTime() <= new Date(series.checkedAt).getTime()) {
+      return { row, observedAt, timing };
+    }
+  }
+  return null;
+}
+
+type FastFundingDependencies = {
+  fetchFredSeries: typeof fetchFredSeries;
+  fetchRecentRepoOperations: typeof fetchRecentRepoOperations;
+};
+
+const defaultDependencies: FastFundingDependencies = { fetchFredSeries, fetchRecentRepoOperations };
+
+export async function refreshFastFundingSignals(next: Snapshot, dependencies: FastFundingDependencies = defaultDependencies): Promise<{ attempts: CollectorAttempt[]; updatedSignals: Set<number> }> {
   const attempts: CollectorAttempt[] = [];
   const updatedSignals = new Set<number>();
 
-  const yenResult = await Promise.allSettled([fetchFredSeries(FRED_YEN), fetchFredSeries(FRED_VIX)]);
+  const yenResult = await Promise.allSettled([dependencies.fetchFredSeries(FRED_YEN), dependencies.fetchFredSeries(FRED_VIX)]);
   yenResult.forEach((result, index) => {
     const label = index === 0 ? "FRED DEXJPUS adapter" : "FRED VIXCLS adapter";
     const checkedAt = result.status === "fulfilled" ? result.value.checkedAt : new Date().toISOString();
@@ -42,25 +61,24 @@ export async function refreshFastFundingSignals(next: Snapshot): Promise<{ attem
   const dexjpus = yenResult[0].status === "fulfilled" ? yenResult[0].value : null;
   const vixSeries = yenResult[1].status === "fulfilled" ? yenResult[1].value : null;
   const yenCheckedAt = dexjpus && vixSeries ? latestCheckedAt(dexjpus.checkedAt, vixSeries.checkedAt) : "";
-  const dexjpusTiming = dexjpus ? h10Timing(dexjpus.observedAt, dexjpus.checkedAt) : null;
-  if (dexjpus && vixSeries && dexjpusTiming && new Date(dexjpusTiming.releasedAt).getTime() <= new Date(dexjpusTiming.availableAt).getTime()) {
+  const h10Observation = dexjpus ? latestPublishedH10Observation(dexjpus) : null;
+  if (dexjpus && vixSeries && h10Observation) {
     const signal = next.signals.find((item) => item.signal_id === 2)!;
     const checkedAt = yenCheckedAt;
     const evaluation = evaluateYenVolatilityGate({
-      dexjpus: dexjpus.history,
-      dexjpusObservedAt: dexjpus.observedAt,
-      dexjpusReleasedAt: dexjpusTiming.releasedAt,
-      dexjpusAvailableAt: dexjpusTiming.availableAt,
-      dexjpusExpiresAt: dexjpusTiming.expiresAt,
+      dexjpus: dexjpus.history.filter((row) => row.date <= h10Observation.row.date),
+      dexjpusObservedAt: h10Observation.observedAt,
+      dexjpusReleasedAt: h10Observation.timing.releasedAt,
+      dexjpusAvailableAt: h10Observation.timing.availableAt,
+      dexjpusExpiresAt: h10Observation.timing.expiresAt,
       vix: vixSeries.value,
       vixObservedAt: vixSeries.observedAt,
       checkedAt,
-      vixCadence: "Daily close",
     });
     const yenLabel = evaluation.yenPct10 === null
       ? "yen move unavailable"
       : `${evaluation.yenPct10 >= 0 ? "+" : ""}${(evaluation.yenPct10 * 100).toFixed(2)}% / 10 sessions`;
-    signal.current_value = `DEXJPUS ${dexjpus.value.toFixed(2)} · ${yenLabel} · VIX ${vixSeries.value.toFixed(2)}`;
+    signal.current_value = `DEXJPUS ${h10Observation.row.value.toFixed(2)} · ${yenLabel} · VIX ${vixSeries.value.toFixed(2)}`;
     signal.source = "FRED DEXJPUS + FRED VIXCLS (Cboe VIX close)";
     signal.freshness = evaluation.freshness;
     signal.coverage = evaluation.coverage === "FULL" ? "FULL" : evaluation.coverage === "UNKNOWN" ? "UNKNOWN" : "PARTIAL";
@@ -77,10 +95,10 @@ export async function refreshFastFundingSignals(next: Snapshot): Promise<{ attem
       signal.state_vote = "No yellow";
       signal.explanation = "The coupled yen/volatility threshold is not satisfied on official daily closes.";
     }
-    stamp(signal, [dexjpus.observedAt, vixSeries.observedAt].sort().at(-1)!, checkedAt, dexjpus.sourceUrl, "AUTOMATED");
-    signal.released_at = dexjpusTiming.releasedAt;
-    signal.available_at = dexjpusTiming.availableAt;
-    signal.expires_at = dexjpusTiming.expiresAt;
+    stamp(signal, h10Observation.observedAt, checkedAt, dexjpus.sourceUrl, "AUTOMATED");
+    signal.released_at = h10Observation.timing.releasedAt;
+    signal.available_at = h10Observation.timing.availableAt;
+    signal.expires_at = h10Observation.timing.expiresAt;
     next.market.VIX = {
       price: vixSeries.value.toFixed(2),
       day_pct: vixSeries.history.length >= 2 ? ((vixSeries.value / vixSeries.history.at(-2)!.value) - 1) * 100 : 0,
@@ -105,8 +123,8 @@ export async function refreshFastFundingSignals(next: Snapshot): Promise<{ attem
   }
 
   const fundingResults = await Promise.allSettled([
-    ...FUNDING_SERIES.map((series) => fetchFredSeries(series)),
-    fetchRecentRepoOperations(),
+    ...FUNDING_SERIES.map((series) => dependencies.fetchFredSeries(series)),
+    dependencies.fetchRecentRepoOperations(),
   ]);
   FUNDING_SERIES.forEach((series, index) => {
     const result = fundingResults[index];

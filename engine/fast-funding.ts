@@ -3,6 +3,7 @@ import {
   combineObservationStatus,
   evaluateH10ObservationStatus,
   evaluateObservationStatus,
+  evaluateVixSessionObservationStatus,
   freshnessFromObservationStatus,
   type DatedValue,
   type ObservationStatus,
@@ -135,7 +136,6 @@ export function evaluateYenVolatilityGate(input: {
   vixObservedAt: string;
   checkedAt: string;
   dexjpusExpiresAt: string;
-  vixCadence: string;
 }): YenVolEvaluation {
   const yenPct10 = yenAppreciationPct(input.dexjpus, YEN_SESSIONS);
   const yenPct20 = yenAppreciationPct(input.dexjpus, YEN_RED_SESSIONS);
@@ -145,7 +145,7 @@ export function evaluateYenVolatilityGate(input: {
     availableAt: input.dexjpusAvailableAt,
     expiresAt: input.dexjpusExpiresAt,
   }, input.checkedAt);
-  const vixStatus = evaluateObservationStatus(input.vixObservedAt, input.checkedAt, input.vixCadence);
+  const vixStatus = evaluateVixSessionObservationStatus(input.vixObservedAt, input.checkedAt);
   const observationStatus = combineObservationStatus([dexStatus, vixStatus]);
   const hasHistory = yenPct10 !== null;
   const hasVix = Number.isFinite(input.vix);
