@@ -26,20 +26,20 @@ CHECK OFF EACH TO-DO AND CROSS OUT EACH PR ONCE COMPLETE.
 
 ## Priority 0 — Correct false stale/unknown states
 
-Four PRs. Ship **P0-1** first (standalone hotfix); **P0-2** through **P0-4** can follow in order or with P0-3 and P0-4 in parallel after P0-2.
+Four PRs. ~~Ship **P0-1** first (standalone hotfix);~~ **P0-2** is ready to merge; **P0-3** and **P0-4** can follow in order or in parallel after P0-2.
 
-### PR P0-1 — TGCR FRED ID fix
+### ~~PR P0-1 — TGCR FRED ID fix~~ ✅ merged ([#8](https://github.com/glinkplink/ConvictionEngine/pull/8))
 
-- [ ] Replace the funding collector's `TGCR` FRED ID with `TGCRRATE`.
-- [ ] Add one TGCR collector regression test that asserts the requested ID and retains the returned observation date.
+- [x] Replace the funding collector's `TGCR` FRED ID with `TGCRRATE`.
+- [x] Add one TGCR collector regression test that asserts the requested ID and retains the returned observation date.
 
 
 
-### PR P0-2 — Signal 2 H.10 release-aware freshness
+### PR P0-2 — Signal 2 H.10 release-aware freshness (READY TO MERGE)
 
-- [ ] Add `released_at`/`available_at` to Signal 2 evidence only, preserving its existing `observed_at` and `checked_at` fields.
-- [ ] Make Signal 2 fresh through the next expected H.10 release plus a small documented grace period; do not use a generic hourly or daily-duration expiry for DEXJPUS.
-- [ ] Add one Signal 2 regression test: a valid Friday DEXJPUS observation remains usable through the normal weekend, becomes stale only after the expected release/grace window, and rejects an impossible availability order.
+- [x] Add `released_at`/`available_at` to Signal 2 evidence only, preserving its existing `observed_at` and `checked_at` fields.
+- [x] Make Signal 2 fresh through the next expected H.10 release plus a small documented grace period; do not use a generic hourly or daily-duration expiry for DEXJPUS.
+- [x] Add one Signal 2 regression test: a valid Friday DEXJPUS observation remains usable through the normal weekend, becomes stale only after the expected release/grace window, and rejects an impossible availability order.
 
 
 

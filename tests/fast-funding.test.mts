@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FRED_TGCR_SERIES } from "../collectors/fast-funding.ts";
-import { fetchFredSeries } from "../collectors/fred.ts";
-import { isFutureObservation, rejectFutureObservations } from "../engine/evidence.ts";
+import { FRED_TGCR_SERIES, refreshFastFundingSignals } from "../collectors/fast-funding.ts";
+import { fetchFredSeries, type FredSeries } from "../collectors/fred.ts";
+import { seedSnapshot } from "../data/canonical.ts";
+import { assertUpdatedEvidenceTimelines, evaluateH10ObservationStatus, h10Timing, isFutureObservation, observationInstant, rejectFutureObservations } from "../engine/evidence.ts";
+import { copyForwardSnapshot } from "../engine/snapshot.ts";
 import {
   evaluateFundingGate,
   evaluateYenVolatilityGate,
@@ -41,10 +43,12 @@ test("coupled yen/volatility yellow requires both legs on fresh official closes"
   const calm = evaluateYenVolatilityGate({
     dexjpus,
     dexjpusObservedAt: "2026-01-16T20:00:00.000Z",
+    dexjpusReleasedAt: "2026-01-20T21:15:00.000Z",
+    dexjpusAvailableAt: "2026-01-20T21:20:00.000Z",
+    dexjpusExpiresAt: "2026-01-26T21:15:00.000Z",
     vix: 18,
-    vixObservedAt: "2026-01-16T20:00:00.000Z",
-    checkedAt: "2026-01-17T12:00:00.000Z",
-    cadence: "Daily close",
+    vixObservedAt: "2026-01-20T20:00:00.000Z",
+    checkedAt: "2026-01-20T21:20:00.000Z",
   });
   assert.equal(calm.coupledYellow, false);
   assert.equal(calm.canCertifyCalm, true);
@@ -52,23 +56,117 @@ test("coupled yen/volatility yellow requires both legs on fresh official closes"
   const hotYen = evaluateYenVolatilityGate({
     dexjpus,
     dexjpusObservedAt: "2026-01-16T20:00:00.000Z",
+    dexjpusReleasedAt: "2026-01-20T21:15:00.000Z",
+    dexjpusAvailableAt: "2026-01-20T21:20:00.000Z",
+    dexjpusExpiresAt: "2026-01-26T21:15:00.000Z",
     vix: 26,
-    vixObservedAt: "2026-01-16T20:00:00.000Z",
-    checkedAt: "2026-01-17T12:00:00.000Z",
-    cadence: "Daily close",
+    vixObservedAt: "2026-01-20T20:00:00.000Z",
+    checkedAt: "2026-01-20T21:20:00.000Z",
   });
   assert.equal(hotYen.coupledYellow, true);
 
   const missingVix = evaluateYenVolatilityGate({
     dexjpus,
     dexjpusObservedAt: "2026-01-16T20:00:00.000Z",
+    dexjpusReleasedAt: "2026-01-20T21:15:00.000Z",
+    dexjpusAvailableAt: "2026-01-20T21:20:00.000Z",
+    dexjpusExpiresAt: "2026-01-26T21:15:00.000Z",
     vix: Number.NaN,
-    vixObservedAt: "2026-01-16T20:00:00.000Z",
-    checkedAt: "2026-01-17T12:00:00.000Z",
-    cadence: "Daily close",
+    vixObservedAt: "2026-01-20T20:00:00.000Z",
+    checkedAt: "2026-01-20T21:20:00.000Z",
   });
   assert.equal(missingVix.coupledYellow, false);
   assert.equal(missingVix.canCertifyCalm, false);
+});
+
+test("H.10 Friday evidence remains usable through the weekend until the next release grace expires", () => {
+  const timing = h10Timing("2026-08-21T20:00:00.000Z", "2026-08-24T20:20:00.000Z");
+  assert.equal(timing.releasedAt, "2026-08-24T20:15:00.000Z");
+  assert.equal(timing.expiresAt, "2026-08-31T21:15:00.000Z");
+  assert.equal(evaluateH10ObservationStatus(timing, "2026-08-30T23:00:00.000Z"), "VALID");
+  assert.equal(evaluateH10ObservationStatus(timing, "2026-08-31T21:15:00.001Z"), "STALE");
+  assert.equal(evaluateH10ObservationStatus({ ...timing, availableAt: "2026-08-24T20:21:00.000Z" }, "2026-08-24T20:20:00.000Z"), "UNKNOWN");
+});
+
+test("Friday VIX remains a valid completed session through one FRED session-lag window", () => {
+  const dexjpus = datedSeries(150, Array.from({ length: 12 }, (_, index) => 150 - index));
+  const timing = h10Timing("2026-08-21T20:00:00.000Z", "2026-08-24T20:20:00.000Z");
+  const evaluation = evaluateYenVolatilityGate({
+    dexjpus,
+    dexjpusObservedAt: timing.observedAt,
+    dexjpusReleasedAt: timing.releasedAt,
+    dexjpusAvailableAt: timing.availableAt,
+    dexjpusExpiresAt: timing.expiresAt,
+    vix: 18,
+    vixObservedAt: "2026-08-21T20:00:00.000Z",
+    checkedAt: "2026-08-25T02:30:00.000Z",
+  });
+  assert.equal(evaluation.observationStatus, "VALID");
+  assert.equal(evaluation.freshness, "CURRENT");
+
+  const afterPublicationWindow = evaluateYenVolatilityGate({
+    dexjpus,
+    dexjpusObservedAt: timing.observedAt,
+    dexjpusReleasedAt: timing.releasedAt,
+    dexjpusAvailableAt: timing.availableAt,
+    dexjpusExpiresAt: timing.expiresAt,
+    vix: 18,
+    vixObservedAt: "2026-08-21T20:00:00.000Z",
+    checkedAt: "2026-08-25T21:30:00.001Z",
+  });
+  assert.equal(afterPublicationWindow.observationStatus, "STALE");
+});
+
+test("a Monday H.10 holiday shifts this release only; expiry follows the next scheduled Monday", () => {
+  const timing = h10Timing("2026-09-04T20:00:00.000Z", "2026-09-08T20:20:00.000Z");
+  assert.equal(timing.releasedAt, "2026-09-08T20:15:00.000Z");
+  assert.equal(timing.expiresAt, "2026-09-14T21:15:00.000Z");
+});
+
+function fredSeries(series: string, history: Array<{ date: string; value: number }>, checkedAt: string): FredSeries {
+  const latest = history.at(-1)!;
+  return {
+    series,
+    value: latest.value,
+    observedAt: observationInstant(latest.date),
+    checkedAt,
+    sourceUrl: `https://fred.example/${series}`,
+    history,
+  };
+}
+
+test("Signal 2 stamps its H.10 source timeline even when VIX has a newer session", async () => {
+  const dexHistory = Array.from({ length: 15 }, (_, index) => ({
+    date: new Date(Date.UTC(2026, 7, 7 + index)).toISOString().slice(0, 10),
+    value: 150 - index,
+  }));
+  const dexjpus = fredSeries("DEXJPUS", dexHistory, "2026-08-24T20:20:00.000Z");
+  const vix = fredSeries("VIXCLS", [
+    { date: "2026-08-24", value: 19 },
+    { date: "2026-08-25", value: 18 },
+  ], "2026-08-25T20:30:00.000Z");
+  const fundingHistory = [
+    { date: "2026-08-24", value: 3.65 },
+    { date: "2026-08-25", value: 3.65 },
+  ];
+  const next = copyForwardSnapshot(structuredClone(seedSnapshot), "2026-08-25T20:31:00.000Z");
+  const refreshed = await refreshFastFundingSignals(next, {
+    fetchFredSeries: async (series) => {
+      if (series === "DEXJPUS") return dexjpus;
+      if (series === "VIXCLS") return vix;
+      return fredSeries(series, fundingHistory, "2026-08-25T20:30:00.000Z");
+    },
+    fetchRecentRepoOperations: async () => [],
+  });
+  const signal = next.signals.find((item) => item.signal_id === 2)!;
+
+  assert.equal(refreshed.updatedSignals.has(2), true);
+  assert.equal(signal.freshness, "CURRENT");
+  assert.deepEqual(
+    [signal.observed_at, signal.released_at, signal.available_at],
+    ["2026-08-21T20:00:00.000Z", "2026-08-24T20:15:00.000Z", "2026-08-24T20:20:00.000Z"],
+  );
+  assert.doesNotThrow(() => assertUpdatedEvidenceTimelines(next, refreshed.updatedSignals));
 });
 
 test("future-dated source observations are rejected", () => {
