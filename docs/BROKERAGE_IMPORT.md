@@ -27,17 +27,17 @@ The importer selects the **newest** supported file in that directory (currently 
 
 From the actual export layout:
 
-| Field | Equities | ETFs | Options | SWVXX (cash) |
-|-------|----------|------|---------|--------------|
-| Symbol / name | Yes | Yes | Yes (OCC-style line) | Yes |
-| Description | Yes (company name line) | Yes | — | Yes (fund name line) |
-| Quantity | Yes | Yes | Contracts | Shares (decimal) |
-| Price (mark) | Yes | Yes | Yes (per contract) | $1.00 |
-| Market value | Yes | Yes | Yes | Yes |
-| Cost basis | Yes | Yes | Yes | Yes |
-| Day change $ / % | Yes | Yes | Yes | Yes (often 0%) |
-| Gain / loss $ / % | Yes | Yes | Yes | Yes (0% for SWVXX) |
-| % of holdings | Yes | Yes | Yes | Yes |
+| Field | Equities | ETFs | Options | Cash | SWVXX |
+|-------|----------|------|---------|------|-------|
+| Symbol / name | Yes | Yes | Yes (OCC-style line) | `Cash` line | Yes |
+| Description | Yes (company name line) | Yes | — | Uninvested cash | Yes (fund name line) |
+| Quantity | Yes | Yes | Contracts | Dollar amount | Shares (decimal) |
+| Price (mark) | Yes | Yes | Yes (per contract) | $1.00 | $1.00 |
+| Market value | Yes | Yes | Yes | Yes | Yes |
+| Cost basis | Yes | Yes | Yes | Yes | Yes |
+| Day change $ / % | Yes | Yes | Yes | Yes (often 0%) | Yes (often 0%) |
+| Gain / loss $ / % | Yes | Yes | Yes | Yes (0%) | Yes (0%) |
+| % of holdings | Yes | Yes | Yes | Yes | Yes |
 
 Not in this export:
 
@@ -56,7 +56,14 @@ Updated: 10:03:47 PM ET, 08/21/2026
 
 This becomes `snapshot_updated_at` (stored as ISO UTC). Portfolio **import time** is recorded separately as `imported_at`.
 
-IRA NAV is read from the Roth Contributory IRA **Account Value** column (~$21,875 in the first import).
+The Roth Contributory IRA **Accounts** row supplies two stored totals. The parser takes the last two `$` amounts on that row (and a short wrap onto the next line if `pdftotext` split it):
+
+| Column | Stored as |
+|--------|-----------|
+| Account Value | `portfolio_nav` |
+| Cash & Cash Investments | `account_cash_and_investments` |
+
+Day Change `$` is ignored when present. If Day Change `$` is omitted (`--`), the two remaining amounts are still Account Value then Cash & Cash Investments. Missing Account Value is stored as null; it is not treated as zero.
 
 ## Parser pipeline
 
@@ -122,17 +129,17 @@ A successful import **replaces** `portfolio_positions` rows but **does not** del
 
 | Table | Role |
 |-------|------|
-| `portfolio_imports` | Import audit log (filename, hash, counts, status, reconciliation JSON) |
+| `portfolio_imports` | Import audit log (filename, hash, counts, status, reconciliation JSON, `portfolio_nav`, `account_cash_and_investments`) |
 | `portfolio_positions` | Current IRA holdings snapshot |
 | `asset_metadata` | Per-asset CE fields (thesis survives import) |
 | `position_metadata` | Per-position CE fields |
 
-Schema migration: `drizzle/0003_portfolio_import.sql`
+Schema migrations: `drizzle/0003_portfolio_import.sql`, `drizzle/0006_portfolio_account_cash.sql` (adds `account_cash_and_investments`). Native SQLite also applies the column via `ENSURE_SCHEMA` / guarded `ALTER TABLE`.
 
 ## Refresh process
 
 1. Export Account Summary PDF from Schwab.
-2. In CE: **IRA → Import latest brokerage export**.
+2. In CE: **IRA → Import Schwab PDF**.
 3. Choose the PDF in the native file picker. CE copies it into `CE_IMPORTS_PATH` and runs the existing importer.
 4. Or place a PDF in `CE_IMPORTS_PATH` and `POST /api/portfolio/import` with no body (native SQLite mode only).
 
@@ -175,14 +182,27 @@ Based on **import time** (`imported_at`), not live market data:
 
 Marks and values are labeled **Last brokerage snapshot** in Position Detail.
 
-## SWVXX
+## Cash, SWVXX, and dry powder
 
-When SWVXX appears in the export:
+Cash & Money Market holdings are imported as real `portfolio_positions` rows:
 
-- Parsed as `instrument_type = cash`
-- Market value and `% of holdings` stored
-- IRA and Capital views show **Imported SWVXX allocation**
-- Manual SWVXX % in Capital remains the **manual override** (authoritative for floor math)
+| Line | `asset_key` | `instrument_type` | Meaning |
+|------|-------------|-------------------|---------|
+| `Cash` | `CASH` | `cash` | Uninvested cash |
+| `SWVXX` | `SWVXX` | `cash` | Money-market reserve |
+
+`Cash & Cash Investments` on the Accounts row is the brokerage aggregate (cash + SWVXX). It is persisted on the import, not as a third position.
+
+IRA dry powder is computed in `lib/ira-portfolio-metrics.ts`:
+
+1. Prefer the imported **Cash** position.
+2. Else `max(0, account_cash_and_investments − SWVXX)`.
+3. Else residual `account value − summed position values`, labeled as an estimate.
+4. If Cash + SWVXX exceeds account Cash & Cash Investments by more than a cent, treat the Cash line as the combined figure and fall back to step 2.
+
+Allocation % on the IRA page uses **Account Value** (including cash + SWVXX) as the denominator. Cash and SWVXX are excluded from the conviction queue; they are dry-powder facts, not thesis rows.
+
+Capital still shows **Imported SWVXX allocation**. Manual SWVXX % in Capital remains the **manual override** (authoritative for floor math).
 
 ## API
 
@@ -207,7 +227,10 @@ Requires `CE_PERSISTENCE=sqlite`.
 
 `tests/portfolio-import.test.mts` uses sanitized fixtures:
 
-- `tests/fixtures/schwab-account-summary-sanitized.layout.txt`
+- `tests/fixtures/schwab-account-summary-sanitized.layout.txt` (no Accounts table; NAV and account cash are null)
+- `tests/fixtures/schwab-ira-concentration.layout.txt` (Account Value, Cash & Cash Investments, Cash position, SWVXX, and option rollup)
+
+`tests/ira-portfolio-metrics.test.mts` covers account-row dollar indexing, cash/SWVXX separation, residual cash, and allocation against total account value.
 
 `tests/brokerage-upload.test.mts` covers filename sanitization, duplicate suffixing, path traversal, unsupported types, and the upload API.
 
