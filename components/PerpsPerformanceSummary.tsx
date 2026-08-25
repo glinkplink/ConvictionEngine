@@ -96,12 +96,12 @@ export function PerpsPerformanceSummary({
     </div>
     <div className="perps-overview-grid">
       <article className="perps-overview-card perps-account-card">
-        <div className="perps-card-header"><div><span className="eyebrow">ACCOUNT EQUITY</span><h3>Live account</h3></div><span className={"pill " + (status === "LIVE" ? "pill-green" : "pill-amber")}>{status ?? "STALE"}</span></div>
+        <div className="perps-card-header"><div><span className="eyebrow">ACCOUNT EQUITY</span><h3>Account value</h3></div><span className={"pill " + (status === "LIVE" ? "pill-green" : "pill-amber")}>{status ?? "STALE"}</span></div>
         <strong className="perps-primary-value">{money(accountValue)}</strong>
         <div className="perps-open-pnl"><span>Open P&amp;L</span><strong className={tone(openPnl)}>{money(openPnl, true)}</strong><small>{percent(openPnlPct)} of AV</small></div>
         <dl className="perps-stat-grid">
           <div><dt>USDC balance</dt><dd>{money(snapshot.overview.usdcBalance)}</dd></div>
-          <div><dt>Available</dt><dd>{money(snapshot.overview.availableBalance)}</dd></div>
+          <div><dt>Available balance</dt><dd>{money(snapshot.overview.availableBalance)}</dd></div>
           <div><dt>24H perp P&amp;L</dt><dd className={tone(dayPnl)}>{money(dayPnl, true)}</dd></div>
           <div><dt>30D perp P&amp;L</dt><dd className={tone(monthPnl)}>{money(monthPnl, true)}</dd></div>
         </dl>

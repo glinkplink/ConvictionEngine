@@ -161,13 +161,13 @@ test("portfolio-margin mode stays distinct from unified account and does not inv
   assert.equal(snapshot.accountSummaries?.[0]?.abstractionMode, "portfolioMargin");
 });
 
-test("Perps summary cards expose Account Value, USDC Balance, and Available Balance", () => {
-  const dashboard = fs.readFileSync(new URL("../components/Dashboard.tsx", import.meta.url), "utf8");
-  assert.match(dashboard, />Account value</);
-  assert.match(dashboard, />USDC balance</);
-  assert.match(dashboard, />Available balance</);
-  assert.doesNotMatch(dashboard, />Portfolio value</);
-  assert.doesNotMatch(dashboard, />Withdrawable</);
+test("Perps account summary exposes Account Value, USDC Balance, and Available Balance", () => {
+  const summary = fs.readFileSync(new URL("../components/PerpsPerformanceSummary.tsx", import.meta.url), "utf8");
+  assert.match(summary, />Account value</);
+  assert.match(summary, />USDC balance</);
+  assert.match(summary, />Available balance</);
+  assert.doesNotMatch(summary, />Portfolio value</);
+  assert.doesNotMatch(summary, />Withdrawable</);
 });
 
 test("handles an empty account and keeps multiple DEX discovery intact", async () => {
