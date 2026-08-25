@@ -304,6 +304,35 @@ test("a fresh observed source remains valid after a same-day retrieval", () => {
   assert.equal(snapshot.state.code, "B2");
 });
 
+test("Friday Signals 4 and 5 remain gate-eligible while Monday bars propagate", () => {
+  const snapshot = cloneSnapshot();
+  snapshot.snapshot_at = "2026-08-24T21:15:00.000Z";
+  snapshot.state.code = "B1";
+  snapshot.b2.slow[0].state = "SATISFIED";
+  snapshot.b2.slow[1].state = "SATISFIED";
+  snapshot.b2.slow[2].state = "SATISFIED";
+  freshChecked(snapshot, [7], "2026-08-24T20:00:00.000Z");
+
+  for (const id of [4, 5]) {
+    const item = signal(snapshot, id);
+    item.observed_at = "2026-08-21T20:00:00.000Z";
+    item.effective_at = item.observed_at;
+    item.checked_at = "2026-08-21T20:30:00.000Z";
+    item.retrieved_at = item.checked_at;
+    item.expires_at = "2026-08-24T20:00:00.000Z";
+    item.freshness = "CURRENT";
+    item.evidence_path = "AUTOMATED";
+  }
+  signal(snapshot, 4).status = "RED — CONFIRMED FAILURE";
+  signal(snapshot, 5).status = "YELLOW MULTIPLIER";
+  signal(snapshot, 7).status = "RED";
+
+  assert.equal(evaluateRetainedObservationStatus(signal(snapshot, 4), snapshot.snapshot_at), "VALID");
+  assert.equal(evaluateRetainedObservationStatus(signal(snapshot, 5), snapshot.snapshot_at), "VALID");
+  assert.deepEqual(applyCanonicalTransition(snapshot), { changed: true, path: "slow" });
+  assert.equal(snapshot.state.code, "B2");
+});
+
 test("a legacy stored expiry cannot extend freshness beyond the observed-at deadline", () => {
   const observedAt = "2026-07-01T20:00:00.000Z";
   const cadence = "Daily calculation";

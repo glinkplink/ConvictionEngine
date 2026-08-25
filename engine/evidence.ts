@@ -76,6 +76,10 @@ const VIX_SESSION_CLOSE_HOUR_ET = 16;
 // close through the following session's publication window; this is a
 // market-session boundary, not a 72-hour timestamp window.
 export const VIX_SESSION_PUBLICATION_GRACE_MS = 90 * 60 * 1_000;
+const MARKET_SESSION_CLOSE_HOUR_ET = 16;
+// Yahoo's completed daily bars normally arrive shortly after the close. Keep
+// the prior bar usable while the next session's bar is still propagating.
+export const MARKET_SESSION_PUBLICATION_GRACE_MS = 90 * 60 * 1_000;
 
 type H10Timing = {
   observedAt: string;
@@ -157,6 +161,75 @@ function nextUsBusinessSessionDate(date: Date) {
     next.setUTCDate(next.getUTCDate() + 1);
   }
   return next;
+}
+
+function observedFixedHoliday(year: number, month: number, day: number) {
+  const holiday = new Date(dateAtUtc(year, month, day));
+  if (holiday.getUTCDay() === 6) holiday.setUTCDate(holiday.getUTCDate() - 1);
+  if (holiday.getUTCDay() === 0) holiday.setUTCDate(holiday.getUTCDate() + 1);
+  return holiday;
+}
+
+function easterSunday(year: number) {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31) - 1;
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(dateAtUtc(year, month, day));
+}
+
+function isUsMarketHoliday(date: Date) {
+  const year = date.getUTCFullYear();
+  const day = dateAtUtc(year, date.getUTCMonth(), date.getUTCDate());
+  const fixed = [
+    ...[year - 1, year, year + 1].map((holidayYear) => observedFixedHoliday(holidayYear, 0, 1)),
+    observedFixedHoliday(year, 5, 19),
+    observedFixedHoliday(year, 6, 4),
+    observedFixedHoliday(year, 11, 25),
+  ];
+  const goodFriday = easterSunday(year);
+  goodFriday.setUTCDate(goodFriday.getUTCDate() - 2);
+  return fixed.some((holiday) => holiday.getTime() === day)
+    || goodFriday.getTime() === day
+    || (date.getUTCMonth() === 0 && date.getUTCDate() === nthWeekdayOfMonth(year, 0, 1, 3))
+    || (date.getUTCMonth() === 1 && date.getUTCDate() === nthWeekdayOfMonth(year, 1, 1, 3))
+    || (date.getUTCMonth() === 4 && date.getUTCDate() === lastWeekdayOfMonth(year, 4, 1))
+    || (date.getUTCMonth() === 8 && date.getUTCDate() === nthWeekdayOfMonth(year, 8, 1, 1))
+    || (date.getUTCMonth() === 10 && date.getUTCDate() === nthWeekdayOfMonth(year, 10, 4, 4));
+}
+
+function nextUsMarketSessionDate(date: Date) {
+  const next = new Date(dateAtUtc(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  next.setUTCDate(next.getUTCDate() + 1);
+  while (next.getUTCDay() === 0 || next.getUTCDay() === 6 || isUsMarketHoliday(next)) {
+    next.setUTCDate(next.getUTCDate() + 1);
+  }
+  return next;
+}
+
+export function marketSessionExpiresAt(observedAt: string) {
+  const observed = new Date(observedAt);
+  const nextSession = nextUsMarketSessionDate(observed);
+  return new Date(
+    easternTimeAt(nextSession, MARKET_SESSION_CLOSE_HOUR_ET).getTime() + MARKET_SESSION_PUBLICATION_GRACE_MS,
+  ).toISOString();
+}
+
+export function evaluateMarketSessionObservationStatus(observedAt: string, checkedAt: string): ObservationStatus {
+  const observed = parseTime(observedAt);
+  const checked = parseTime(checkedAt);
+  if (!Number.isFinite(observed) || !Number.isFinite(checked) || observed > checked) return "UNKNOWN";
+  return checked > parseTime(marketSessionExpiresAt(observedAt)) ? "STALE" : "VALID";
 }
 
 function nextH10ScheduledMonday(observedAt: string) {
@@ -272,6 +345,9 @@ export function effectiveExpiryAt(signal: RetainedObservation): string {
   if (signal.signal_id === 2 && signal.released_at && signal.available_at && signal.expires_at && Number.isFinite(parseTime(signal.expires_at))) {
     return signal.expires_at;
   }
+  if (signal.signal_id === 4 || signal.signal_id === 5) {
+    return marketSessionExpiresAt(observedAt);
+  }
   const derived = expiresAt(observedAt, signal.cadence);
   const stored = parseTime(signal.expires_at);
   if (!Number.isFinite(stored)) return derived;
@@ -296,6 +372,9 @@ export function evaluateRetainedObservationStatus(signal: RetainedObservation, n
       availableAt: signal.available_at,
       expiresAt: signal.expires_at,
     }, now);
+  }
+  if (signal.signal_id === 4 || signal.signal_id === 5) {
+    return evaluateMarketSessionObservationStatus(observedAt, now);
   }
   const stored = parseTime(signal.expires_at);
   if (signal.evidence_path === "HUMAN_VERIFIED") {
