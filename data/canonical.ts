@@ -1,4 +1,5 @@
 import { expiresAt, type EvidencePath, type RefreshReport } from "@/engine/evidence";
+import type { FundingComponentObservation } from "@/engine/funding-components";
 
 export type FreshnessClass = "LIVE" | "CURRENT" | "STALE" | "UNKNOWN" | "MANUAL";
 export type Coverage = "FULL" | "PARTIAL" | "MANUAL" | "UNKNOWN";
@@ -16,6 +17,7 @@ export type Signal = {
   available_at?: string;
   expires_at?: string;
   evidence_path?: EvidencePath;
+  funding_components?: FundingComponentObservation[];
   source: string;
   source_url: string;
   freshness: FreshnessClass;

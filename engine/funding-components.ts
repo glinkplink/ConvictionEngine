@@ -1,0 +1,118 @@
+import type { DatedValue, ObservationStatus } from "./evidence.ts";
+
+export type FundingComponentId =
+  | "sofr"
+  | "sofr25"
+  | "sofr99"
+  | "tgcr"
+  | "iorb"
+  | "srf_facility"
+  | "treasury_fails_one_year"
+  | "treasury_fails_three_year"
+  | "dealer_prime";
+
+export type FundingFredPayload = {
+  kind: "FRED_SERIES";
+  series: string;
+  value: number;
+  history: DatedValue[];
+};
+
+export type FundingRepoOperation = {
+  operationDate: string;
+  operationType: string;
+  totalAmountBillions: number;
+  sourceUrl: string;
+};
+
+export type FundingRepoPayload = {
+  kind: "NYFED_REPO";
+  operations: FundingRepoOperation[];
+};
+
+export type FundingComponentObservation = {
+  id: FundingComponentId;
+  label: string;
+  observed_at: string;
+  checked_at: string;
+  released_at?: string;
+  expires_at: string;
+  source_url: string;
+  payload: FundingFredPayload | FundingRepoPayload;
+};
+
+export type FundingComponentRequirement = {
+  id: FundingComponentId;
+  label: string;
+  implemented: boolean;
+};
+
+export const FUNDING_COMPONENT_REQUIREMENTS: readonly FundingComponentRequirement[] = [
+  { id: "sofr", label: "SOFR", implemented: true },
+  { id: "sofr25", label: "SOFR 25th percentile", implemented: true },
+  { id: "sofr99", label: "SOFR 99th percentile", implemented: true },
+  { id: "tgcr", label: "TGCR", implemented: true },
+  { id: "iorb", label: "IORB", implemented: true },
+  { id: "srf_facility", label: "NY Fed facility operations", implemented: true },
+  { id: "treasury_fails_one_year", label: "DTCC one-year Treasury fails", implemented: false },
+  { id: "treasury_fails_three_year", label: "Three-year Treasury-fails comparison", implemented: false },
+  { id: "dealer_prime", label: "Dealer/prime reduction review", implemented: false },
+];
+
+function time(value?: string): number {
+  if (!value) return Number.NaN;
+  return new Date(value).getTime();
+}
+
+export function evaluateFundingComponentStatus(component: FundingComponentObservation, now: string): ObservationStatus {
+  const observed = time(component.observed_at);
+  const checked = time(component.checked_at);
+  const released = component.released_at ? time(component.released_at) : null;
+  const expires = time(component.expires_at);
+  const asOf = time(now);
+  if (![observed, checked, expires, asOf].every(Number.isFinite)) return "UNKNOWN";
+  if (observed > checked || checked > asOf || expires < observed) return "UNKNOWN";
+  if (released !== null && (!Number.isFinite(released) || observed > released || released > checked)) return "UNKNOWN";
+  return asOf > expires ? "STALE" : "VALID";
+}
+
+export function retainFundingComponent(
+  previous: FundingComponentObservation | undefined,
+  candidate: FundingComponentObservation,
+): FundingComponentObservation | undefined {
+  if (evaluateFundingComponentStatus(candidate, candidate.checked_at) === "UNKNOWN") return previous;
+  if (!previous) return candidate;
+  const candidateObserved = time(candidate.observed_at);
+  const previousObserved = time(previous.observed_at);
+  if (candidateObserved < previousObserved) return previous;
+  if (candidateObserved === previousObserved && time(candidate.checked_at) <= time(previous.checked_at)) return previous;
+  return candidate;
+}
+
+export function aggregateFundingComponentCoverage(
+  components: FundingComponentObservation[],
+  requirements: readonly FundingComponentRequirement[],
+  now: string,
+): {
+  coverage: "FULL" | "PARTIAL" | "UNKNOWN";
+  statuses: Array<{ id: FundingComponentId; label: string; status: ObservationStatus | "MISSING" | "DEFERRED" }>;
+} {
+  const byId = new Map(components.map((component) => [component.id, component]));
+  const statuses = requirements.map((requirement) => {
+    if (!requirement.implemented) return { id: requirement.id, label: requirement.label, status: "DEFERRED" as const };
+    const component = byId.get(requirement.id);
+    return {
+      id: requirement.id,
+      label: requirement.label,
+      status: component ? evaluateFundingComponentStatus(component, now) : "MISSING" as const,
+    };
+  });
+  const implementedIncomplete = statuses.some((item) =>
+    item.status === "MISSING" || item.status === "STALE" || item.status === "UNKNOWN"
+  );
+  if (implementedIncomplete) return { coverage: "UNKNOWN", statuses };
+  return {
+    coverage: statuses.some((item) => item.status === "DEFERRED") ? "PARTIAL" : "FULL",
+    statuses,
+  };
+}

@@ -1,14 +1,21 @@
 import { fetchFredSeries, type FredSeries } from "./fred.ts";
 import { fetchRecentRepoOperations, recentSrfStress } from "./nyfed.ts";
 import type { CollectorAttempt } from "../engine/evidence.ts";
-import { combineObservationStatus, evaluateObservationStatus, expiresAt, h10Timing, observationInstant, type DatedValue } from "../engine/evidence.ts";
+import { expiresAt, h10Timing, observationInstant, type DatedValue } from "../engine/evidence.ts";
 import { evaluateFundingGate, evaluateYenVolatilityGate } from "../engine/fast-funding.ts";
+import { aggregateFundingComponentCoverage, evaluateFundingComponentStatus, FUNDING_COMPONENT_REQUIREMENTS, retainFundingComponent, type FundingComponentId, type FundingComponentObservation, type FundingFredPayload, type FundingRepoPayload } from "../engine/funding-components.ts";
 import type { Signal, Snapshot } from "../data/canonical.ts";
 
 const FRED_YEN = "DEXJPUS";
 const FRED_VIX = "VIXCLS";
 export const FRED_TGCR_SERIES = "TGCRRATE" as const;
-const FUNDING_SERIES = ["SOFR", "SOFR25", "SOFR99", FRED_TGCR_SERIES, "IORB"] as const;
+const FUNDING_SERIES = [
+  { series: "SOFR", componentId: "sofr", label: "SOFR" },
+  { series: "SOFR25", componentId: "sofr25", label: "SOFR 25th percentile" },
+  { series: "SOFR99", componentId: "sofr99", label: "SOFR 99th percentile" },
+  { series: FRED_TGCR_SERIES, componentId: "tgcr", label: "TGCR" },
+  { series: "IORB", componentId: "iorb", label: "IORB" },
+] as const;
 
 function latestCheckedAt(...values: string[]) {
   return values.filter(Boolean).sort().at(-1) ?? new Date().toISOString();
@@ -43,13 +50,15 @@ function latestPublishedH10Observation(series: FredSeries): { row: DatedValue; o
 type FastFundingDependencies = {
   fetchFredSeries: typeof fetchFredSeries;
   fetchRecentRepoOperations: typeof fetchRecentRepoOperations;
+  now?: () => string;
 };
 
-const defaultDependencies: FastFundingDependencies = { fetchFredSeries, fetchRecentRepoOperations };
+const defaultDependencies: FastFundingDependencies = { fetchFredSeries, fetchRecentRepoOperations, now: () => new Date().toISOString() };
 
 export async function refreshFastFundingSignals(next: Snapshot, dependencies: FastFundingDependencies = defaultDependencies): Promise<{ attempts: CollectorAttempt[]; updatedSignals: Set<number> }> {
   const attempts: CollectorAttempt[] = [];
   const updatedSignals = new Set<number>();
+  const refreshCheckedAt = dependencies.now?.() ?? new Date().toISOString();
 
   const yenResult = await Promise.allSettled([dependencies.fetchFredSeries(FRED_YEN), dependencies.fetchFredSeries(FRED_VIX)]);
   yenResult.forEach((result, index) => {
@@ -122,29 +131,116 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
     updatedSignals.add(2);
   }
 
+  const signal = next.signals.find((item) => item.signal_id === 3)!;
   const fundingResults = await Promise.allSettled([
-    ...FUNDING_SERIES.map((series) => dependencies.fetchFredSeries(series)),
+    ...FUNDING_SERIES.map((item) => dependencies.fetchFredSeries(item.series)),
     dependencies.fetchRecentRepoOperations(),
   ]);
-  FUNDING_SERIES.forEach((series, index) => {
-    const result = fundingResults[index];
-    const checkedAt = result.status === "fulfilled" ? result.value.checkedAt : new Date().toISOString();
-    record(attempts, `FRED ${series} adapter`, [3], result.status === "fulfilled" ? "SUCCEEDED" : "FAILED", result.status === "fulfilled" ? `Checked observation ${result.value.observedAt.slice(0, 10)}.` : "Prior verified observation preserved; no timestamp changed.", checkedAt);
-  });
-  const repoResult = fundingResults[FUNDING_SERIES.length];
-  record(attempts, "NY Fed repo/SRF adapter", [3], repoResult.status === "fulfilled" ? "SUCCEEDED" : "UNAVAILABLE", repoResult.status === "fulfilled" ? `${repoResult.value.length} recent operations checked.` : "Facility operations unavailable; prior observation preserved.", new Date().toISOString());
+  const retained = new Map<FundingComponentId, FundingComponentObservation>(
+    (signal.funding_components ?? []).map((component) => [component.id, component]),
+  );
 
-  const [sofr, sofr25, sofr99, tgcr, iorb] = FUNDING_SERIES.map((series, index) => fundingResults[index].status === "fulfilled" ? fundingResults[index].value : null);
-  if (sofr && sofr25 && sofr99 && tgcr && iorb) {
-    const signal = next.signals.find((item) => item.signal_id === 3)!;
-    const srf = repoResult.status === "fulfilled" ? recentSrfStress(repoResult.value) : { qualifying: [], latest: null, observed: false };
-    const observedAt = [sofr.observedAt, tgcr.observedAt, iorb.observedAt].sort().at(-1)!;
-    const checkedAt = latestCheckedAt(sofr.checkedAt, sofr25.checkedAt, sofr99.checkedAt, tgcr.checkedAt, iorb.checkedAt);
-    const observationStatus = combineObservationStatus(FUNDING_SERIES.map((series, index) => evaluateObservationStatus(
-      fundingResults[index].status === "fulfilled" ? fundingResults[index].value.observedAt : "",
-      checkedAt,
-      signal.cadence,
-    )));
+  FUNDING_SERIES.forEach((item, index) => {
+    const result = fundingResults[index];
+    if (result.status === "rejected") {
+      record(attempts, `FRED ${item.series} adapter`, [3], "FAILED", "Prior verified component preserved; failed attempt recorded separately.", refreshCheckedAt);
+      return;
+    }
+    const candidate: FundingComponentObservation = {
+      id: item.componentId,
+      label: item.label,
+      observed_at: result.value.observedAt,
+      checked_at: result.value.checkedAt,
+      expires_at: expiresAt(result.value.observedAt, signal.cadence),
+      source_url: result.value.sourceUrl,
+      payload: {
+        kind: "FRED_SERIES",
+        series: result.value.series,
+        value: result.value.value,
+        history: result.value.history,
+      },
+    };
+    const previous = retained.get(item.componentId);
+    const selected = retainFundingComponent(previous, candidate);
+    const candidateStatus = evaluateFundingComponentStatus(candidate, candidate.checked_at);
+    if (selected) retained.set(item.componentId, selected);
+    if (candidateStatus === "UNKNOWN") {
+      record(attempts, `FRED ${item.series} adapter`, [3], "FAILED", "Rejected impossible component timing; prior verified component preserved.", result.value.checkedAt);
+    } else if (selected === previous) {
+      record(attempts, `FRED ${item.series} adapter`, [3], "UNCHANGED", "Older or duplicate observation ignored; last-known-good component preserved.", result.value.checkedAt);
+    } else {
+      record(attempts, `FRED ${item.series} adapter`, [3], "SUCCEEDED", `Checked observation ${result.value.observedAt.slice(0, 10)}.`, result.value.checkedAt);
+    }
+  });
+
+  const repoResult = fundingResults[FUNDING_SERIES.length];
+  if (repoResult.status === "rejected") {
+    record(attempts, "NY Fed repo/SRF adapter", [3], "FAILED", "Prior verified facility component preserved; failed attempt recorded separately.", refreshCheckedAt);
+  } else {
+    const repoCandidate: FundingComponentObservation = {
+      id: "srf_facility",
+      label: "NY Fed facility operations",
+      observed_at: refreshCheckedAt,
+      checked_at: refreshCheckedAt,
+      expires_at: expiresAt(refreshCheckedAt, signal.cadence),
+      source_url: repoResult.value[0]?.sourceUrl ?? "https://markets.newyorkfed.org/api/rp/all/all/results/lastTwoWeeks.json",
+      payload: { kind: "NYFED_REPO", operations: repoResult.value },
+    };
+    const previous = retained.get("srf_facility");
+    const selected = retainFundingComponent(previous, repoCandidate);
+    if (selected) retained.set("srf_facility", selected);
+    record(
+      attempts,
+      "NY Fed repo/SRF adapter",
+      [3],
+      selected === previous ? "UNCHANGED" : "SUCCEEDED",
+      selected === previous ? "Duplicate facility check ignored; last-known-good component preserved." : `${repoResult.value.length} recent operations checked.`,
+      refreshCheckedAt,
+    );
+  }
+
+  const components = [...retained.values()];
+  signal.funding_components = components;
+  const aggregation = aggregateFundingComponentCoverage(components, FUNDING_COMPONENT_REQUIREMENTS, refreshCheckedAt);
+  const unavailable = aggregation.statuses.filter((item) => item.status === "MISSING" || item.status === "STALE" || item.status === "UNKNOWN");
+
+  const fredPayload = (id: FundingComponentId): FundingFredPayload | null => {
+    const payload = retained.get(id)?.payload;
+    return payload?.kind === "FRED_SERIES" ? payload : null;
+  };
+  const repoPayload = retained.get("srf_facility")?.payload;
+  const sofr = fredPayload("sofr");
+  const sofr25 = fredPayload("sofr25");
+  const sofr99 = fredPayload("sofr99");
+  const tgcr = fredPayload("tgcr");
+  const iorb = fredPayload("iorb");
+  const srfPayload: FundingRepoPayload | null = repoPayload?.kind === "NYFED_REPO" ? repoPayload : null;
+
+  if (aggregation.coverage === "UNKNOWN" || !sofr || !sofr25 || !sofr99 || !tgcr || !iorb || !srfPayload) {
+    const missingLabel = unavailable.map((item) => `${item.label} ${item.status.toLowerCase()}`).join(", ");
+    signal.current_value = missingLabel ? `Funding evidence incomplete · ${missingLabel}` : "Funding evidence incomplete";
+    signal.source = "FRED funding rates + NY Fed repo/SRF";
+    signal.freshness = "UNKNOWN";
+    signal.coverage = "UNKNOWN";
+    signal.status = "UNKNOWN";
+    signal.state_vote = "Waiting for data";
+    signal.explanation = "A required funding component is missing, expired, or has impossible timing. No calm or non-triggered conclusion is emitted.";
+    signal.evidence_path = "PARTIAL";
+    next.b2.fast[1] = {
+      condition: "Actual funding stress",
+      state: "MISSING",
+      nearest: missingLabel ? `Waiting for data: ${missingLabel}` : "Waiting for required funding components",
+    };
+    next.what_changed.push({ kind: "neutral", text: "Funding evidence is incomplete; the gate is waiting for data rather than inferring calm." });
+    updatedSignals.add(3);
+  } else {
+    const srf = recentSrfStress(srfPayload.operations);
+    const observedAt = components
+      .filter((component) => component.payload.kind === "FRED_SERIES")
+      .map((component) => component.observed_at)
+      .sort()
+      .at(-1)!;
+    const checkedAt = components.map((component) => component.checked_at).sort().at(-1)!;
     const evaluation = evaluateFundingGate({
       sofr: sofr.history,
       tgcr: tgcr.history,
@@ -162,14 +258,10 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
     const spreadBp = (sofr.value - iorb.value) * 100;
     const activeFacts = evaluation.facts.filter((fact) => fact.active).map((fact) => fact.label).join("; ");
     signal.current_value = `SOFR ${sofr.value.toFixed(2)}% · TGCR ${tgcr.value.toFixed(2)}% · IORB ${iorb.value.toFixed(2)}% · ${spreadBp >= 0 ? "+" : ""}${spreadBp.toFixed(0)} bp SOFR–IORB · ${evaluation.activeFactCount} repo fact(s)`;
-    signal.source = "FRED SOFR/SOFR25/SOFR99/TGCR/IORB + NY Fed repo/SRF";
-    signal.freshness = evaluation.freshness;
-    signal.coverage = "PARTIAL";
-    if (observationStatus !== "VALID") {
-      signal.status = observationStatus === "STALE" ? "STALE" : "UNKNOWN";
-      signal.state_vote = "Evidence incomplete or stale";
-      signal.explanation = "Funding components are missing, stale, or future-dated; calm cannot be certified.";
-    } else if (evaluation.red) {
+    signal.source = "FRED SOFR/SOFR25/SOFR99/TGCRRATE/IORB + NY Fed repo/SRF";
+    signal.freshness = "CURRENT";
+    signal.coverage = aggregation.coverage;
+    if (evaluation.red) {
       signal.status = "RED";
       signal.state_vote = "Funding red candidate";
       signal.explanation = `${evaluation.activeFactCount} repo facts persisted ${evaluation.persistenceDays} days with facility or dealer confirmation.`;
@@ -180,21 +272,21 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
     } else {
       signal.status = "PARTIAL — NO YELLOW";
       signal.state_vote = `${evaluation.activeFactCount} repo fact(s); two required for yellow`;
-      signal.explanation = "Rate components refreshed, but DTCC fails and dealer/prime evidence remain manual. SOFR/IORB alone cannot certify calm.";
+      signal.explanation = "Current rate and facility components are valid, but DTCC fails and dealer/prime evidence are not implemented. Partial evidence cannot certify calm.";
     }
-    stamp(signal, observedAt, checkedAt, sofr.sourceUrl, "PARTIAL");
+    stamp(signal, observedAt, checkedAt, retained.get("sofr")!.source_url, aggregation.coverage === "FULL" ? "AUTOMATED" : "PARTIAL");
     next.b2.fast[1] = {
       condition: "Actual funding stress",
-      state: evaluation.yellow || evaluation.red ? "SATISFIED" : observationStatus === "STALE" ? "STALE" : "MISSING",
+      state: evaluation.yellow || evaluation.red ? "SATISFIED" : "MISSING",
       nearest: evaluation.yellow || evaluation.red
         ? `${evaluation.activeFactCount} qualifying repo facts`
-        : `${spreadBp.toFixed(0)} bp SOFR–IORB; ${evaluation.facts.filter((fact) => !fact.available).map((fact) => fact.label).join(", ")} still incomplete`,
+        : `${spreadBp.toFixed(0)} bp SOFR–IORB; DTCC fails and dealer/prime coverage remain incomplete`,
     };
     next.what_changed.push({
       kind: evaluation.yellow || evaluation.red ? "worse" : "neutral",
       text: evaluation.yellow || evaluation.red
         ? "Funding stress now satisfies the canonical two-fact yellow threshold."
-        : "Funding rates refreshed; complete repo coverage still blocks green certification.",
+        : "Funding components refreshed; full Canon coverage still blocks green certification.",
     });
     updatedSignals.add(3);
   }
