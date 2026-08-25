@@ -402,7 +402,7 @@ test("funding coverage distinguishes complete, deferred, and unusable required c
   ).coverage, "UNKNOWN");
 });
 
-function fundingCollectorDependencies(now: string, failedSeries?: string) {
+function fundingCollectorDependencies(now: string, failedSeries?: string, checkedAt = now) {
   const rateDate = now.slice(0, 10);
   const previousDate = new Date(new Date(rateDate + "T00:00:00.000Z").getTime() - 86_400_000).toISOString().slice(0, 10);
   const rates: Record<string, number> = {
@@ -420,16 +420,30 @@ function fundingCollectorDependencies(now: string, failedSeries?: string) {
     now: () => now,
     fetchFredSeries: async (series: string) => {
       if (series === failedSeries) throw new Error(series + " unavailable");
-      if (series === "DEXJPUS") return fredSeries(series, dexHistory, now);
-      if (series === "VIXCLS") return fredSeries(series, [{ date: rateDate, value: 18 }], now);
+      if (series === "DEXJPUS") return fredSeries(series, dexHistory, checkedAt);
+      if (series === "VIXCLS") return fredSeries(series, [{ date: rateDate, value: 18 }], checkedAt);
       return fredSeries(series, [
         { date: previousDate, value: rates[series] ?? 3.65 },
         { date: rateDate, value: rates[series] ?? 3.65 },
-      ], now);
+      ], checkedAt);
     },
     fetchRecentRepoOperations: async () => [],
   };
 }
+
+test("Signal 3 accepts successful components checked after the refresh began", async () => {
+  const refreshStartedAt = "2026-08-25T21:00:00.000Z";
+  const componentCheckedAt = "2026-08-25T21:00:01.000Z";
+  const next = copyForwardSnapshot(structuredClone(seedSnapshot), refreshStartedAt);
+
+  await refreshFastFundingSignals(next, fundingCollectorDependencies(refreshStartedAt, undefined, componentCheckedAt));
+  const signal = next.signals.find((item) => item.signal_id === 3)!;
+
+  assert.equal(signal.coverage, "PARTIAL");
+  assert.notEqual(signal.freshness, "UNKNOWN");
+  assert.notEqual(signal.state_vote, "Waiting for data");
+  assert.equal(signal.funding_components?.find((component) => component.id === "tgcr")?.checked_at, componentCheckedAt);
+});
 
 test("Signal 3 preserves an unexpired component after an individual source failure", async () => {
   const firstNow = "2026-08-25T21:00:00.000Z";

@@ -201,7 +201,10 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
 
   const components = [...retained.values()];
   signal.funding_components = components;
-  const aggregation = aggregateFundingComponentCoverage(components, FUNDING_COMPONENT_REQUIREMENTS, refreshCheckedAt);
+  // Funding requests complete after refreshCheckedAt. Evaluate the retained set at
+  // the latest completed component check, not at the time the refresh began.
+  const aggregationCheckedAt = latestCheckedAt(refreshCheckedAt, ...components.map((component) => component.checked_at));
+  const aggregation = aggregateFundingComponentCoverage(components, FUNDING_COMPONENT_REQUIREMENTS, aggregationCheckedAt);
   const unavailable = aggregation.statuses.filter((item) => item.status === "MISSING" || item.status === "STALE" || item.status === "UNKNOWN");
 
   const fredPayload = (id: FundingComponentId): FundingFredPayload | null => {
