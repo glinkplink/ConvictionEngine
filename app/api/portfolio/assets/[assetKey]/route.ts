@@ -17,6 +17,7 @@ export async function PATCH(
     theme: typeof body.theme === "string" ? body.theme : undefined,
     themeState: body.themeState as never,
     assetState: body.assetState as never,
+    catalystDates: Array.isArray(body.catalystDates) ? body.catalystDates as string[] : undefined,
   });
   return Response.json(updated);
 }

@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS asset_metadata (
   theme TEXT NOT NULL DEFAULT '',
   theme_state TEXT NOT NULL DEFAULT 'HEALTHY',
   asset_state TEXT NOT NULL DEFAULT 'HEALTHY',
+  catalyst_dates TEXT NOT NULL DEFAULT '[]',
   updated_at TEXT NOT NULL
 );
 
@@ -114,6 +115,7 @@ export type AssetMetadataRecord = {
   theme: string;
   themeState: HumanLayerState;
   assetState: HumanLayerState;
+  catalystDates: string[];
   updatedAt: string;
 };
 
@@ -211,6 +213,14 @@ function rowToPosition(row: PortfolioStoreRow): PortfolioPositionRecord {
   };
 }
 
+function normalizeCatalystDates(value: unknown): string[] {
+  const raw = Array.isArray(value) ? value : parseJson<string[]>(value, []);
+  const iso = /^\d{4}-\d{2}-\d{2}$/;
+  const unique = [...new Set(raw.filter((date): date is string => typeof date === "string" && iso.test(date)))];
+  unique.sort();
+  return unique;
+}
+
 function rowToAsset(row: PortfolioStoreRow): AssetMetadataRecord {
   return {
     assetKey: String(row.asset_key),
@@ -218,6 +228,7 @@ function rowToAsset(row: PortfolioStoreRow): AssetMetadataRecord {
     theme: String(row.theme ?? ""),
     themeState: row.theme_state as HumanLayerState,
     assetState: row.asset_state as HumanLayerState,
+    catalystDates: normalizeCatalystDates(row.catalyst_dates),
     updatedAt: String(row.updated_at),
   };
 }
@@ -267,6 +278,10 @@ export function createPortfolioStore() {
     const columns = db.prepare("PRAGMA table_info(portfolio_imports)").all() as Array<{ name: string }>;
     if (!columns.some((column) => column.name === "account_cash_and_investments")) {
       db.exec("ALTER TABLE portfolio_imports ADD COLUMN account_cash_and_investments REAL");
+    }
+    const assetColumns = db.prepare("PRAGMA table_info(asset_metadata)").all() as Array<{ name: string }>;
+    if (!assetColumns.some((column) => column.name === "catalyst_dates")) {
+      db.exec("ALTER TABLE asset_metadata ADD COLUMN catalyst_dates TEXT NOT NULL DEFAULT '[]'");
     }
   }
 
@@ -551,7 +566,10 @@ export function createPortfolioStore() {
     return importFromFile(filePath);
   }
 
-  function updateAssetMetadata(assetKey: string, patch: Partial<Pick<AssetMetadataRecord, "thesis" | "theme" | "themeState" | "assetState">>) {
+  function updateAssetMetadata(
+    assetKey: string,
+    patch: Partial<Pick<AssetMetadataRecord, "thesis" | "theme" | "themeState" | "assetState" | "catalystDates">>,
+  ) {
     ensureSchema();
     const existing = db.prepare("SELECT * FROM asset_metadata WHERE asset_key = ?").get(assetKey) as PortfolioStoreRow | undefined;
     const updatedAt = nowIso();
@@ -560,19 +578,29 @@ export function createPortfolioStore() {
       theme: patch.theme ?? (existing ? String(existing.theme) : ""),
       themeState: patch.themeState ?? (existing ? String(existing.theme_state) : "HEALTHY"),
       assetState: patch.assetState ?? (existing ? String(existing.asset_state) : "HEALTHY"),
+      catalystDates: patch.catalystDates !== undefined
+        ? normalizeCatalystDates(patch.catalystDates)
+        : normalizeCatalystDates(existing?.catalyst_dates),
       updatedAt,
     };
     db.prepare(
-      `INSERT INTO asset_metadata (asset_key, thesis, theme, theme_state, asset_state, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO asset_metadata (asset_key, thesis, theme, theme_state, asset_state, catalyst_dates, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(asset_key) DO UPDATE SET
          thesis = excluded.thesis,
          theme = excluded.theme,
          theme_state = excluded.theme_state,
          asset_state = excluded.asset_state,
+         catalyst_dates = excluded.catalyst_dates,
          updated_at = excluded.updated_at`,
-    ).run(assetKey, next.thesis, next.theme, next.themeState, next.assetState, updatedAt);
-    return rowToAsset({ asset_key: assetKey, ...next, theme_state: next.themeState, asset_state: next.assetState });
+    ).run(assetKey, next.thesis, next.theme, next.themeState, next.assetState, JSON.stringify(next.catalystDates), updatedAt);
+    return rowToAsset({
+      asset_key: assetKey,
+      ...next,
+      theme_state: next.themeState,
+      asset_state: next.assetState,
+      catalyst_dates: JSON.stringify(next.catalystDates),
+    });
   }
 
   function updatePositionMetadata(
