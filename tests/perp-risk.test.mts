@@ -404,6 +404,46 @@ test("campaign P&L is unavailable when fill coverage never reaches a zero or rev
   assert.match(campaign.limitation!, /began before/);
 });
 
+test("same-timestamp ladder fills reconstruct in start-position order, not fill-id order", () => {
+  const at = "2026-08-25T21:07:19.956Z";
+  const historicalFills = [
+    fill("close-prior", "SELL", 0.13, 0.13, -1.61, "2026-08-24T16:56:54.805Z"),
+    fill("open-prior", "BUY", 0.13, 0, 0, "2026-08-24T14:12:12.182Z"),
+    fill("239934146837783", "BUY", 0.02, 0.08, 0, at),
+    fill("1101803596214024", "BUY", 0.02, 0.06, 0, at),
+    fill("946686701636999", "BUY", 0.02, 0.04, 0, at),
+    fill("711649257997583", "BUY", 0.02, 0.02, 0, at),
+    fill("289344780854684", "BUY", 0.02, 0, 0, at),
+  ];
+  const item = position({
+    displaySymbol: "ZEC", marketId: "ZEC", coin: "ZEC", size: 0.1, entryPrice: 765, markPrice: 770.11,
+    historicalFills,
+    orders: [stop("partial", 748.9, 0.07, "SELL", "ZEC"), stop("core", 684.63, 0, "SELL", "ZEC", true)],
+  });
+  const campaign = reconstructCurrentPerpCampaign(item);
+  assert.equal(campaign.status, "AVAILABLE");
+  assert.equal(campaign.realizedPnl, 0);
+  assert.deepEqual(campaign.fillIds, ["289344780854684", "711649257997583", "946686701636999", "1101803596214024", "239934146837783"]);
+  const risk = calculatePerpPositionRisk(item, 1_000);
+  assert.equal(risk.protection, "FULL");
+  assert.equal(risk.coveragePct, 100);
+  assert.ok(risk.netPnlAtStops !== null);
+  assert.equal(classifyPerpRisk(risk, "Crypto"), "NORMAL");
+});
+
+test("same-timestamp short adds reconstruct from the start-position chain", () => {
+  const at = "2026-08-25T21:07:19.956Z";
+  const historicalFills = [
+    fill("1-later", "SELL", 1, -1, 0, at),
+    fill("2-first", "SELL", 1, 0, 0, at),
+  ];
+  const campaign = reconstructCurrentPerpCampaign(position({
+    side: "SHORT", size: 2, historicalFills, orders: [stop("core", 120, 2, "BUY")],
+  }));
+  assert.equal(campaign.status, "AVAILABLE");
+  assert.deepEqual(campaign.fillIds, ["2-first", "1-later"]);
+});
+
 test("aggregate downside is unavailable with partial coverage while locked profit stays separate", () => {
   const winner = position({ id: "winner", entryPrice: 100, orders: [stop("winner-stop", 110, 2)] });
   const loser = position({ id: "loser", displaySymbol: "ETH", marketId: "ETH", entryPrice: 100, orders: [stop("loser-stop", 80, 2, "SELL", "ETH")] });
@@ -455,7 +495,7 @@ test("risk column sorts by campaign net P&L at stops, not downside dollars only"
 });
 
 test("central theme registry covers traded crypto, memory, and metals symbols", () => {
-  for (const symbol of ["BTC", "ETH", "SOL", "BNB", "HYPE", "LIT", "JTO", "ENA", "ONDO"]) assert.equal(classifyPerpTheme(symbol), "Crypto");
+  for (const symbol of ["BTC", "ETH", "SOL", "BNB", "HYPE", "LIT", "JTO", "ENA", "ONDO", "ZEC"]) assert.equal(classifyPerpTheme(symbol), "Crypto");
   for (const symbol of ["MU", "xyz:DRAM", "SK-HYNIX", "xyz:000660"]) assert.equal(classifyPerpTheme(symbol), "Memory");
   for (const symbol of ["xyz:GOLD", "SILVER", "XAU", "XAG"]) assert.equal(classifyPerpTheme(symbol), "Metals");
   assert.equal(classifyPerpTheme("UNKNOWN"), "UNCLASSIFIED");
@@ -632,6 +672,32 @@ test("posture precedence: unprotected position forces PROTECT NOW even when aggr
   const total = calculatePerpPortfolioRisk([tiny, unprotected], 1_000);
   assert.equal(total.posture.action, "PROTECT NOW");
   assert.equal(total.posture.reason, "PROTECTION_GAP");
+  assert.equal(total.posture.symbol, "LIT");
+});
+
+test("full stops with unreconstructable campaign P&L do not accuse another fully stopped position of missing coverage", () => {
+  const silver = position({
+    id: "SILVER", displaySymbol: "SILVER", marketId: "SILVER", coin: "SILVER",
+    size: 3.01, entryPrice: 68.118, markPrice: 68.987,
+    historicalFills: [
+      fill("old-entry", "BUY", 2.87, 0, 0, "2026-08-21T15:49:46.597Z"),
+      fill("scratch", "SELL", 2.86, 2.87, -9.47, "2026-08-25T02:12:32.297Z"),
+      fill("rebuild", "BUY", 3, 0.01, 0, "2026-08-25T02:33:08.169Z"),
+    ],
+    orders: [stop("silver-core", 65.62, 0, "SELL", "SILVER", true)],
+  });
+  const zec = position({
+    id: "ZEC", displaySymbol: "ZEC", marketId: "ZEC", coin: "ZEC",
+    size: 0.1, entryPrice: 765, markPrice: 770,
+    historicalFills: [fill("zec-partial", "SELL", 0.01, 0.11, 0, "2026-08-25T21:07:19.956Z")],
+    orders: [stop("zec-core", 684, 0, "SELL", "ZEC", true)],
+  });
+  const total = calculatePerpPortfolioRisk([silver, zec], 270);
+  assert.equal(calculatePerpPositionRisk(silver, 270).protection, "FULL");
+  assert.equal(calculatePerpPositionRisk(zec, 270).protection, "FULL");
+  assert.equal(reconstructCurrentPerpCampaign(zec).status, "UNAVAILABLE");
+  assert.equal(total.worstPositionRiskSymbol, "SILVER");
+  assert.notEqual(total.posture.action, "PROTECT NOW");
 });
 
 test("posture precedence: account CRITICAL forces REDUCE RISK NOW", () => {

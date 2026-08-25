@@ -20,7 +20,7 @@ export const CE_PERP_RISK_POLICY = {
 
 /** One deterministic registry; normalized keys make namespaced HIP-3 symbols work unchanged. */
 const THEMES: Record<RecognizedPerpTheme, ReadonlySet<string>> = {
-  Crypto: new Set(["BTC", "ETH", "SOL", "BNB", "HYPE", "LIT", "JTO", "ENA", "ONDO", "XRP", "DOGE", "AVAX", "SUI", "LINK", "AAVE", "UNI", "ARB", "OP", "LTC", "BCH"]),
+  Crypto: new Set(["BTC", "ETH", "SOL", "BNB", "HYPE", "LIT", "JTO", "ENA", "ONDO", "XRP", "DOGE", "AVAX", "SUI", "LINK", "AAVE", "UNI", "ARB", "OP", "LTC", "BCH", "ZEC"]),
   Memory: new Set(["MU", "DRAM", "SNDK", "WDC", "STX", "SKHYNIX", "SKHX", "000660"]),
   Metals: new Set(["GOLD", "XAU", "SILVER", "XAG", "PAXG", "XAUT"]),
   "AI / Compute": new Set(["NVDA", "AMD", "AVGO", "TSM", "ASML", "ARM", "SMCI", "CRWV", "ORCL", "MSFT", "GOOGL", "META"]),
@@ -194,6 +194,52 @@ function signedFillDelta(fill: HyperliquidFill): number | null {
   return fill.side === "BUY" ? fill.size : fill.side === "SELL" ? -fill.size : null;
 }
 
+function fillAfterPosition(fill: HyperliquidFill): number | null {
+  const delta = signedFillDelta(fill);
+  if (!validNumber(fill.startPosition) || delta === null) return null;
+  return fill.startPosition + delta;
+}
+
+function positionsMatch(left: number, right: number): boolean {
+  return Math.abs(left - right) <= Math.max(1e-9, Math.max(Math.abs(left), Math.abs(right)) * 1e-8);
+}
+
+/**
+ * Same-millisecond ladder fills share a timestamp. Fill IDs are not causal, so
+ * order those bursts by startPosition chain instead of string ID.
+ */
+function orderSameTimestampFills(fills: HyperliquidFill[]): HyperliquidFill[] {
+  const remaining = fills.slice();
+  const ordered: HyperliquidFill[] = [];
+  while (remaining.length) {
+    const afters = remaining.map(fillAfterPosition);
+    const startIndex = remaining.findIndex((fill, index) => {
+      if (!validNumber(fill.startPosition)) return index === 0;
+      return !afters.some((after, otherIndex) => otherIndex !== index && after !== null && positionsMatch(after, fill.startPosition!));
+    });
+    if (startIndex < 0) {
+      remaining.sort((left, right) => left.id.localeCompare(right.id));
+      ordered.push(...remaining);
+      break;
+    }
+    ordered.push(remaining.splice(startIndex, 1)[0]);
+  }
+  return ordered;
+}
+
+function orderCampaignFills(fills: HyperliquidFill[]): HyperliquidFill[] {
+  const grouped = new Map<string, HyperliquidFill[]>();
+  for (const fill of fills) {
+    const key = fill.timestamp ?? "";
+    const group = grouped.get(key);
+    if (group) group.push(fill);
+    else grouped.set(key, [fill]);
+  }
+  return [...grouped.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .flatMap(([, group]) => orderSameTimestampFills(group));
+}
+
 function sideOf(value: number): HyperliquidPosition["side"] | null {
   return value > 0 ? "LONG" : value < 0 ? "SHORT" : null;
 }
@@ -203,7 +249,7 @@ export function reconstructCurrentPerpCampaign(position: HyperliquidPosition): C
   const fills = position.historicalFills;
   const unavailable = (limitation: string): CurrentPerpCampaign => ({ status: "UNAVAILABLE", realizedPnl: null, fees: null, fillIds: [], limitation });
   if (!fills?.length) return unavailable("No fill history was returned for this open market.");
-  const ordered = fills.slice().sort((left, right) => `${left.timestamp ?? ""}:${left.id}`.localeCompare(`${right.timestamp ?? ""}:${right.id}`));
+  const ordered = orderCampaignFills(fills);
   if (ordered.some((fill) => !fill.timestamp || !validNumber(fill.startPosition) || signedFillDelta(fill) === null)) {
     return unavailable("Fill history lacks a timestamp, start position, side, or size required for exact campaign reconstruction.");
   }
@@ -543,6 +589,7 @@ export function derivePerpRiskPosture(input: {
   worstTheme: RecognizedPerpTheme | null;
   worstThemeRiskPctOfAccount: number | null;
   positionsWithProtectionGaps: number;
+  protectionGapSymbol?: string | null;
   exact: boolean;
   themeCoverageExact: boolean;
   hasProfitableExposure: boolean;
@@ -550,17 +597,18 @@ export function derivePerpRiskPosture(input: {
   const {
     accountRiskState, accountRiskPctOfAccount, worstPositionRiskState, worstPositionRiskSymbol,
     worstPositionRiskPctOfAccount, worstThemeRiskState, worstTheme, worstThemeRiskPctOfAccount,
-    positionsWithProtectionGaps, exact, themeCoverageExact, hasProfitableExposure,
+    positionsWithProtectionGaps, protectionGapSymbol, exact, themeCoverageExact, hasProfitableExposure,
   } = input;
 
-  if (positionsWithProtectionGaps > 0 || !exact) {
+  if (positionsWithProtectionGaps > 0) {
+    const gapSymbol = protectionGapSymbol ?? worstPositionRiskSymbol ?? undefined;
     return {
       action: "PROTECT NOW",
       reason: "PROTECTION_GAP",
       state: "CRITICAL",
-      symbol: worstPositionRiskSymbol ?? undefined,
-      summary: worstPositionRiskSymbol
-        ? `${worstPositionRiskSymbol} has incomplete stop coverage or unavailable stop data. Define protection before adding risk.`
+      symbol: gapSymbol,
+      summary: gapSymbol
+        ? `${gapSymbol} has incomplete stop coverage or unavailable stop data. Define protection before adding risk.`
         : "One or more positions lack complete stop coverage or required stop data. Define protection before adding risk.",
     };
   }
@@ -789,6 +837,7 @@ export function calculatePerpPortfolioRisk(
   const themeCoverageExact = unclassifiedRiskComplete && unclassifiedRiskDollars <= 0;
 
   const positionsWithProtectionGaps = risks.filter((risk) => risk.protection !== "FULL").length;
+  const protectionGapSymbol = positionRows.find((row) => row.risk.protection !== "FULL")?.position.displaySymbol ?? null;
   const bookProtection = classifyBookProtection(risks);
   const posture = derivePerpRiskPosture({
     accountRiskState,
@@ -800,6 +849,7 @@ export function calculatePerpPortfolioRisk(
     worstTheme,
     worstThemeRiskPctOfAccount,
     positionsWithProtectionGaps,
+    protectionGapSymbol,
     exact,
     themeCoverageExact,
     hasProfitableExposure: hasMeaningfulProfitableExposure(positions, risks, modeledStopBookPnl),
