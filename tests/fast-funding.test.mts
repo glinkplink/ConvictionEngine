@@ -11,6 +11,11 @@ import {
   sofrIorbOnlyWouldClear,
   yenAppreciationPct,
 } from "../engine/fast-funding.ts";
+import {
+  aggregateFundingComponentCoverage,
+  evaluateFundingComponentStatus,
+  type FundingComponentObservation,
+} from "../engine/funding-components.ts";
 
 function datedSeries(start: number, values: number[]) {
   return values.map((value, index) => ({
@@ -344,4 +349,120 @@ test("funding collector requests TGCRRATE from FRED and retains the observation 
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+
+function componentFixture(overrides: Partial<FundingComponentObservation> = {}): FundingComponentObservation {
+  return {
+    id: "sofr",
+    label: "SOFR",
+    observed_at: "2026-08-25T20:00:00.000Z",
+    checked_at: "2026-08-25T20:30:00.000Z",
+    expires_at: "2026-08-28T20:00:00.000Z",
+    source_url: "https://fred.example/SOFR",
+    payload: {
+      kind: "FRED_SERIES",
+      series: "SOFR",
+      value: 3.65,
+      history: [{ date: "2026-08-25", value: 3.65 }],
+    },
+    ...overrides,
+  };
+}
+
+test("funding component timing rejects observation after release and release after check", () => {
+  assert.equal(evaluateFundingComponentStatus(componentFixture({
+    released_at: "2026-08-25T19:00:00.000Z",
+  }), "2026-08-25T21:00:00.000Z"), "UNKNOWN");
+  assert.equal(evaluateFundingComponentStatus(componentFixture({
+    released_at: "2026-08-25T21:00:00.000Z",
+  }), "2026-08-25T21:00:00.000Z"), "UNKNOWN");
+});
+
+test("funding coverage distinguishes complete, deferred, and unusable required components", () => {
+  const now = "2026-08-25T21:00:00.000Z";
+  const component = componentFixture();
+  assert.equal(aggregateFundingComponentCoverage(
+    [component],
+    [{ id: "sofr", label: "SOFR", implemented: true }],
+    now,
+  ).coverage, "FULL");
+  assert.equal(aggregateFundingComponentCoverage(
+    [component],
+    [
+      { id: "sofr", label: "SOFR", implemented: true },
+      { id: "dealer_prime", label: "Dealer/prime", implemented: false },
+    ],
+    now,
+  ).coverage, "PARTIAL");
+  assert.equal(aggregateFundingComponentCoverage(
+    [],
+    [{ id: "sofr", label: "SOFR", implemented: true }],
+    now,
+  ).coverage, "UNKNOWN");
+});
+
+function fundingCollectorDependencies(now: string, failedSeries?: string) {
+  const rateDate = now.slice(0, 10);
+  const previousDate = new Date(new Date(rateDate + "T00:00:00.000Z").getTime() - 86_400_000).toISOString().slice(0, 10);
+  const rates: Record<string, number> = {
+    SOFR: 3.64,
+    SOFR25: 3.60,
+    SOFR99: 3.68,
+    TGCRRATE: 3.63,
+    IORB: 3.65,
+  };
+  const dexHistory = Array.from({ length: 20 }, (_, index) => ({
+    date: new Date(Date.UTC(2026, 7, 6 + index)).toISOString().slice(0, 10),
+    value: 150 - index * 0.1,
+  }));
+  return {
+    now: () => now,
+    fetchFredSeries: async (series: string) => {
+      if (series === failedSeries) throw new Error(series + " unavailable");
+      if (series === "DEXJPUS") return fredSeries(series, dexHistory, now);
+      if (series === "VIXCLS") return fredSeries(series, [{ date: rateDate, value: 18 }], now);
+      return fredSeries(series, [
+        { date: previousDate, value: rates[series] ?? 3.65 },
+        { date: rateDate, value: rates[series] ?? 3.65 },
+      ], now);
+    },
+    fetchRecentRepoOperations: async () => [],
+  };
+}
+
+test("Signal 3 preserves an unexpired component after an individual source failure", async () => {
+  const firstNow = "2026-08-25T21:00:00.000Z";
+  const first = copyForwardSnapshot(structuredClone(seedSnapshot), firstNow);
+  await refreshFastFundingSignals(first, fundingCollectorDependencies(firstNow));
+  const firstSignal = first.signals.find((item) => item.signal_id === 3)!;
+  const retainedTgcr = structuredClone(firstSignal.funding_components?.find((component) => component.id === "tgcr"));
+
+  const secondNow = "2026-08-25T22:00:00.000Z";
+  const second = copyForwardSnapshot(first, secondNow);
+  const refreshed = await refreshFastFundingSignals(second, fundingCollectorDependencies(secondNow, "TGCRRATE"));
+  const secondSignal = second.signals.find((item) => item.signal_id === 3)!;
+
+  assert.deepEqual(secondSignal.funding_components?.find((component) => component.id === "tgcr"), retainedTgcr);
+  assert.equal(secondSignal.coverage, "PARTIAL");
+  assert.notEqual(secondSignal.state_vote, "Waiting for data");
+  assert.equal(refreshed.attempts.find((attempt) => attempt.collector === "FRED TGCRRATE adapter")?.status, "FAILED");
+});
+
+test("Signal 3 becomes Waiting for data when a required retained component expires", async () => {
+  const firstNow = "2026-08-25T21:00:00.000Z";
+  const first = copyForwardSnapshot(structuredClone(seedSnapshot), firstNow);
+  await refreshFastFundingSignals(first, fundingCollectorDependencies(firstNow));
+
+  const expiredNow = "2026-08-29T21:00:00.000Z";
+  const second = copyForwardSnapshot(first, expiredNow);
+  await refreshFastFundingSignals(second, fundingCollectorDependencies(expiredNow, "TGCRRATE"));
+  const signal = second.signals.find((item) => item.signal_id === 3)!;
+
+  assert.equal(signal.coverage, "UNKNOWN");
+  assert.equal(signal.freshness, "UNKNOWN");
+  assert.equal(signal.status, "UNKNOWN");
+  assert.equal(signal.state_vote, "Waiting for data");
+  assert.equal(second.b2.fast[1].state, "MISSING");
+  assert.match(signal.explanation, /missing, expired, or has impossible timing/i);
 });
