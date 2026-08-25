@@ -432,7 +432,26 @@ test("supports independent Position Value, PNL, ROE, Theme, and net-risk sorting
   assert.deepEqual(sortPerpPositions([btc, nvda], risks, "pnl", "asc").map((item) => item.id), ["NVDA", "BTC"]);
   assert.deepEqual(sortPerpPositions([btc, nvda], risks, "roe", "desc").map((item) => item.id), ["BTC", "NVDA"]);
   assert.deepEqual(sortPerpPositions([btc, nvda], risks, "theme", "asc").map((item) => item.id), ["NVDA", "BTC"]);
-  assert.deepEqual(sortPerpPositions([btc, nvda], risks, "risk", "desc").map((item) => item.id), ["NVDA", "BTC"]);
+  assert.deepEqual(sortPerpPositions([btc, nvda], risks, "risk", "desc").map((item) => item.id), ["BTC", "NVDA"]);
+});
+
+test("risk column sorts by campaign net P&L at stops, not downside dollars only", () => {
+  const gold = protectedProfitPosition("GOLD", 60);
+  const silver = protectedProfitPosition("SILVER", 20);
+  const loser = downsidePosition("SOL", 4, 1_000);
+  const risks = new Map([
+    [gold.id, calculatePerpPositionRisk(gold, 1_000)],
+    [silver.id, calculatePerpPositionRisk(silver, 1_000)],
+    [loser.id, calculatePerpPositionRisk(loser, 1_000)],
+  ]);
+  assert.deepEqual(
+    sortPerpPositions([gold, silver, loser], risks, "risk", "desc").map((item) => item.displaySymbol),
+    ["GOLD", "SILVER", "SOL"],
+  );
+  assert.deepEqual(
+    sortPerpPositions([gold, silver, loser], risks, "risk", "asc").map((item) => item.displaySymbol),
+    ["SOL", "SILVER", "GOLD"],
+  );
 });
 
 test("central theme registry covers traded crypto, memory, and metals symbols", () => {
