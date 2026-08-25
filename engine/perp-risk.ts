@@ -372,7 +372,6 @@ function simulateAdverseCampaignPath(
     if (size <= 1e-12) {
       size = 0;
       averageEntry = 0;
-      break;
     }
   }
 
@@ -851,7 +850,7 @@ export function sortPerpPositions(
   const numeric = (value: number | null) => value ?? (direction === "asc" ? Infinity : -Infinity);
   const compare = (left: HyperliquidPosition, right: HyperliquidPosition) => {
     if (key === "theme") return classifyPerpTheme(left.displaySymbol).localeCompare(classifyPerpTheme(right.displaySymbol));
-    if (key === "risk") return numeric(risks.get(left.id)?.riskDollars ?? null) - numeric(risks.get(right.id)?.riskDollars ?? null);
+    if (key === "risk") return numeric(risks.get(left.id)?.netPnlAtStops ?? null) - numeric(risks.get(right.id)?.netPnlAtStops ?? null);
     if (key === "pnl") return numeric(left.unrealizedPnl) - numeric(right.unrealizedPnl);
     if (key === "roe") return numeric(left.returnOnEquity) - numeric(right.returnOnEquity);
     return numeric(left.positionValue) - numeric(right.positionValue);

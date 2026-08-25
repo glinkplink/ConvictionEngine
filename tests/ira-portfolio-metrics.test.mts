@@ -7,6 +7,7 @@ import type { PortfolioPositionRecord } from "../db/portfolio-store.ts";
 import {
   computeDryPowder,
   computeIraPortfolioMetrics,
+  isInvestedIraPosition,
   resolveUnderlyingTicker,
 } from "../lib/ira-portfolio-metrics.ts";
 import { parseSchwabAccountSummaryText } from "../importers/schwab/parse-layout-text.ts";
@@ -51,6 +52,31 @@ test("parses IRA account cash and cash position from Schwab layout", () => {
   const swvxx = concentrationParsed.holdings.find((holding) => holding.assetKey === "SWVXX");
   assert.equal(cash?.marketValue, 50);
   assert.equal(swvxx?.marketValue, 300);
+});
+
+test("treats last two account-row dollars as NAV and cash when day-change dollars are omitted", () => {
+  const parsed = parseSchwabAccountSummaryText(`Accounts
+Account Name    Day Change $   Day Change %   Account Value   Cash & Cash Investments
+Roth Contributory IRA    --    -0.05%    $670.00    $350.00
+
+Positions
+ Equities
+`);
+  assert.equal(parsed.accountNav, 670);
+  assert.equal(parsed.accountCashAndInvestments, 350);
+});
+
+test("reads wrapped Roth account-row dollars from the following line", () => {
+  const parsed = parseSchwabAccountSummaryText(`Accounts
+Account Name    Day Change $   Day Change %   Account Value   Cash & Cash Investments
+Roth Contributory IRA
+    -$12.34    -0.05%    $670.00    $350.00
+
+Positions
+ Equities
+`);
+  assert.equal(parsed.accountNav, 670);
+  assert.equal(parsed.accountCashAndInvestments, 350);
 });
 
 test("decodes option underlying for concentration rollup", () => {
@@ -187,6 +213,65 @@ test("derives cash from account balance when no cash position exists", () => {
   assert.equal(dryPowder.swvxx, 300);
   assert.equal(dryPowder.cash, 50);
   assert.equal(dryPowder.cashSource, "account_balance");
+});
+
+test("does not double-count SWVXX when the Cash line is already the sweep total", () => {
+  const dryPowder = computeDryPowder({
+    positions: [
+      basePosition({ id: "ira:CASH", assetKey: "CASH", instrumentType: "cash", marketValue: 350, displayInstrument: "Cash" }),
+      basePosition({ id: "ira:SWVXX", assetKey: "SWVXX", instrumentType: "cash", marketValue: 300, displayInstrument: "Money market" }),
+    ],
+    accountValue: 2000,
+    accountCashAndInvestments: 350,
+  });
+  assert.equal(dryPowder.swvxx, 300);
+  assert.equal(dryPowder.cash, 50);
+  assert.equal(dryPowder.totalDryPowder, 350);
+  assert.equal(dryPowder.cashSource, "account_balance");
+});
+
+test("estimates residual cash from account value minus positions", () => {
+  const dryPowder = computeDryPowder({
+    positions: [basePosition({ assetKey: "EXAM", underlying: "EXAM", marketValue: 400 })],
+    accountValue: 500,
+    accountCashAndInvestments: null,
+  });
+  assert.equal(dryPowder.cash, 100);
+  assert.equal(dryPowder.swvxx, 0);
+  assert.equal(dryPowder.cashSource, "residual");
+});
+
+test("omits top-3 concentration percent when account value is missing", () => {
+  const metrics = computeIraPortfolioMetrics({
+    positions: [basePosition({ assetKey: "EXAM", underlying: "EXAM", marketValue: 400 })],
+    accountValue: null,
+  });
+  assert.equal(metrics.concentration[0].allocationPct, null);
+  assert.equal(metrics.top3ConcentrationPct, null);
+  assert.equal(metrics.largestPosition?.ticker, "EXAM");
+  assert.equal(metrics.largestPosition?.allocationPct, null);
+});
+
+test("rolls up an ETF/CEF to its ticker", () => {
+  const metrics = computeIraPortfolioMetrics({
+    positions: [basePosition({
+      assetKey: "DEMO",
+      underlying: "DEMO",
+      instrumentType: "etf",
+      marketValue: 80,
+      displayInstrument: "ETF",
+    })],
+    accountValue: 400,
+  });
+  assert.equal(metrics.concentration[0].ticker, "DEMO");
+  assert.equal(metrics.concentration[0].etfValue, 80);
+  assert.equal(metrics.concentration[0].allocationPct, 20);
+});
+
+test("treats cash and SWVXX as dry powder, not invested conviction inputs", () => {
+  assert.equal(isInvestedIraPosition(basePosition({ assetKey: "CASH", instrumentType: "cash" })), false);
+  assert.equal(isInvestedIraPosition(basePosition({ assetKey: "SWVXX", instrumentType: "cash" })), false);
+  assert.equal(isInvestedIraPosition(basePosition({ assetKey: "EXAM", instrumentType: "equity" })), true);
 });
 
 test("rolled-up ticker values equal component positions", () => {

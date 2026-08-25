@@ -37,20 +37,30 @@ function parseSnapshotUpdatedAt(text: string): string | null {
 }
 
 function parseIraAccountRow(text: string): { accountNav: number | null; accountCashAndInvestments: number | null } {
-  const line = text.match(/Roth Contributory IRA[^\n]*/)?.[0];
-  if (!line) return { accountNav: null, accountCashAndInvestments: null };
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((line) => /Roth Contributory IRA/.test(line));
+  if (start < 0) return { accountNav: null, accountCashAndInvestments: null };
 
-  const monies = extractMoneyValues(line);
+  const windowLines = [lines[start]];
+  for (let i = start + 1; i < lines.length && windowLines.length < 3; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) break;
+    if (/^(Positions|Account Name|Equities|ETFs|Options|Cash & Money Market|Disclosures)\b/i.test(trimmed)) break;
+    windowLines.push(lines[i]);
+  }
+
+  const window = windowLines.join("\n");
+  const monies = extractMoneyValues(window);
   if (monies.length >= 2) {
     return {
-      accountNav: monies[1],
-      accountCashAndInvestments: monies[2] ?? null,
+      accountNav: monies[monies.length - 2] ?? null,
+      accountCashAndInvestments: monies[monies.length - 1] ?? null,
     };
   }
 
-  const legacy = line.match(IRA_NAV);
+  const legacy = window.match(IRA_NAV) ?? text.match(IRA_NAV);
   return {
-    accountNav: legacy ? parseMoney(legacy[1]) : null,
+    accountNav: legacy ? parseMoney(legacy[1]) : monies[0] ?? null,
     accountCashAndInvestments: null,
   };
 }

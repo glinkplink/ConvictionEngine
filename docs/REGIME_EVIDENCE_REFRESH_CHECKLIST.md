@@ -51,10 +51,10 @@ CHECK OFF EACH TO-DO AND CROSS OUT EACH PR ONCE COMPLETE.
 
 Two PRs. **P1-1** is code; **P1-2** is the first live review that proves the gate.
 
-### PR P1-1 — Signal 9 coverage validation
+### ~~PR P1-1 — Signal 9 coverage validation~~ ✅ merged ([#17](https://github.com/glinkplink/ConvictionEngine/pull/17))
 
-- [ ] Add the required seven-issuer coverage list to a Signal 9 `NO_EVENT` review: ORCL, CRWV, APLD, NBIS, IREN, EQIX, and DLR.
-- [ ] Reject a Signal 9 `NO_EVENT` conclusion that omits a covered issuer or its filing/credit-exhibit source.
+- [x] Add the required seven-issuer coverage list to a Signal 9 `NO_EVENT` review: ORCL, CRWV, APLD, NBIS, IREN, EQIX, and DLR.
+- [x] Reject a Signal 9 `NO_EVENT` conclusion that omits a covered issuer or its filing/credit-exhibit source.
 
 ### PR P1-2 — First complete Signal 9 review
 

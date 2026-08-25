@@ -8,6 +8,7 @@ import { iraViewMode } from "@/lib/ira-view-mode";
 import {
   computeIraPortfolioMetrics,
   filterPositionsByBucket,
+  isInvestedIraPosition,
   type IraConcentrationRow,
   type IraPortfolioMetrics,
 } from "@/lib/ira-portfolio-metrics";
@@ -117,17 +118,21 @@ function IraSummaryOverview({ metrics, freshness }: { metrics: IraPortfolioMetri
 function IraConcentrationSection({
   rows,
   accountValue,
-  onSelectPosition,
+  onSelectPositionId,
 }: {
   rows: IraConcentrationRow[];
   accountValue: number | null;
-  onSelectPosition: (position: PortfolioPositionRecord) => void;
+  onSelectPositionId: (positionId: string) => void;
 }) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
   if (rows.length === 0) {
     return <div className="empty-inline">No underlying exposure to summarize yet.</div>;
   }
+
+  const toggle = (ticker: string, isOpen: boolean) => {
+    setExpanded((current) => ({ ...current, [ticker]: !isOpen }));
+  };
 
   return <div className="ira-concentration">
     <div className="matrix-wrap"><table className="matrix ira-concentration-table">
@@ -146,7 +151,7 @@ function IraConcentrationSection({
           const isOpen = expanded[row.ticker] ?? false;
           const barWidth = row.allocationPct != null ? Math.min(100, Math.max(0, row.allocationPct)) : 0;
           return <Fragment key={row.ticker}>
-            <tr className="ira-conc-row" tabIndex={0} onClick={() => setExpanded((current) => ({ ...current, [row.ticker]: !isOpen }))} onKeyDown={(event) => { if (event.key === "Enter") setExpanded((current) => ({ ...current, [row.ticker]: !isOpen })); }}>
+            <tr className="ira-conc-row" tabIndex={0} aria-expanded={isOpen} onClick={() => toggle(row.ticker, isOpen)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(row.ticker, isOpen); } }}>
               <td><strong>{row.ticker}</strong><i className="ira-conc-bar" aria-hidden="true"><b style={{ width: `${barWidth}%` }}/></i></td>
               <td><strong>{pctPlain(row.allocationPct)}</strong></td>
               <td>{money(row.totalValue)}</td>
@@ -160,7 +165,7 @@ function IraConcentrationSection({
               <div className="ira-conc-detail">
                 <span className="eyebrow">CONTRIBUTING POSITIONS</span>
                 <ul>{row.instruments.map((instrument) => <li key={instrument.positionId}>
-                  <button type="button" className="text-button" onClick={(event) => { event.stopPropagation(); onSelectPosition({ id: instrument.positionId } as PortfolioPositionRecord); }}>{instrument.label}</button>
+                  <button type="button" className="text-button" onClick={(event) => { event.stopPropagation(); onSelectPositionId(instrument.positionId); }}>{instrument.label}</button>
                   <span>{bucketLabel(instrument.bucket)}</span>
                   <strong>{money(instrument.marketValue)}</strong>
                   {instrument.optionNotional != null && <small title="Secondary reference only; allocation uses market value">Notional {money(instrument.optionNotional)}</small>}
@@ -173,34 +178,6 @@ function IraConcentrationSection({
       </tbody>
     </table></div>
   </div>;
-}
-
-function HoldingsTable({
-  title,
-  eyebrow,
-  positions,
-  onSelectPosition,
-}: {
-  title: string;
-  eyebrow: string;
-  positions: PortfolioPositionRecord[];
-  onSelectPosition: (position: PortfolioPositionRecord) => void;
-}) {
-  if (positions.length === 0) return null;
-  return <>
-    <div className="section-heading"><div><span className="eyebrow">{eyebrow}</span><h2>{title}</h2></div><Pill>{positions.length}</Pill></div>
-    <div className="matrix-wrap"><table className="matrix decision-table"><thead><tr><th>Asset</th><th>Instrument</th><th>Qty</th><th>Mark</th><th>Value</th><th>P / L</th><th>% portfolio</th></tr></thead><tbody>
-      {positions.map((position) => <tr key={position.id} tabIndex={0} onClick={() => onSelectPosition(position)} onKeyDown={(event) => { if (event.key === "Enter") onSelectPosition(position); }}>
-        <td><strong>{position.assetKey}</strong><small>{position.description}</small></td>
-        <td>{position.displayInstrument}</td>
-        <td>{position.quantity}</td>
-        <td>{money(position.currentPrice)}</td>
-        <td>{money(position.marketValue)}</td>
-        <td>{pct(position.unrealizedPnlPct)}</td>
-        <td>{position.holdingsPct != null ? `${position.holdingsPct.toFixed(2)}%` : "—"}</td>
-      </tr>)}
-    </tbody></table></div>
-  </>;
 }
 
 export function PortfolioPositionDetail({
@@ -325,6 +302,63 @@ export function PortfolioPositionDetail({
   </div>;
 }
 
+function valueOf(positions: PortfolioPositionRecord[]) {
+  return positions.reduce((sum, position) => sum + (position.marketValue ?? 0), 0);
+}
+
+function allocationOf(value: number, nav: number | null | undefined) {
+  return nav && nav > 0 ? (value / nav) * 100 : null;
+}
+
+function allocationLabel(value: number | null | undefined) {
+  return value === null || value === undefined || !Number.isFinite(value) ? "—" : `${value.toFixed(1)}%`;
+}
+
+function pnlTone(value: number | null | undefined) {
+  if (value === null || value === undefined || value === 0) return "text-muted";
+  return value > 0 ? "text-green" : "text-red";
+}
+
+function IraHoldingsSection({
+  eyebrow,
+  title,
+  positions,
+  nav,
+  onSelectPosition,
+}: {
+  eyebrow: string;
+  title: string;
+  positions: PortfolioPositionRecord[];
+  nav: number | null | undefined;
+  onSelectPosition: (position: PortfolioPositionRecord) => void;
+}) {
+  const marketValue = valueOf(positions);
+  const unrealizedPnl = positions.reduce((sum, position) => sum + (position.unrealizedPnl ?? 0), 0);
+
+  return <section className="ira-holdings-section">
+    <header className="ira-section-heading">
+      <div><span className="eyebrow">{eyebrow}</span><h2>{title}</h2></div>
+      <dl>
+        <div><dt>Positions</dt><dd>{positions.length}</dd></div>
+        <div><dt>Market value</dt><dd>{money(marketValue)}</dd></div>
+        <div><dt>Unrealized P / L</dt><dd className={pnlTone(unrealizedPnl)}>{money(unrealizedPnl)}</dd></div>
+        <div><dt>Allocation</dt><dd>{allocationLabel(allocationOf(marketValue, nav))}</dd></div>
+      </dl>
+    </header>
+    <div className="matrix-wrap ira-matrix-wrap"><table className="matrix decision-table ira-holdings-table"><thead><tr><th>Asset</th><th>Instrument</th><th>Quantity</th><th>Mark</th><th>Market value</th><th>Total return</th><th>Allocation</th></tr></thead><tbody>
+      {positions.length > 0 ? positions.map((position) => <tr key={position.id} tabIndex={0} onClick={() => onSelectPosition(position)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onSelectPosition(position); } }}>
+        <td><strong>{position.assetKey}</strong><small>{position.description || position.underlying || "Brokerage position"}</small></td>
+        <td><strong>{position.displayInstrument}</strong><small>{position.instrumentType === "option" && position.expiration ? `Expires ${new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(new Date(`${position.expiration}T00:00:00Z`))}` : position.instrumentType === "etf" ? "ETF / closed-end fund" : position.instrumentType === "cash" ? "Cash reserve" : "Equity"}</small></td>
+        <td>{position.quantity}</td>
+        <td>{money(position.currentPrice)}</td>
+        <td><strong>{money(position.marketValue)}</strong></td>
+        <td className={pnlTone(position.unrealizedPnl)}><strong>{money(position.unrealizedPnl)}</strong><small>{pct(position.unrealizedPnlPct)}</small></td>
+        <td>{allocationLabel(allocationOf(position.marketValue ?? 0, nav))}</td>
+      </tr>) : <tr className="ira-empty-row"><td colSpan={7}>No positions in this section.</td></tr>}
+    </tbody></table></div>
+  </section>;
+}
+
 export function IraPortfolioView({
   portfolio,
   portfolioStatus,
@@ -354,14 +388,21 @@ export function IraPortfolioView({
     accountValue: portfolio.portfolioNav,
     accountCashAndInvestments: portfolio.accountCashAndInvestments,
   }) : null;
+  const equities = filterPositionsByBucket(positions, "shares");
+  const funds = filterPositionsByBucket(positions, "etf");
+  const options = filterPositionsByBucket(positions, "options");
+  const cash = positions.filter((position) => position.instrumentType === "cash");
+  const brokerageNav = portfolio?.portfolioNav;
+  const holdingsTotal = valueOf(positions);
+  const allocationNav = brokerageNav ?? holdingsTotal;
+  const reconciliation = portfolio?.lastImport?.reconciliation;
+  const importChanges = (reconciliation?.added.length ?? 0) + (reconciliation?.changed.length ?? 0) + (reconciliation?.removed.length ?? 0);
   const pickBrokerageFile = () => fileInputRef.current?.click();
   const onBrokerageFile = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (file) onImportFile(file);
   };
-
-  const resolvePosition = (partial: PortfolioPositionRecord) => positions.find((position) => position.id === partial.id) ?? partial;
 
   if (mode === "loading") {
     return <section className="page-view"><div className="empty-state"><span className="eyebrow">IRA HOLDINGS</span><h2>Loading brokerage portfolio…</h2><p>Reading the last imported Schwab snapshot from server storage.</p></div></section>;
@@ -376,14 +417,14 @@ export function IraPortfolioView({
   return <section className="page-view">
     <div className="page-heading compact">
       <div>
-        <span className="eyebrow">IMPORT-DRIVEN IRA</span>
-        <h1>IRA holdings from brokerage export</h1>
-        <p>Underlying concentration, dry powder, and instrument detail from the latest Schwab Account Summary import.</p>
+        <span className="eyebrow">IRA PORTFOLIO</span>
+        <h1>Brokerage holdings</h1>
+        <p>Concentration, dry powder, and instrument detail from the latest Schwab snapshot. Select any position to review its instrument facts, thesis, and CE assessment.</p>
         {hasImport && <p className="section-intro">IRA snapshot updated: <strong>{fmtTime(portfolio?.sourceUpdatedAt ?? portfolio?.portfolioUpdatedAt)}</strong></p>}
       </div>
       <div className="top-actions-inline">
         <input ref={fileInputRef} type="file" accept=".pdf,application/pdf" hidden onChange={onBrokerageFile}/>
-        <button className="refresh-button" onClick={pickBrokerageFile} disabled={importing}>{importing ? "Importing…" : "Import latest brokerage export"}</button>
+        <button className="refresh-button" onClick={pickBrokerageFile} disabled={importing}>{importing ? "Importing…" : "Import Schwab PDF"}</button>
         {hasImport && <Pill tone={freshnessTone(portfolio?.freshness ?? null)}>{freshnessLabel(portfolio?.freshness ?? null)}</Pill>}
       </div>
     </div>
@@ -394,33 +435,40 @@ export function IraPortfolioView({
 
     {hasImport && metrics ? <>
       <IraSummaryOverview metrics={metrics} freshness={portfolio?.freshness ?? null}/>
+      {brokerageNav == null && <p className="section-intro">Brokerage NAV not in export. Instrument allocation uses Holdings total.</p>}
 
       <div className="section-heading"><div><span className="eyebrow">UNDERLYING EXPOSURE</span><h2>Concentration by ticker</h2></div><span>Shares, ETFs, and options rolled up to one underlying</span></div>
-      <IraConcentrationSection rows={metrics.concentration} accountValue={metrics.accountValue} onSelectPosition={(position) => onSelectPosition(resolvePosition(position))}/>
+      <IraConcentrationSection rows={metrics.concentration} accountValue={metrics.accountValue} onSelectPositionId={(positionId) => { const found = positions.find((position) => position.id === positionId); if (found) onSelectPosition(found); }}/>
 
-      <HoldingsTable title="Equities" eyebrow="EQUITIES" positions={filterPositionsByBucket(positions, "shares")} onSelectPosition={onSelectPosition}/>
-      <HoldingsTable title="ETFs / Closed-End Funds" eyebrow="ETFS / CEFS" positions={filterPositionsByBucket(positions, "etf")} onSelectPosition={onSelectPosition}/>
-      <HoldingsTable title="Options" eyebrow="OPTIONS" positions={filterPositionsByBucket(positions, "options")} onSelectPosition={onSelectPosition}/>
+      <div className="ira-holdings-stack">
+        <IraHoldingsSection eyebrow="DIRECT OWNERSHIP" title="Equities" positions={equities} nav={allocationNav} onSelectPosition={onSelectPosition}/>
+        <IraHoldingsSection eyebrow="DIVERSIFIED / STRUCTURED FUNDS" title="ETFs & closed-end funds" positions={funds} nav={allocationNav} onSelectPosition={onSelectPosition}/>
+        <IraHoldingsSection eyebrow="DEFINED-DURATION EXPOSURE" title="Options" positions={options} nav={allocationNav} onSelectPosition={onSelectPosition}/>
+        <IraHoldingsSection eyebrow="RESERVE" title="Cash & money market" positions={cash} nav={allocationNav} onSelectPosition={onSelectPosition}/>
+      </div>
 
-      {portfolio?.lastImport?.reconciliation && (portfolio.lastImport.reconciliation.added.length > 0 || portfolio.lastImport.reconciliation.removed.length > 0 || portfolio.lastImport.reconciliation.changed.length > 0) && <details className="input-panel ira-import-changes"><summary><div><span className="eyebrow">LAST IMPORT CHANGES</span><h2>Reconciliation</h2></div><b>＋</b></summary>
-        <ul className="reconciliation-list">
-          {portfolio.lastImport.reconciliation.added.map((item) => <li key={item.positionId}>{item.label}</li>)}
-          {portfolio.lastImport.reconciliation.changed.map((item) => <li key={item.positionId}>{item.label} — {item.detail}</li>)}
-          {portfolio.lastImport.reconciliation.removed.map((item) => <li key={item.positionId}>{item.label}</li>)}
-        </ul>
+      {portfolio?.lastImport && <details className="ira-import-changes">
+        <summary><div><span className="eyebrow">LAST IMPORT CHANGES</span><strong>{importChanges === 0 ? "No position changes" : `${importChanges} position change${importChanges === 1 ? "" : "s"}`}</strong><small>{portfolio.lastImport.sourceFilename} · Imported {fmtTime(portfolio.lastImport.importedAt)}</small></div><div className="ira-change-counts"><span className="text-green">+{reconciliation?.added.length ?? 0}</span><span className="text-amber">~{reconciliation?.changed.length ?? 0}</span><span className="text-red">−{reconciliation?.removed.length ?? 0}</span><b aria-hidden="true">⌄</b></div></summary>
+        <div className="ira-import-body">
+          {!reconciliation || importChanges === 0 ? <p>No holdings were added, removed, or materially changed in the latest import.</p> : <div className="ira-change-groups">
+            {reconciliation.added.length > 0 && <section><h3 className="text-green">Added</h3><ul>{reconciliation.added.map((item) => <li key={item.positionId}>{item.label}</li>)}</ul></section>}
+            {reconciliation.changed.length > 0 && <section><h3 className="text-amber">Changed</h3><ul>{reconciliation.changed.map((item) => <li key={item.positionId}>{item.label}{item.detail ? ` — ${item.detail}` : ""}</li>)}</ul></section>}
+            {reconciliation.removed.length > 0 && <section><h3 className="text-red">Removed</h3><ul>{reconciliation.removed.map((item) => <li key={item.positionId}>{item.label}</li>)}</ul></section>}
+          </div>}
+        </div>
       </details>}
     </> : <div className="empty-state">
       <span className="eyebrow">NO BROKERAGE IMPORT YET</span>
       <h2>No brokerage portfolio has been imported yet.</h2>
       <p>Export Account Summary from Schwab, then import the PDF here.</p>
-      <button className="primary-button" onClick={pickBrokerageFile} disabled={importing}>{importing ? "Importing…" : "Import latest brokerage export"}</button>
+      <button className="primary-button" onClick={pickBrokerageFile} disabled={importing}>{importing ? "Importing…" : "Import Schwab PDF"}</button>
     </div>}
   </section>;
 }
 
 export function portfolioToConvictionPositions(portfolio: PortfolioState | null): PortfolioPosition[] {
   if (!portfolio) return [];
-  return portfolio.positions.map((position) => toPortfolioPosition(
+  return portfolio.positions.filter(isInvestedIraPosition).map((position) => toPortfolioPosition(
     position,
     portfolio.assets[position.assetKey],
     portfolio.positionMeta[position.id],

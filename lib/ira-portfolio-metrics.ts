@@ -51,6 +51,10 @@ export type IraPortfolioMetrics = {
 
 const DRY_POWDER_TICKERS = new Set(["SWVXX", "CASH"]);
 
+export function isInvestedIraPosition(position: Pick<PortfolioPositionRecord, "assetKey" | "instrumentType">): boolean {
+  return !DRY_POWDER_TICKERS.has(position.assetKey) && position.instrumentType !== "cash";
+}
+
 function finite(value: number | null | undefined): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
@@ -120,6 +124,15 @@ export function computeDryPowder(input: {
   if (cashPosition?.marketValue != null && Number.isFinite(cashPosition.marketValue)) {
     cash = cashPosition.marketValue;
     cashSource = "cash_position";
+    if (
+      input.accountCashAndInvestments != null
+      && Number.isFinite(input.accountCashAndInvestments)
+      && cash + swvxx > input.accountCashAndInvestments + 0.01
+    ) {
+      cash = Math.max(0, input.accountCashAndInvestments - swvxx);
+      cashSource = "account_balance";
+      cashSourceNote = "Cash line treated as combined cash and SWVXX; using account Cash & Cash Investments minus SWVXX.";
+    }
   } else if (input.accountCashAndInvestments != null && Number.isFinite(input.accountCashAndInvestments)) {
     cash = Math.max(0, input.accountCashAndInvestments - swvxx);
     cashSource = "account_balance";
@@ -157,7 +170,7 @@ export function computeIraPortfolioMetrics(input: {
     accountCashAndInvestments: input.accountCashAndInvestments ?? null,
   });
 
-  const investedPositions = input.positions.filter((position) => !DRY_POWDER_TICKERS.has(position.assetKey) && position.instrumentType !== "cash");
+  const investedPositions = input.positions.filter(isInvestedIraPosition);
   const investedValue = investedPositions.reduce((sum, position) => sum + finite(position.marketValue), 0);
 
   const optionPositions = input.positions.filter((position) => position.instrumentType === "option");
@@ -220,8 +233,9 @@ export function computeIraPortfolioMetrics(input: {
       }
     : null;
 
-  const top3ConcentrationPct = concentration.length > 0
-    ? concentration.slice(0, 3).reduce((sum, row) => sum + (row.allocationPct ?? 0), 0)
+  const top3 = concentration.slice(0, 3);
+  const top3ConcentrationPct = top3.length > 0 && top3.every((row) => row.allocationPct != null)
+    ? top3.reduce((sum, row) => sum + (row.allocationPct ?? 0), 0)
     : null;
 
   return {
@@ -243,7 +257,7 @@ export function filterPositionsByBucket(
   bucket: IraInstrumentBucket,
 ): PortfolioPositionRecord[] {
   return positions.filter((position) => {
-    if (DRY_POWDER_TICKERS.has(position.assetKey) || position.instrumentType === "cash") return false;
+    if (!isInvestedIraPosition(position)) return false;
     return instrumentBucket(position) === bucket;
   });
 }

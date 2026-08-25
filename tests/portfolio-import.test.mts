@@ -56,6 +56,17 @@ test("parses sanitized Schwab layout fixture", () => {
   assert.equal(swvxx?.marketValue, 100);
 });
 
+test("sanitized Schwab fixture omits brokerage NAV but holdings total drives allocation", () => {
+  assert.equal(sanitizedParsed.accountNav, null);
+  const holdingsTotal = sanitizedParsed.holdings.reduce((sum, holding) => sum + holding.marketValue, 0);
+  assert.equal(holdingsTotal, 1300);
+  const equity = sanitizedParsed.holdings.find((holding) => holding.assetKey === "EXAM");
+  assert.ok(equity);
+  assert.equal(equity?.holdingsPct, 50);
+  const equityAllocationPct = (equity!.marketValue / holdingsTotal) * 100;
+  assert.ok(equityAllocationPct > 76.8 && equityAllocationPct < 77.0);
+});
+
 test("decodes Schwab option symbols", () => {
   const decoded = decodeSchwabOptionSymbol("MOS 01/21/2028 50.00 CMOS");
   assert.ok(decoded);
@@ -83,6 +94,28 @@ test("portfolio import persists holdings and survives reopen", async () => {
 
       const duplicate = reopened.importParsedExport("sanitized.layout.txt", new Date().toISOString(), "hash-1", sanitizedParsed);
       assert.equal(duplicate.skipped, true);
+    } finally {
+      cleanupTemp(dbPath);
+    }
+  });
+});
+
+test("persists account cash and investments from a concentration fixture", async () => {
+  const concentrationPath = fileURLToPath(new URL("./fixtures/schwab-ira-concentration.layout.txt", import.meta.url));
+  const concentrationParsed = parseSchwabAccountSummaryText(fs.readFileSync(concentrationPath, "utf8"));
+  await withTempDb(async (dbPath) => {
+    try {
+      const store = getPortfolioStore();
+      const imported = store.importParsedExport("concentration.layout.txt", new Date().toISOString(), "hash-cash", concentrationParsed);
+      assert.equal(imported.ok, true);
+      assert.equal(store.readState().accountCashAndInvestments, 350);
+      assert.equal(store.readState().portfolioNav, 670);
+
+      closeSqliteConnection();
+      resetPortfolioStore();
+      const reopened = getPortfolioStore().readState();
+      assert.equal(reopened.accountCashAndInvestments, 350);
+      assert.equal(reopened.portfolioNav, 670);
     } finally {
       cleanupTemp(dbPath);
     }
