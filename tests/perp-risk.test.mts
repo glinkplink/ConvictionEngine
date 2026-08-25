@@ -12,11 +12,17 @@ import {
   classifyPerpTheme,
   classifyThemePerpRisk,
   derivePerpRiskPosture,
+  formatPerpRiskActionHeadline,
   formatStopAllocation,
   reconstructCurrentPerpCampaign,
   sortPerpPositions,
   totalDisplayedNotional,
+  type PerpRiskPosture,
 } from "../engine/perp-risk.ts";
+
+function posture(overrides: Partial<PerpRiskPosture>): PerpRiskPosture {
+  return { action: "HOLD RISK", reason: "CAPACITY_AVAILABLE", state: "NORMAL", summary: "x", ...overrides };
+}
 
 function fill(id: string, side: "BUY" | "SELL", size: number, startPosition: number, closedPnl = 0, timestamp = "2026-08-24T12:00:00.000Z"): HyperliquidFill {
   return { id, marketId: "SOL", coin: "SOL", direction: null, side, price: 100, size, closedPnl, fee: 0.1, feeToken: "USDC", timestamp, startPosition, orderId: null };
@@ -196,7 +202,7 @@ test("supports independent Position Value, PNL, ROE, Theme, and net-risk sorting
 });
 
 test("central theme registry covers traded crypto, memory, and metals symbols", () => {
-  for (const symbol of ["BTC", "ETH", "SOL", "BNB", "HYPE", "LIT", "JTO", "ENA"]) assert.equal(classifyPerpTheme(symbol), "Crypto");
+  for (const symbol of ["BTC", "ETH", "SOL", "BNB", "HYPE", "LIT", "JTO", "ENA", "ONDO"]) assert.equal(classifyPerpTheme(symbol), "Crypto");
   for (const symbol of ["MU", "xyz:DRAM", "SK-HYNIX", "xyz:000660"]) assert.equal(classifyPerpTheme(symbol), "Memory");
   for (const symbol of ["xyz:GOLD", "SILVER", "XAU", "XAG"]) assert.equal(classifyPerpTheme(symbol), "Metals");
   assert.equal(classifyPerpTheme("UNKNOWN"), "UNCLASSIFIED");
@@ -479,8 +485,62 @@ test("RISK CAPACITY AVAILABLE is not an unconditional add/buy/long signal", () =
   assert.match(posture.summary, /does not|still requires/i);
 });
 
+test("action headlines interpolate the binding symbol or theme without changing the verb", () => {
+  assert.equal(formatPerpRiskActionHeadline(posture({ action: "PROTECT NOW", reason: "PROTECTION_GAP", state: "CRITICAL", symbol: "ONDO" })), "PROTECT ONDO NOW");
+  assert.equal(formatPerpRiskActionHeadline(posture({ action: "PROTECT NOW", reason: "PROTECTION_GAP", state: "CRITICAL" })), "PROTECT NOW");
+  assert.equal(formatPerpRiskActionHeadline(posture({ action: "REDUCE RISK NOW", reason: "ACCOUNT_CRITICAL", state: "CRITICAL" })), "REDUCE BOOK RISK NOW");
+  assert.equal(formatPerpRiskActionHeadline(posture({ action: "REDUCE RISK NOW", reason: "THEME_CRITICAL", state: "CRITICAL", theme: "Metals" })), "REDUCE METALS RISK NOW");
+  assert.equal(formatPerpRiskActionHeadline(posture({ action: "REDUCE CONCENTRATION", reason: "POSITION_CRITICAL", state: "CRITICAL", symbol: "SILVER" })), "REDUCE SILVER CONCENTRATION");
+  assert.equal(formatPerpRiskActionHeadline(posture({ action: "REDUCE RISK", reason: "ACCOUNT_HIGH", state: "HIGH" })), "REDUCE BOOK RISK");
+  assert.equal(formatPerpRiskActionHeadline(posture({ action: "REDUCE RISK", reason: "THEME_HIGH", state: "HIGH", theme: "Metals" })), "REDUCE METALS RISK");
+  assert.equal(formatPerpRiskActionHeadline(posture({ action: "REDUCE RISK", reason: "THEME_HIGH", state: "HIGH", symbol: "SILVER" })), "REDUCE SILVER RISK");
+  assert.equal(formatPerpRiskActionHeadline(posture({ action: "TAKE PROFITS / TIGHTEN PROTECTION", reason: "ACCOUNT_HIGH", state: "HIGH" })), "TAKE PROFITS / TIGHTEN PROTECTION");
+  assert.equal(formatPerpRiskActionHeadline(posture({ action: "HOLD RISK", reason: "POSITION_HIGH", state: "HIGH", symbol: "HYPE" })), "HOLD HYPE RISK");
+  assert.equal(formatPerpRiskActionHeadline(posture({ action: "HOLD RISK", reason: "THEME_ELEVATED", state: "ELEVATED", theme: "Crypto" })), "HOLD CRYPTO RISK");
+  assert.equal(formatPerpRiskActionHeadline(posture({ action: "RISK CAPACITY AVAILABLE", reason: "CAPACITY_AVAILABLE", state: "NORMAL" })), "RISK CAPACITY AVAILABLE");
+});
+
+test("theme top risk driver is highest risk-to-stops, not largest notional", () => {
+  const accountValue = 1_000;
+  const silver = downsidePosition("SILVER", 7.4, accountValue);
+  const fatGold = protectedProfitPosition("GOLD", 5);
+  fatGold.positionValue = 5_000;
+  const total = calculatePerpPortfolioRisk([silver, fatGold], accountValue);
+  const metals = total.themes.find((theme) => theme.theme === "Metals");
+  assert.ok(metals);
+  assert.equal(metals!.topRiskDriver, "SILVER");
+  assert.deepEqual(metals!.otherSymbols, ["GOLD"]);
+  assert.ok((fatGold.positionValue ?? 0) > (silver.positionValue ?? 0));
+});
+
+test("unprotected symbols outrank defined downside as the top risk driver", () => {
+  const sol = downsidePosition("SOL", 2, 1_000);
+  const lit = position({ id: "LIT:master", displaySymbol: "LIT", marketId: "LIT", coin: "LIT", orders: [] });
+  const total = calculatePerpPortfolioRisk([sol, lit], 1_000);
+  const crypto = total.themes.find((theme) => theme.theme === "Crypto");
+  assert.equal(crypto!.topRiskDriver, "LIT");
+  assert.deepEqual(crypto!.otherSymbols, ["SOL"]);
+  assert.equal(total.bookProtection, "PARTIAL");
+});
+
+test("unclassified top risk driver uses risk-to-stops among unclassified symbols only", () => {
+  const foo = downsidePosition("FOO", 3, 1_000);
+  const bar = downsidePosition("BAR", 1, 1_000);
+  const total = calculatePerpPortfolioRisk([foo, bar], 1_000);
+  assert.deepEqual(total.themes, []);
+  assert.equal(total.unclassifiedTopRiskDriver, "FOO");
+  assert.deepEqual(total.unclassifiedOtherSymbols, ["BAR"]);
+  assert.equal(total.bookProtection, "FULL");
+});
+
+test("book protection is FULL only when every open position is fully covered", () => {
+  assert.equal(calculatePerpPortfolioRisk([downsidePosition("SOL", 1, 1_000)], 1_000).bookProtection, "FULL");
+  assert.equal(calculatePerpPortfolioRisk([position({ orders: [] })], 1_000).bookProtection, "UNPROTECTED");
+});
+
 test("Perps table preserves Hyperliquid column order and separated risk labels", () => {
   const dashboard = readFileSync(new URL("../components/Dashboard.tsx", import.meta.url), "utf8");
+  const panel = readFileSync(new URL("../components/PerpRiskConcentration.tsx", import.meta.url), "utf8");
   const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
   const headers = ["Market", "Size", "Position Value", "Entry Price", "Mark Price", "Liq. Price", "Margin", "Funding", "TP/SL", "Theme", "Risk"];
   let cursor = 0;
@@ -491,21 +551,29 @@ test("Perps table preserves Hyperliquid column order and separated risk labels",
   }
   assert.match(dashboard, /Mark Price[\s\S]*PnlSortableHeader[\s\S]*Liq\. Price/);
   assert.match(dashboard, />PNL \{arrow\("pnl"\)\}</);
-  assert.match(dashboard, /Gross downside|Downside at stops/);
-  assert.match(dashboard, /Protected profit|Locked profit/);
-  assert.match(dashboard, /Modeled stop outcome/);
-  assert.match(dashboard, />Protection</);
-  assert.match(dashboard, /Account risk/);
-  assert.match(dashboard, /Position concentration|POSITION CONCENTRATION/);
-  assert.match(dashboard, /Theme concentration|THEME CONCENTRATION/);
-  assert.match(dashboard, /RISK POSTURE|Risk posture|Suggested action/);
-  assert.match(dashboard, /Fully protected/);
-  assert.match(dashboard, /\$\{portfolioRisk.positionsWithProtectionGaps\} gap/);
-  assert.match(dashboard, /Risk uses active stop trigger prices; fees, funding and slippage excluded/);
+  assert.match(panel, /RISK & CONCENTRATION/);
+  assert.match(panel, /ACCOUNT DOWNSIDE/);
+  assert.match(panel, /STOP PROTECTION/);
+  assert.match(panel, /ACTION REQUIRED/);
+  assert.match(panel, /THEME RISK/);
+  assert.match(panel, /Risk-to-stops/);
+  assert.match(panel, />POSITION</);
+  assert.match(panel, /LIVE MODEL|INCOMPLETE MODEL/);
+  assert.match(panel, /% AV/);
+  assert.match(panel, /THEME_CRITICAL_LIMIT|highMaxPctOfAccount/);
+  assert.match(panel, /Protected profit/);
+  assert.match(panel, /Gross downside/);
+  assert.match(panel, /Net at stops/);
+  assert.match(panel, /Protected profit exceeds modeled downside/);
+  assert.match(panel, /sentenceCaseHeadline/);
+  assert.match(panel, /Risk uses active stop trigger prices/);
+  assert.match(panel, /AV = account value/);
+  assert.doesNotMatch(panel, /TOP RISK DRIVER/);
   assert.doesNotMatch(dashboard, /Net downside/);
   assert.doesNotMatch(dashboard, /Overall risk/);
-  assert.doesNotMatch(dashboard, /add now|Buy SOL|Long crypto/i);
+  assert.doesNotMatch(panel, /add now|Buy SOL|Long crypto/i);
   assert.match(css, /\.hyperliquid-positions thead th\{[^}]*text-align:center/);
   assert.match(css, /\.hyperliquid-positions thead \.table-sort\{[^}]*justify-content:center/);
   assert.match(css, /\.hyperliquid-positions thead \.dual-table-sort\{[^}]*justify-content:center/);
+  assert.match(css, /\.perp-risk-concentration/);
 });
