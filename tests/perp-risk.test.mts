@@ -167,14 +167,63 @@ test("a close-position stop closes only live size and does not double-count deep
   assert.equal(risk.coveragePct, 100);
 });
 
-test("the current-campaign simulation stops when exposure first reaches zero", () => {
+test("adverse-path simulation continues past zero exposure when deeper resting entries remain", () => {
   const risk = calculatePerpPositionRisk(position({
     size: 10, entryPrice: 100, markPrice: 110,
     orders: [
       stop("close-position", 95, 10, "SELL", "SOL", true),
       entry("reopen", 90, 5),
-      stop("reopen-stop", 90, 5),
+      stop("reopen-stop", 85, 5),
     ],
+  }), 1_000);
+
+  assert.deepEqual(risk.stopLegs.map((leg) => [leg.orderId, leg.quantity]), [["close-position", 10], ["reopen-stop", 5]]);
+  assert.equal(risk.expectedStopPnl, -75);
+  assert.equal(risk.netPnlAtStops, -75);
+  assert.equal(risk.coveragePct, 100);
+  assert.equal(risk.givebackFromMark, -175);
+});
+
+test("deeper bid and stop worsen campaign worst case versus close-position alone", () => {
+  const baseOrders = [
+    stop("close-position", 95, 10, "SELL", "SOL", true),
+    entry("reopen", 90, 5),
+  ];
+  const withoutDeeperStop = calculatePerpPositionRisk(position({
+    size: 10, entryPrice: 100, markPrice: 110, orders: baseOrders,
+  }), 1_000);
+  const withDeeperStop = calculatePerpPositionRisk(position({
+    size: 10, entryPrice: 100, markPrice: 110,
+    orders: [...baseOrders, stop("reopen-stop", 85, 5)],
+  }), 1_000);
+
+  assert.equal(withoutDeeperStop.outcome, "UNAVAILABLE");
+  assert.equal(withoutDeeperStop.currentAndOrdersWorstCasePnl, null);
+  assert.equal(withDeeperStop.outcome, "DOWNSIDE");
+  assert.equal(withDeeperStop.currentAndOrdersWorstCasePnl, -75);
+  assert.ok(withDeeperStop.netPnlAtStops! < withoutDeeperStop.netPnlAtStops!);
+});
+
+test("deeper resting bid without remaining valid stop fails closed on terminal profit locked", () => {
+  const risk = calculatePerpPositionRisk(position({
+    size: 10, entryPrice: 100, markPrice: 110,
+    orders: [
+      stop("close-position", 95, 10, "SELL", "SOL", true),
+      entry("reopen", 90, 5),
+    ],
+  }), 1_000);
+
+  assert.equal(risk.protection, "PARTIAL");
+  assert.equal(risk.outcome, "UNAVAILABLE");
+  assert.equal(risk.currentAndOrdersWorstCasePnl, null);
+  assert.equal(risk.givebackFromMark, null);
+  assert.match(risk.simulationLimitation!, /leave exposure open/i);
+});
+
+test("simulation terminates when no deeper entries remain after exposure reaches zero", () => {
+  const risk = calculatePerpPositionRisk(position({
+    size: 10, entryPrice: 100, markPrice: 110,
+    orders: [stop("close-position", 95, 10, "SELL", "SOL", true)],
   }), 1_000);
 
   assert.deepEqual(risk.stopLegs.map((leg) => [leg.orderId, leg.quantity]), [["close-position", 10]]);
@@ -182,6 +231,53 @@ test("the current-campaign simulation stops when exposure first reaches zero", (
   assert.equal(risk.netPnlAtStops, -50);
   assert.equal(risk.coveragePct, 100);
   assert.equal(risk.givebackFromMark, -150);
+});
+
+test("an already-consumed position-wide stop does not protect reopened exposure", () => {
+  const risk = calculatePerpPositionRisk(position({
+    size: 10, entryPrice: 100, markPrice: 110,
+    orders: [
+      stop("close-position", 95, 10, "SELL", "SOL", true),
+      entry("reopen", 90, 5),
+    ],
+  }), 1_000);
+
+  assert.deepEqual(risk.stopLegs.map((leg) => leg.orderId), ["close-position"]);
+  assert.equal(risk.protection, "PARTIAL");
+  assert.equal(risk.outcome, "UNAVAILABLE");
+});
+
+test("LIT-like adverse path walks partials, resting bid, close-position, then deeper bid and stop", () => {
+  const litOrders = [
+    stop("partial-1", 3.2449, 20, "SELL", "LIT"),
+    stop("partial-2", 3.0605, 20, "SELL", "LIT"),
+    entry("bid-1", 2.9013, 14, "BUY", "LIT"),
+    stop("close-position", 2.7709, 75, "SELL", "LIT", true),
+    entry("bid-2", 2.5, 20, "BUY", "LIT"),
+    stop("deeper-stop", 2.4, 20, "SELL", "LIT"),
+  ];
+  const withDeeper = calculatePerpPositionRisk(position({
+    id: "LIT:master", displaySymbol: "LIT", marketId: "LIT", coin: "LIT",
+    size: 75, entryPrice: 3, markPrice: 3.5,
+    historicalFills: [fill("lit-entry", "BUY", 75, 0)],
+    orders: litOrders,
+  }), 1_000);
+  const withoutDeeper = calculatePerpPositionRisk(position({
+    id: "LIT:master", displaySymbol: "LIT", marketId: "LIT", coin: "LIT",
+    size: 75, entryPrice: 3, markPrice: 3.5,
+    historicalFills: [fill("lit-entry", "BUY", 75, 0)],
+    orders: litOrders.slice(0, 4),
+  }), 1_000);
+
+  assert.deepEqual(withDeeper.stopLegs.map((leg) => [leg.orderId, leg.quantity]), [
+    ["partial-1", 20],
+    ["partial-2", 20],
+    ["close-position", 49],
+    ["deeper-stop", 20],
+  ]);
+  assert.ok(withDeeper.netPnlAtStops! < withoutDeeper.netPnlAtStops!);
+  assert.equal(withDeeper.currentAndOrdersWorstCasePnl, withDeeper.expectedStopPnl);
+  assert.equal(withoutDeeper.coveragePct, 100);
 });
 
 test("stop allocation uses peak concurrent exposure rather than cumulative entries", () => {

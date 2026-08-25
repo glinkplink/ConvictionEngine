@@ -372,7 +372,6 @@ function simulateAdverseCampaignPath(
     if (size <= 1e-12) {
       size = 0;
       averageEntry = 0;
-      break;
     }
   }
 
