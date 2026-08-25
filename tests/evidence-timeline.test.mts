@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { seedSnapshot } from "../data/canonical.ts";
-import { assertEvidenceTimeline, assertUpdatedEvidenceTimelines } from "../engine/evidence.ts";
+import { assertEvidenceTimeline, assertUpdatedEvidenceTimelines, effectiveExpiryAt, evaluateRetainedObservationStatus } from "../engine/evidence.ts";
 import { applyCanonicalTransition } from "../engine/macro.ts";
 import { copyForwardSnapshot } from "../engine/snapshot.ts";
 
@@ -63,6 +63,24 @@ test("assertUpdatedEvidenceTimelines validates only refreshed signals", () => {
       cadence: "Daily close",
     }],
   }, new Set([4])));
+});
+
+test("Signal 2 retains its H.10 release-aware expiry instead of the generic hourly expiry", () => {
+  const signal = {
+    signal_id: 2,
+    observed_at: "2026-08-21T20:00:00.000Z",
+    effective_at: "2026-08-21T20:00:00.000Z",
+    released_at: "2026-08-24T20:15:00.000Z",
+    available_at: "2026-08-24T20:20:00.000Z",
+    checked_at: "2026-08-24T20:20:00.000Z",
+    retrieved_at: "2026-08-24T20:20:00.000Z",
+    expires_at: "2026-08-31T21:15:00.000Z",
+    cadence: "Hourly",
+    evidence_path: "AUTOMATED" as const,
+  };
+  assert.equal(effectiveExpiryAt(signal), signal.expires_at);
+  assert.equal(evaluateRetainedObservationStatus(signal, "2026-08-30T23:00:00.000Z"), "VALID");
+  assert.equal(evaluateRetainedObservationStatus(signal, "2026-08-31T21:15:00.001Z"), "STALE");
 });
 
 test("newly completed evidence can promote a B1 snapshot through the slow B2 path", () => {

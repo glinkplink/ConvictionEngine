@@ -1,6 +1,7 @@
 import type { FreshnessClass } from "../data/canonical.ts";
 import {
   combineObservationStatus,
+  evaluateH10ObservationStatus,
   evaluateObservationStatus,
   freshnessFromObservationStatus,
   type DatedValue,
@@ -128,15 +129,23 @@ function qualifiesDispersion(spreads: DatedValue[]) {
 export function evaluateYenVolatilityGate(input: {
   dexjpus: DatedValue[];
   dexjpusObservedAt: string;
+  dexjpusReleasedAt: string;
+  dexjpusAvailableAt: string;
   vix: number;
   vixObservedAt: string;
   checkedAt: string;
-  cadence: string;
+  dexjpusExpiresAt: string;
+  vixCadence: string;
 }): YenVolEvaluation {
   const yenPct10 = yenAppreciationPct(input.dexjpus, YEN_SESSIONS);
   const yenPct20 = yenAppreciationPct(input.dexjpus, YEN_RED_SESSIONS);
-  const dexStatus = evaluateObservationStatus(input.dexjpusObservedAt, input.checkedAt, input.cadence);
-  const vixStatus = evaluateObservationStatus(input.vixObservedAt, input.checkedAt, input.cadence);
+  const dexStatus = evaluateH10ObservationStatus({
+    observedAt: input.dexjpusObservedAt,
+    releasedAt: input.dexjpusReleasedAt,
+    availableAt: input.dexjpusAvailableAt,
+    expiresAt: input.dexjpusExpiresAt,
+  }, input.checkedAt);
+  const vixStatus = evaluateObservationStatus(input.vixObservedAt, input.checkedAt, input.vixCadence);
   const observationStatus = combineObservationStatus([dexStatus, vixStatus]);
   const hasHistory = yenPct10 !== null;
   const hasVix = Number.isFinite(input.vix);

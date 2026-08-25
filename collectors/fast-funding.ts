@@ -1,10 +1,9 @@
 import { fetchFredSeries } from "./fred.ts";
 import { fetchRecentRepoOperations, recentSrfStress } from "./nyfed.ts";
 import type { CollectorAttempt } from "../engine/evidence.ts";
-import { combineObservationStatus, evaluateObservationStatus } from "../engine/evidence.ts";
+import { combineObservationStatus, evaluateObservationStatus, expiresAt, h10Timing } from "../engine/evidence.ts";
 import { evaluateFundingGate, evaluateYenVolatilityGate } from "../engine/fast-funding.ts";
 import type { Signal, Snapshot } from "../data/canonical.ts";
-import { expiresAt } from "../engine/evidence.ts";
 
 const FRED_YEN = "DEXJPUS";
 const FRED_VIX = "VIXCLS";
@@ -42,16 +41,21 @@ export async function refreshFastFundingSignals(next: Snapshot): Promise<{ attem
 
   const dexjpus = yenResult[0].status === "fulfilled" ? yenResult[0].value : null;
   const vixSeries = yenResult[1].status === "fulfilled" ? yenResult[1].value : null;
-  if (dexjpus && vixSeries) {
+  const yenCheckedAt = dexjpus && vixSeries ? latestCheckedAt(dexjpus.checkedAt, vixSeries.checkedAt) : "";
+  const dexjpusTiming = dexjpus ? h10Timing(dexjpus.observedAt, dexjpus.checkedAt) : null;
+  if (dexjpus && vixSeries && dexjpusTiming && new Date(dexjpusTiming.releasedAt).getTime() <= new Date(dexjpusTiming.availableAt).getTime()) {
     const signal = next.signals.find((item) => item.signal_id === 2)!;
-    const checkedAt = latestCheckedAt(dexjpus.checkedAt, vixSeries.checkedAt);
+    const checkedAt = yenCheckedAt;
     const evaluation = evaluateYenVolatilityGate({
       dexjpus: dexjpus.history,
       dexjpusObservedAt: dexjpus.observedAt,
+      dexjpusReleasedAt: dexjpusTiming.releasedAt,
+      dexjpusAvailableAt: dexjpusTiming.availableAt,
+      dexjpusExpiresAt: dexjpusTiming.expiresAt,
       vix: vixSeries.value,
       vixObservedAt: vixSeries.observedAt,
       checkedAt,
-      cadence: signal.cadence,
+      vixCadence: "Daily close",
     });
     const yenLabel = evaluation.yenPct10 === null
       ? "yen move unavailable"
@@ -74,6 +78,9 @@ export async function refreshFastFundingSignals(next: Snapshot): Promise<{ attem
       signal.explanation = "The coupled yen/volatility threshold is not satisfied on official daily closes.";
     }
     stamp(signal, [dexjpus.observedAt, vixSeries.observedAt].sort().at(-1)!, checkedAt, dexjpus.sourceUrl, "AUTOMATED");
+    signal.released_at = dexjpusTiming.releasedAt;
+    signal.available_at = dexjpusTiming.availableAt;
+    signal.expires_at = dexjpusTiming.expiresAt;
     next.market.VIX = {
       price: vixSeries.value.toFixed(2),
       day_pct: vixSeries.history.length >= 2 ? ((vixSeries.value / vixSeries.history.at(-2)!.value) - 1) * 100 : 0,

@@ -41,6 +41,8 @@ export type NormalizedObservation<T> = {
   signal_id: number;
   observed_at: string;
   checked_at: string;
+  released_at?: string;
+  available_at?: string;
   expires_at: string;
   source_url: string;
   evidence_path: EvidencePath;
@@ -62,6 +64,111 @@ export function expiresAt(observedAt: string, cadence: string) {
 
 export function observationInstant(date: string) {
   return `${date}T20:00:00.000Z`;
+}
+
+const H10_RELEASE_HOUR_ET = 16;
+const H10_RELEASE_MINUTE_ET = 15;
+// H.10 is published Mondays at 4:15 p.m. ET. Allow one hour for the FRED
+// mirror to propagate before the prior weekly release becomes stale.
+export const H10_PUBLICATION_GRACE_MS = 60 * 60 * 1_000;
+
+type H10Timing = {
+  observedAt: string;
+  releasedAt: string;
+  availableAt: string;
+  expiresAt: string;
+};
+
+function dateAtUtc(year: number, month: number, day: number) {
+  return Date.UTC(year, month, day);
+}
+
+function observedFederalHoliday(year: number, month: number, day: number) {
+  const weekday = new Date(dateAtUtc(year, month, day)).getUTCDay();
+  if (weekday === 6) return { month, day: day - 1 };
+  if (weekday === 0) return { month, day: day + 1 };
+  return { month, day };
+}
+
+function nthWeekdayOfMonth(year: number, month: number, weekday: number, nth: number) {
+  const firstWeekday = new Date(dateAtUtc(year, month, 1)).getUTCDay();
+  return 1 + ((weekday - firstWeekday + 7) % 7) + (nth - 1) * 7;
+}
+
+function lastWeekdayOfMonth(year: number, month: number, weekday: number) {
+  const lastDay = new Date(dateAtUtc(year, month + 1, 0)).getUTCDate();
+  const lastWeekday = new Date(dateAtUtc(year, month, lastDay)).getUTCDay();
+  return lastDay - ((lastWeekday - weekday + 7) % 7);
+}
+
+function isUsFederalHoliday(date: Date) {
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth();
+  const day = date.getUTCDate();
+  const fixed = [
+    observedFederalHoliday(year, 0, 1),
+    observedFederalHoliday(year, 5, 19),
+    observedFederalHoliday(year, 6, 4),
+    observedFederalHoliday(year, 10, 11),
+    observedFederalHoliday(year, 11, 25),
+  ];
+  if (fixed.some((holiday) => holiday.month === month && holiday.day === day)) return true;
+  return (month === 0 && day === nthWeekdayOfMonth(year, month, 1, 3))
+    || (month === 1 && day === nthWeekdayOfMonth(year, month, 1, 3))
+    || (month === 4 && day === lastWeekdayOfMonth(year, month, 1))
+    || (month === 8 && day === nthWeekdayOfMonth(year, month, 1, 1))
+    || (month === 9 && day === nthWeekdayOfMonth(year, month, 1, 2))
+    || (month === 10 && day === nthWeekdayOfMonth(year, month, 4, 4));
+}
+
+function easternOffsetHours(date: Date) {
+  const year = date.getUTCFullYear();
+  const dstStarts = nthWeekdayOfMonth(year, 2, 0, 2);
+  const dstEnds = nthWeekdayOfMonth(year, 10, 0, 1);
+  const day = dateAtUtc(year, date.getUTCMonth(), date.getUTCDate());
+  return day >= dateAtUtc(year, 2, dstStarts) && day < dateAtUtc(year, 10, dstEnds) ? 4 : 5;
+}
+
+function h10ReleaseAtOn(date: Date) {
+  return new Date(dateAtUtc(
+    date.getUTCFullYear(),
+    date.getUTCMonth(),
+    date.getUTCDate(),
+  ) + (H10_RELEASE_HOUR_ET + easternOffsetHours(date)) * 3_600_000 + H10_RELEASE_MINUTE_ET * 60_000).toISOString();
+}
+
+function nextH10ReleaseDate(observedAt: string) {
+  const observed = new Date(observedAt);
+  const releaseDate = new Date(dateAtUtc(observed.getUTCFullYear(), observed.getUTCMonth(), observed.getUTCDate()));
+  const daysUntilNextMonday = (8 - releaseDate.getUTCDay()) % 7 || 7;
+  releaseDate.setUTCDate(releaseDate.getUTCDate() + daysUntilNextMonday);
+  while (isUsFederalHoliday(releaseDate)) releaseDate.setUTCDate(releaseDate.getUTCDate() + 1);
+  return releaseDate;
+}
+
+export function h10Timing(observedAt: string, availableAt: string): H10Timing {
+  const releaseDate = nextH10ReleaseDate(observedAt);
+  const releasedAt = h10ReleaseAtOn(releaseDate);
+  const nextReleaseDate = new Date(releaseDate);
+  nextReleaseDate.setUTCDate(nextReleaseDate.getUTCDate() + 7);
+  while (isUsFederalHoliday(nextReleaseDate)) nextReleaseDate.setUTCDate(nextReleaseDate.getUTCDate() + 1);
+  return {
+    observedAt,
+    releasedAt,
+    availableAt,
+    expiresAt: new Date(new Date(h10ReleaseAtOn(nextReleaseDate)).getTime() + H10_PUBLICATION_GRACE_MS).toISOString(),
+  };
+}
+
+export function evaluateH10ObservationStatus(timing: H10Timing, now: string): ObservationStatus {
+  const observed = parseTime(timing.observedAt);
+  const released = parseTime(timing.releasedAt);
+  const available = parseTime(timing.availableAt);
+  const expires = parseTime(timing.expiresAt);
+  const asOf = parseTime(now);
+  if (![observed, released, available, expires, asOf].every(Number.isFinite)) return "UNKNOWN";
+  if (observed > released || released > available || available > asOf || expires < available) return "UNKNOWN";
+  return asOf > expires ? "STALE" : "VALID";
 }
 
 export function isFutureObservation(observedAt: string, checkedAt: string) {
@@ -108,8 +215,11 @@ export function freshnessFromObservationStatus(status: ObservationStatus): "LIVE
 }
 
 export type RetainedObservation = {
+  signal_id?: number;
   observed_at?: string;
   checked_at?: string;
+  released_at?: string;
+  available_at?: string;
   expires_at?: string;
   effective_at: string;
   retrieved_at: string;
@@ -121,6 +231,9 @@ export type RetainedObservation = {
 export function effectiveExpiryAt(signal: RetainedObservation): string {
   const observedAt = signal.observed_at || signal.effective_at;
   if (signal.evidence_path === "HUMAN_VERIFIED" && signal.expires_at && Number.isFinite(parseTime(signal.expires_at))) {
+    return signal.expires_at;
+  }
+  if (signal.signal_id === 2 && signal.released_at && signal.available_at && signal.expires_at && Number.isFinite(parseTime(signal.expires_at))) {
     return signal.expires_at;
   }
   const derived = expiresAt(observedAt, signal.cadence);
@@ -139,6 +252,15 @@ export function evaluateRetainedObservationStatus(signal: RetainedObservation, n
   if (observed > nowTime) return "UNKNOWN";
   if (utcDay(checked) > utcDay(nowTime)) return "UNKNOWN";
   if (checked < observed) return "UNKNOWN";
+  if (signal.signal_id === 2 && (signal.released_at || signal.available_at)) {
+    if (!signal.released_at || !signal.available_at || !signal.expires_at) return "UNKNOWN";
+    return evaluateH10ObservationStatus({
+      observedAt,
+      releasedAt: signal.released_at,
+      availableAt: signal.available_at,
+      expiresAt: signal.expires_at,
+    }, now);
+  }
   const stored = parseTime(signal.expires_at);
   if (signal.evidence_path === "HUMAN_VERIFIED") {
     if (hasImpossibleDateSequence(observed, checked, stored) || !Number.isFinite(stored)) return "UNKNOWN";
@@ -156,7 +278,7 @@ export function evidenceCanConfirmGate(signal: RetainedObservation | undefined, 
 }
 
 export function assertEvidenceTimeline(
-  signal: Pick<RetainedObservation, "observed_at" | "effective_at" | "checked_at" | "retrieved_at" | "evidence_path">,
+  signal: Pick<RetainedObservation, "observed_at" | "effective_at" | "checked_at" | "retrieved_at" | "released_at" | "available_at" | "evidence_path">,
   snapshotAt: string,
   context?: string,
 ) {
@@ -173,6 +295,13 @@ export function assertEvidenceTimeline(
     throw new Error(
       `Impossible evidence timeline${context ? ` (${context})` : ""}: observed_at=${observedAt}, checked_at=${checkedAt}, snapshot_at=${snapshotAt}`,
     );
+  }
+  if (signal.released_at || signal.available_at) {
+    const released = parseTime(signal.released_at);
+    const available = parseTime(signal.available_at);
+    if (!Number.isFinite(released) || !Number.isFinite(available) || observed > released || released > available || available > checked) {
+      throw new Error(`Impossible evidence availability${context ? ` (${context})` : ""}: observed_at=${observedAt}, released_at=${signal.released_at}, available_at=${signal.available_at}, checked_at=${checkedAt}`);
+    }
   }
 }
 

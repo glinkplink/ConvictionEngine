@@ -12,6 +12,8 @@ export type Signal = {
   retrieved_at: string;
   observed_at?: string;
   checked_at?: string;
+  released_at?: string;
+  available_at?: string;
   expires_at?: string;
   evidence_path?: EvidencePath;
   source: string;
