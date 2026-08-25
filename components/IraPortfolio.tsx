@@ -219,7 +219,7 @@ function IraHoldingsSection({
         <td>{money(position.currentPrice)}</td>
         <td><strong>{money(position.marketValue)}</strong></td>
         <td className={pnlTone(position.unrealizedPnl)}><strong>{money(position.unrealizedPnl)}</strong><small>{pct(position.unrealizedPnlPct)}</small></td>
-        <td>{position.holdingsPct != null ? `${position.holdingsPct.toFixed(2)}%` : allocationLabel(allocationOf(position.marketValue ?? 0, nav))}</td>
+        <td>{allocationLabel(allocationOf(position.marketValue ?? 0, nav))}</td>
       </tr>) : <tr className="ira-empty-row"><td colSpan={7}>No positions in this section.</td></tr>}
     </tbody></table></div>
   </section>;
@@ -253,7 +253,10 @@ export function IraPortfolioView({
   const funds = positions.filter((position) => position.instrumentType === "etf");
   const options = positions.filter((position) => position.instrumentType === "option");
   const cash = positions.filter((position) => position.instrumentType === "cash");
-  const portfolioNav = portfolio?.portfolioNav ?? valueOf(positions);
+  const brokerageNav = portfolio?.portfolioNav;
+  const holdingsTotal = valueOf(positions);
+  const allocationNav = brokerageNav ?? holdingsTotal;
+  const allocationBasis = brokerageNav != null ? "NAV" : "holdings total";
   const totalUnrealizedPnl = positions.reduce((sum, position) => sum + (position.unrealizedPnl ?? 0), 0);
   const totalCostBasis = positions.reduce((sum, position) => sum + (position.averageCost ?? 0), 0);
   const totalUnrealizedPnlPct = totalCostBasis > 0 ? (totalUnrealizedPnl / totalCostBasis) * 100 : null;
@@ -300,19 +303,19 @@ export function IraPortfolioView({
 
     {hasImport ? <>
       <div className="metric-grid ira-summary-grid">
-        <article className="ira-summary-primary"><span>Portfolio NAV</span><strong>{money(portfolioNav)}</strong><small>{positions.length} positions · Snapshot {fmtTime(portfolio?.sourceUpdatedAt)}</small></article>
+        <article className="ira-summary-primary"><span>{brokerageNav != null ? "Portfolio NAV" : "Holdings total"}</span><strong>{money(brokerageNav ?? holdingsTotal)}</strong><small>{brokerageNav == null ? "Brokerage NAV not in export · " : ""}{positions.length} positions · Snapshot {fmtTime(portfolio?.sourceUpdatedAt)}</small></article>
         <article className="ira-summary-primary"><span>Total unrealized P / L</span><strong className={pnlTone(totalUnrealizedPnl)}>{money(totalUnrealizedPnl)}</strong><small className={pnlTone(totalUnrealizedPnlPct)}>{pct(totalUnrealizedPnlPct)} on imported cost basis</small></article>
-        <article><span>Direct equities</span><strong>{money(equitiesValue)}</strong><small>{allocationLabel(allocationOf(equitiesValue, portfolioNav))} of NAV</small></article>
-        <article><span>ETFs / closed-end funds</span><strong>{money(fundsValue)}</strong><small>{allocationLabel(allocationOf(fundsValue, portfolioNav))} of NAV</small></article>
-        <article><span>Options exposure</span><strong>{money(optionsValue)}</strong><small>{allocationLabel(allocationOf(optionsValue, portfolioNav))} of NAV at mark</small></article>
-        <article><span>Cash / money market</span><strong>{money(cashValue)}</strong><small>{allocationLabel(allocationOf(cashValue, portfolioNav))} of NAV</small></article>
+        <article><span>Direct equities</span><strong>{money(equitiesValue)}</strong><small>{allocationLabel(allocationOf(equitiesValue, allocationNav))} of {allocationBasis}</small></article>
+        <article><span>ETFs / closed-end funds</span><strong>{money(fundsValue)}</strong><small>{allocationLabel(allocationOf(fundsValue, allocationNav))} of {allocationBasis}</small></article>
+        <article><span>Options exposure</span><strong>{money(optionsValue)}</strong><small>{allocationLabel(allocationOf(optionsValue, allocationNav))} of {allocationBasis} at mark</small></article>
+        <article><span>Cash / money market</span><strong>{money(cashValue)}</strong><small>{allocationLabel(allocationOf(cashValue, allocationNav))} of {allocationBasis}</small></article>
       </div>
 
       <div className="ira-holdings-stack">
-        <IraHoldingsSection eyebrow="DIRECT OWNERSHIP" title="Equities" positions={equities} nav={portfolioNav} onSelectPosition={onSelectPosition}/>
-        <IraHoldingsSection eyebrow="DIVERSIFIED / STRUCTURED FUNDS" title="ETFs & closed-end funds" positions={funds} nav={portfolioNav} onSelectPosition={onSelectPosition}/>
-        <IraHoldingsSection eyebrow="DEFINED-DURATION EXPOSURE" title="Options" positions={options} nav={portfolioNav} onSelectPosition={onSelectPosition}/>
-        <IraHoldingsSection eyebrow="RESERVE" title="Cash & money market" positions={cash} nav={portfolioNav} onSelectPosition={onSelectPosition}/>
+        <IraHoldingsSection eyebrow="DIRECT OWNERSHIP" title="Equities" positions={equities} nav={allocationNav} onSelectPosition={onSelectPosition}/>
+        <IraHoldingsSection eyebrow="DIVERSIFIED / STRUCTURED FUNDS" title="ETFs & closed-end funds" positions={funds} nav={allocationNav} onSelectPosition={onSelectPosition}/>
+        <IraHoldingsSection eyebrow="DEFINED-DURATION EXPOSURE" title="Options" positions={options} nav={allocationNav} onSelectPosition={onSelectPosition}/>
+        <IraHoldingsSection eyebrow="RESERVE" title="Cash & money market" positions={cash} nav={allocationNav} onSelectPosition={onSelectPosition}/>
       </div>
 
       {portfolio?.lastImport && <details className="ira-import-changes">
