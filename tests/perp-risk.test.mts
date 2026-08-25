@@ -148,6 +148,7 @@ test("pending adverse adds change weighted average entry before the position-wid
   assert.ok(Math.abs(risk.netPnlAtStops! - (-250)) < 1e-9);
   assert.equal(risk.currentCampaignPnlAtMark, 100);
   assert.ok(Math.abs(risk.givebackFromMark! - (-350)) < 1e-9);
+  assert.match(formatStopAllocation(risk, 10), /100% remaining/);
 });
 
 test("a close-position stop closes only live size and does not double-count deeper reduce-only stops", () => {
@@ -166,21 +167,33 @@ test("a close-position stop closes only live size and does not double-count deep
   assert.equal(risk.coveragePct, 100);
 });
 
-test("an entry below a close-position stop reopens the campaign and its attached stop executes", () => {
+test("the current-campaign simulation stops when exposure first reaches zero", () => {
   const risk = calculatePerpPositionRisk(position({
     size: 10, entryPrice: 100, markPrice: 110,
     orders: [
       stop("close-position", 95, 10, "SELL", "SOL", true),
       entry("reopen", 90, 5),
-      stop("reopen-stop", 80, 5),
+      stop("reopen-stop", 90, 5),
     ],
   }), 1_000);
 
-  assert.deepEqual(risk.stopLegs.map((leg) => [leg.orderId, leg.quantity]), [["close-position", 10], ["reopen-stop", 5]]);
-  assert.equal(risk.expectedStopPnl, -100);
-  assert.equal(risk.netPnlAtStops, -100);
+  assert.deepEqual(risk.stopLegs.map((leg) => [leg.orderId, leg.quantity]), [["close-position", 10]]);
+  assert.equal(risk.expectedStopPnl, -50);
+  assert.equal(risk.netPnlAtStops, -50);
   assert.equal(risk.coveragePct, 100);
-  assert.equal(risk.givebackFromMark, -200);
+  assert.equal(risk.givebackFromMark, -150);
+});
+
+test("stop allocation uses peak concurrent exposure rather than cumulative entries", () => {
+  const risk = calculatePerpPositionRisk(position({
+    size: 10, entryPrice: 100, markPrice: 110,
+    orders: [
+      stop("partial", 100, 5),
+      entry("add", 90, 5),
+      stop("core", 80, 10, "SELL", "SOL", true),
+    ],
+  }), 1_000);
+  assert.equal(formatStopAllocation(risk, 10), "$100.00 × 50% · $80.00 × 100% remaining");
 });
 
 test("realized partial profit is included once with a pending add and eventual campaign stop", () => {
@@ -216,8 +229,19 @@ test("a non-terminal partial path is Defined P/L, not Profit Locked or a full gi
   }), 1_000);
   assert.equal(risk.protection, "PARTIAL");
   assert.equal(risk.netPnlAtStops, -60);
+  assert.equal(risk.currentAndOrdersWorstCasePnl, null);
   assert.equal(risk.givebackFromMark, null);
   assert.match(risk.simulationLimitation!, /leave exposure open/i);
+});
+
+test("same-price entry and stop ambiguity fails closed", () => {
+  const risk = calculatePerpPositionRisk(position({
+    size: 10, entryPrice: 100, markPrice: 110,
+    orders: [entry("add", 90, 5), stop("core", 90, 15)],
+  }), 1_000);
+  assert.equal(risk.protection, "UNKNOWN");
+  assert.equal(risk.netPnlAtStops, null);
+  assert.match(risk.simulationLimitation!, /same price/i);
 });
 
 test("stop-limit orders fail closed because an adverse-path fill price is not guaranteed", () => {
@@ -284,12 +308,12 @@ test("campaign P&L is unavailable when fill coverage never reaches a zero or rev
   assert.match(campaign.limitation!, /began before/);
 });
 
-test("aggregates downside without offsetting locked profit and counts protection gaps", () => {
+test("aggregate downside is unavailable with partial coverage while locked profit stays separate", () => {
   const winner = position({ id: "winner", entryPrice: 100, orders: [stop("winner-stop", 110, 2)] });
   const loser = position({ id: "loser", displaySymbol: "ETH", marketId: "ETH", entryPrice: 100, orders: [stop("loser-stop", 80, 2, "SELL", "ETH")] });
   const partial = position({ id: "partial", displaySymbol: "LIT", marketId: "LIT", size: 10, orders: [stop("partial-stop", 90, 6, "SELL", "LIT")] });
   const total = calculatePerpPortfolioRisk([winner, loser, partial], 1_000);
-  assert.equal(total.riskDollars, 100);
+  assert.equal(total.riskDollars, null);
   assert.equal(total.lockedProfitDollars, 20);
   assert.equal(total.positionsWithProtectionGaps, 1);
 });
@@ -449,6 +473,21 @@ test("modeled stop-book outcome is unavailable when coverage is incomplete", () 
   });
   const total = calculatePerpPortfolioRisk([winner, partial], 1_000);
   assert.equal(total.modeledStopBookPnl, null);
+  assert.equal(total.riskDollars, null);
+  assert.equal(total.exact, false);
+});
+
+test("partial position risk makes its theme total unavailable rather than zero", () => {
+  const partial = position({
+    id: "SOL:master", displaySymbol: "SOL", marketId: "SOL", size: 10, entryPrice: 100, markPrice: 100,
+    historicalFills: [fill("sol-entry", "BUY", 10, 0)],
+    orders: [stop("partial", 90, 6, "SELL", "SOL")],
+  });
+  const total = calculatePerpPortfolioRisk([partial], 1_000);
+  const crypto = total.themes.find((theme) => theme.theme === "Crypto");
+  assert.equal(crypto!.riskDollars, null);
+  assert.equal(crypto!.riskPctOfAccount, null);
+  assert.equal(crypto!.state, "CRITICAL");
 });
 
 test("unrelated unclassified symbols are not summed into one correlated theme", () => {
