@@ -9,7 +9,7 @@ import { collectorRegistry } from "@/collectors/registry";
 import { canonicalRules, seedSnapshot, type Signal, type Snapshot } from "@/data/canonical";
 import { getAppStateStore } from "@/db/app-state-store";
 import { getSnapshotStore } from "@/db/snapshots-store";
-import { effectiveExpiryAt, expiresAt, assertUpdatedEvidenceTimelines, type CollectorAttempt, type ManualEvidenceReport } from "@/engine/evidence";
+import { effectiveExpiryAt, expiresAt, marketSessionExpiresAt, assertUpdatedEvidenceTimelines, type CollectorAttempt, type ManualEvidenceReport } from "@/engine/evidence";
 import { applyCanonicalTransition } from "@/engine/macro";
 import { mergeVerifiedManualEvidence } from "@/engine/manual-evidence-merge";
 import { copyForwardSnapshot, rebuildSnapshotDerivedFields } from "@/engine/snapshot";
@@ -23,7 +23,9 @@ function stamp(signal: Signal, observedAt: string, checkedAt: string, sourceUrl:
   signal.retrieved_at = checkedAt;
   signal.observed_at = observedAt;
   signal.checked_at = checkedAt;
-  signal.expires_at = expiresAt(observedAt, signal.cadence);
+  signal.expires_at = signal.signal_id === 4 || signal.signal_id === 5
+    ? marketSessionExpiresAt(observedAt)
+    : expiresAt(observedAt, signal.cadence);
   signal.source_url = sourceUrl;
   signal.evidence_path = evidencePath;
 }
