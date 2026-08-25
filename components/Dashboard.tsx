@@ -16,6 +16,7 @@ import { decidePosition, type PortfolioPosition } from "@/engine/conviction";
 import type { RefreshReport } from "@/engine/evidence";
 import { evaluateRetainedObservationStatus, effectiveExpiryAt } from "@/engine/evidence";
 import type { HyperliquidApiResponse, HyperliquidPosition } from "@/data/hyperliquid";
+import { PerpRiskConcentration } from "@/components/PerpRiskConcentration";
 import { calculatePerpPortfolioRisk, calculatePerpPositionRisk, classifyPerpRisk, classifyPerpTheme, formatStopAllocation, sortPerpPositions, totalDisplayedNotional, type PerpRiskState, type PerpSortDirection, type PerpSortKey } from "@/engine/perp-risk";
 
 import { FinraMonthlyReview } from "@/components/FinraMonthlyReview";
@@ -350,55 +351,7 @@ function PerpsView({ data, status, error, refreshing, onRefresh, onConnect }: { 
         })}
       </tbody></table>
     </div>
-      <div className="perp-risk-summary">
-        <div className="perp-risk-summary-metrics">
-          <article>
-            <span>Gross downside</span>
-            <strong className={portfolioRisk.exact && portfolioRisk.riskDollars ? "text-red" : undefined}>{portfolioRisk.exact && portfolioRisk.riskDollars !== null ? moneyPrecise(portfolioRisk.riskDollars) : "unavailable"}</strong>
-            {portfolioRisk.exact && portfolioRisk.riskPctOfAccount !== null && <small className={portfolioRisk.riskDollars ? "text-red" : undefined}>{portfolioRisk.riskPctOfAccount.toFixed(2)}% AV</small>}
-          </article>
-          <article>
-            <span>Protected profit</span>
-            <strong className={portfolioRisk.lockedProfitDollars ? "text-green" : undefined}>{moneyPrecise(portfolioRisk.lockedProfitDollars)}</strong>
-          </article>
-          <article>
-            <span>Modeled stop outcome</span>
-            <strong className={portfolioRisk.modeledStopBookPnl == null ? undefined : portfolioRisk.modeledStopBookPnl >= 0 ? "text-green" : "text-red"}>{portfolioRisk.modeledStopBookPnl == null ? "Unavailable" : signedMoney(portfolioRisk.modeledStopBookPnl)}</strong>
-          </article>
-          <article>
-            <span>Protection</span>
-            <strong className={portfolioRisk.positionsWithProtectionGaps === 0 ? "text-green" : "text-amber"}>{portfolioRisk.positionsWithProtectionGaps === 0 ? "Full" : portfolioRisk.positionsWithProtectionGaps}</strong>
-            <small className={portfolioRisk.positionsWithProtectionGaps === 0 ? "text-green" : "text-amber"}>{portfolioRisk.positionsWithProtectionGaps === 0 ? "Fully protected" : `${portfolioRisk.positionsWithProtectionGaps} gap${portfolioRisk.positionsWithProtectionGaps === 1 ? "" : "s"}`}</small>
-          </article>
-          <article className="perp-risk-summary-overall">
-            <span>Account risk</span>
-            <strong><Pill tone={riskTone(portfolioRisk.accountRiskState)}>{portfolioRisk.accountRiskState}</Pill></strong>
-            {portfolioRisk.exact && portfolioRisk.riskPctOfAccount !== null && <small>{portfolioRisk.riskPctOfAccount.toFixed(2)}% AV</small>}
-          </article>
-        </div>
-        <div className="perp-risk-posture">
-          <article>
-            <span>Position concentration</span>
-            <strong><Pill tone={riskTone(portfolioRisk.worstPositionRiskState)}>{portfolioRisk.worstPositionRiskState}</Pill></strong>
-            <small>{portfolioRisk.worstPositionRiskSymbol ? `${portfolioRisk.worstPositionRiskSymbol}${portfolioRisk.worstPositionRiskPctOfAccount != null ? ` · ${portfolioRisk.worstPositionRiskPctOfAccount.toFixed(1)}% AV` : ""}` : "—"}</small>
-          </article>
-          <article>
-            <span>Theme concentration</span>
-            <strong><Pill tone={riskTone(portfolioRisk.worstThemeRiskState)}>{portfolioRisk.worstThemeRiskState}</Pill></strong>
-            <small>{portfolioRisk.worstTheme ? `${portfolioRisk.worstTheme}${portfolioRisk.worstThemeRiskPctOfAccount != null ? ` · ${portfolioRisk.worstThemeRiskPctOfAccount.toFixed(1)}% AV` : ""}` : portfolioRisk.themeCoverageExact ? "None material" : "Incomplete classification"}</small>
-          </article>
-          <article className="perp-risk-posture-action">
-            <span>Risk posture</span>
-            <strong>{portfolioRisk.posture.action}</strong>
-            <small>{portfolioRisk.posture.summary}</small>
-          </article>
-        </div>
-        {(portfolioRisk.themes.length > 0 || portfolioRisk.unclassifiedSymbols.length > 0) && <div className="perp-theme-breakdown">
-          {portfolioRisk.themes.map((theme) => <div key={theme.theme}><span>{theme.theme}</span><strong>{theme.riskPctOfAccount == null ? "—" : `${theme.riskPctOfAccount.toFixed(1)}% AV`}</strong><small className={`text-${riskTone(theme.state)}`}>{theme.state}</small>{theme.notionalPctOfAccount != null && <small>{theme.notionalPctOfAccount.toFixed(0)}% notional</small>}</div>)}
-          {portfolioRisk.unclassifiedSymbols.length > 0 && <div><span>UNCLASSIFIED</span><strong>{portfolioRisk.unclassifiedRiskPctOfAccount.toFixed(1)}% AV</strong><small>{portfolioRisk.themeCoverageExact ? "No material downside" : "Classification incomplete"}</small><small>{portfolioRisk.unclassifiedSymbols.join(", ")}</small></div>}
-        </div>}
-        <small className="perp-risk-summary-note">Risk uses active stop trigger prices; fees, funding and slippage excluded.</small>
-      </div>
+      <PerpRiskConcentration risk={portfolioRisk} />
     </>}
     <div className="section-heading"><div><span className="eyebrow">ACCOUNT BREAKDOWN</span><h2>USDC equity and perp positions by account</h2></div><span>Builder DEX cash and non-USDC spot tokens are excluded.</span></div>
     <div className="matrix-wrap"><table className="matrix compact-matrix"><thead><tr><th>Account</th><th>Account value</th><th>USDC</th><th>Available</th><th>Notional</th><th>Maintenance margin</th><th>Open positions</th><th>Perp day P/L</th></tr></thead><tbody>{accountSummaries.map((summary) => { const account = snapshot.accounts.find((item) => item.id === summary.accountId); return <tr key={summary.accountId}><td>{account?.name ?? account?.address ?? summary.accountId}</td><td>{money(summary.accountValue)}</td><td>{money(summary.usdcBalance)}</td><td>{summary.availableBalance == null ? "—" : money(summary.availableBalance)}</td><td>{money(summary.totalNotional)}</td><td>{money(summary.maintenanceMarginUsed)}</td><td>{summary.openPositions}</td><td>{money(snapshot.histories[summary.accountId]?.perpDayPnl)}</td></tr>; })}</tbody></table></div>

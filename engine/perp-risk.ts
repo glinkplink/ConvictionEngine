@@ -20,7 +20,7 @@ export const CE_PERP_RISK_POLICY = {
 
 /** One deterministic registry; normalized keys make namespaced HIP-3 symbols work unchanged. */
 const THEMES: Record<RecognizedPerpTheme, ReadonlySet<string>> = {
-  Crypto: new Set(["BTC", "ETH", "SOL", "BNB", "HYPE", "LIT", "JTO", "ENA", "XRP", "DOGE", "AVAX", "SUI", "LINK", "AAVE", "UNI", "ARB", "OP", "LTC", "BCH"]),
+  Crypto: new Set(["BTC", "ETH", "SOL", "BNB", "HYPE", "LIT", "JTO", "ENA", "ONDO", "XRP", "DOGE", "AVAX", "SUI", "LINK", "AAVE", "UNI", "ARB", "OP", "LTC", "BCH"]),
   Memory: new Set(["MU", "DRAM", "SNDK", "WDC", "STX", "SKHYNIX", "SKHX", "000660"]),
   Metals: new Set(["GOLD", "XAU", "SILVER", "XAG", "PAXG", "XAUT"]),
   "AI / Compute": new Set(["NVDA", "AMD", "AVGO", "TSM", "ASML", "ARM", "SMCI", "CRWV", "ORCL", "MSFT", "GOOGL", "META"]),
@@ -58,6 +58,8 @@ export type PerpThemeConcentration = {
   notionalPctOfAccount: number | null;
   state: PerpRiskState;
   symbols: string[];
+  topRiskDriver: string | null;
+  otherSymbols: string[];
 };
 
 export type PerpRiskPostureAction =
@@ -110,8 +112,70 @@ export type PerpPortfolioRisk = {
   themeCoverageExact: boolean;
   unclassifiedRiskPctOfAccount: number;
   unclassifiedSymbols: string[];
+  unclassifiedTopRiskDriver: string | null;
+  unclassifiedOtherSymbols: string[];
+  bookProtection: PerpProtection;
   posture: PerpRiskPosture;
 };
+
+function themeLabel(theme: RecognizedPerpTheme): string {
+  return theme.toUpperCase();
+}
+
+export function formatPerpRiskActionHeadline(posture: PerpRiskPosture): string {
+  const symbol = posture.symbol?.trim();
+  const theme = posture.theme ? themeLabel(posture.theme) : undefined;
+  switch (posture.action) {
+    case "PROTECT NOW":
+      return symbol ? `PROTECT ${symbol} NOW` : "PROTECT NOW";
+    case "REDUCE RISK NOW":
+      if (posture.reason === "ACCOUNT_CRITICAL") return "REDUCE BOOK RISK NOW";
+      if (theme) return `REDUCE ${theme} RISK NOW`;
+      if (symbol) return `REDUCE ${symbol} RISK NOW`;
+      return "REDUCE RISK NOW";
+    case "REDUCE CONCENTRATION":
+      return symbol ? `REDUCE ${symbol} CONCENTRATION` : "REDUCE CONCENTRATION";
+    case "TAKE PROFITS / TIGHTEN PROTECTION":
+      return "TAKE PROFITS / TIGHTEN PROTECTION";
+    case "REDUCE RISK":
+      if (posture.reason === "ACCOUNT_HIGH") return "REDUCE BOOK RISK";
+      if (theme) return `REDUCE ${theme} RISK`;
+      if (symbol) return `REDUCE ${symbol} RISK`;
+      return "REDUCE RISK";
+    case "HOLD RISK":
+      if (symbol) return `HOLD ${symbol} RISK`;
+      if (theme) return `HOLD ${theme} RISK`;
+      return "HOLD RISK";
+    case "RISK CAPACITY AVAILABLE":
+      return "RISK CAPACITY AVAILABLE";
+  }
+}
+
+function classifyBookProtection(risks: PerpPositionRisk[]): PerpProtection {
+  if (risks.length === 0) return "FULL";
+  if (risks.some((risk) => risk.protection === "UNKNOWN")) return "UNKNOWN";
+  if (risks.every((risk) => risk.protection === "FULL")) return "FULL";
+  if (risks.every((risk) => risk.protection === "UNPROTECTED")) return "UNPROTECTED";
+  return "PARTIAL";
+}
+
+function rankRiskDrivers(drivers: Array<{ symbol: string; riskDollars: number | null }>): {
+  topRiskDriver: string | null;
+  otherSymbols: string[];
+  symbols: string[];
+} {
+  const ranked = drivers.slice().sort((left, right) => {
+    const leftKey = left.riskDollars == null ? Number.POSITIVE_INFINITY : left.riskDollars;
+    const rightKey = right.riskDollars == null ? Number.POSITIVE_INFINITY : right.riskDollars;
+    if (rightKey !== leftKey) return rightKey - leftKey;
+    return left.symbol.localeCompare(right.symbol);
+  });
+  return {
+    topRiskDriver: ranked[0]?.symbol ?? null,
+    otherSymbols: ranked.slice(1).map((item) => item.symbol),
+    symbols: ranked.map((item) => item.symbol).slice().sort((left, right) => left.localeCompare(right)),
+  };
+}
 
 function validNumber(value: number | null | undefined): value is number {
   return value !== null && value !== undefined && Number.isFinite(value);
@@ -474,22 +538,23 @@ export function calculatePerpPortfolioRisk(
   }
 
   const themeBuckets = new Map<RecognizedPerpTheme, {
-    symbols: string[];
+    drivers: Array<{ symbol: string; riskDollars: number | null }>;
     riskDollars: number;
     positionNotional: number;
   }>();
-  const unclassifiedSymbols: string[] = [];
+  const unclassifiedDrivers: Array<{ symbol: string; riskDollars: number | null }> = [];
   let unclassifiedRiskDollars = 0;
   for (const row of positionRows) {
     const notional = validNumber(row.position.positionValue) ? row.position.positionValue : 0;
     const downside = row.risk.riskDollars ?? 0;
+    const driver = { symbol: row.position.displaySymbol, riskDollars: row.risk.riskDollars };
     if (!isRecognizedPerpTheme(row.theme)) {
-      unclassifiedSymbols.push(row.position.displaySymbol);
+      unclassifiedDrivers.push(driver);
       unclassifiedRiskDollars += downside;
       continue;
     }
-    const bucket = themeBuckets.get(row.theme) ?? { symbols: [], riskDollars: 0, positionNotional: 0 };
-    bucket.symbols.push(row.position.displaySymbol);
+    const bucket = themeBuckets.get(row.theme) ?? { drivers: [], riskDollars: 0, positionNotional: 0 };
+    bucket.drivers.push(driver);
     bucket.riskDollars += downside;
     bucket.positionNotional += notional;
     themeBuckets.set(row.theme, bucket);
@@ -498,15 +563,18 @@ export function calculatePerpPortfolioRisk(
   const themes: PerpThemeConcentration[] = [...themeBuckets.entries()]
     .map(([theme, bucket]) => {
       const riskPct = pctOfAccount(bucket.riskDollars, accountValue);
+      const ranked = rankRiskDrivers(bucket.drivers);
       return {
         theme,
-        positionCount: bucket.symbols.length,
+        positionCount: ranked.symbols.length,
         riskDollars: bucket.riskDollars,
         riskPctOfAccount: riskPct,
         positionNotional: bucket.positionNotional,
         notionalPctOfAccount: pctOfAccount(bucket.positionNotional, accountValue),
         state: classifyThemePerpRisk(riskPct),
-        symbols: bucket.symbols.slice().sort((left, right) => left.localeCompare(right)),
+        symbols: ranked.symbols,
+        topRiskDriver: ranked.topRiskDriver,
+        otherSymbols: ranked.otherSymbols,
       };
     })
     .sort((left, right) => {
@@ -527,11 +595,13 @@ export function calculatePerpPortfolioRisk(
     }
   }
 
+  const unclassifiedRanked = rankRiskDrivers(unclassifiedDrivers);
   const unclassifiedRiskPctOfAccount = pctOfAccount(unclassifiedRiskDollars, accountValue) ?? 0;
   // Material downside in unclassified symbols blocks “theme concentration fully known.”
   const themeCoverageExact = unclassifiedRiskDollars <= 0;
 
   const positionsWithProtectionGaps = risks.filter((risk) => risk.protection !== "FULL").length;
+  const bookProtection = classifyBookProtection(risks);
   const posture = derivePerpRiskPosture({
     accountRiskState,
     accountRiskPctOfAccount: riskPctOfAccount,
@@ -564,7 +634,10 @@ export function calculatePerpPortfolioRisk(
     worstThemeRiskPctOfAccount,
     themeCoverageExact,
     unclassifiedRiskPctOfAccount,
-    unclassifiedSymbols: unclassifiedSymbols.slice().sort((left, right) => left.localeCompare(right)),
+    unclassifiedSymbols: unclassifiedRanked.symbols,
+    unclassifiedTopRiskDriver: unclassifiedRanked.topRiskDriver,
+    unclassifiedOtherSymbols: unclassifiedRanked.otherSymbols,
+    bookProtection,
     posture,
   };
 }
