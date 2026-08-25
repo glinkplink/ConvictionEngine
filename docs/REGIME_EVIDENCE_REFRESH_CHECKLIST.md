@@ -26,7 +26,7 @@ CHECK OFF EACH TO-DO AND CROSS OUT EACH PR ONCE COMPLETE.
 
 ## Priority 0 — Correct false stale/unknown states
 
-Four PRs. ~~Ship **P0-1** first (standalone hotfix);~~ ~~**P0-2** is ready to merge;~~ **P0-3** and **P0-4** can follow in order or in parallel.
+Four PRs. ~~Ship **P0-1** first (standalone hotfix);~~ ~~**P0-2** is ready to merge;~~ ~~**P0-3** and **P0-4** can follow in order or in parallel.~~ **P0-4** remains.
 
 ### ~~PR P0-1 — TGCR FRED ID fix~~ ✅ merged ([#8](https://github.com/glinkplink/ConvictionEngine/pull/8))
 
@@ -43,11 +43,11 @@ Four PRs. ~~Ship **P0-1** first (standalone hotfix);~~ ~~**P0-2** is ready to me
 
 
 
-### PR P0-3 — Signal 3 component retention and aggregation
+### ~~PR P0-3 — Signal 3 component retention and aggregation~~ ✅ merged ([#12](https://github.com/glinkplink/ConvictionEngine/pull/12))
 
-- [ ] Preserve each Signal 3 component's unexpired last-known-good observation after an individual source failure; record the failed attempt without replacing that component's evidence.
-- [ ] Reject a funding component with impossible timing (`observed_at > released_at`, when known, or `released_at > checked_at`); it must not contribute to the aggregate.
-- [ ] Define and test Signal 3 aggregation: all required current components can be `FULL`; an unexpired but incomplete set is `PARTIAL`; expired, missing, or impossible required evidence is `UNKNOWN` and displays `Waiting for data`.
+- [x] Preserve each Signal 3 component's unexpired last-known-good observation after an individual source failure; record the failed attempt without replacing that component's evidence.
+- [x] Reject a funding component with impossible timing (`observed_at > released_at`, when known, or `released_at > checked_at`); it must not contribute to the aggregate.
+- [x] Define and test Signal 3 aggregation: all required current components can be `FULL`; an unexpired but incomplete set is `PARTIAL`; expired, missing, or impossible required evidence is `UNKNOWN` and displays `Waiting for data`.
 
 
 
