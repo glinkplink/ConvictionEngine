@@ -1,7 +1,7 @@
 import type { HyperliquidFill, HyperliquidOrder, HyperliquidPosition } from "@/data/hyperliquid";
 
 /** Live-position / book risk policy version. Distinct from trading strategy version `ce-perps-v1`. */
-export const CE_PERP_LIVE_RISK_POLICY_VERSION = "ce-perps-live-risk-v1" as const;
+export const CE_PERP_LIVE_RISK_POLICY_VERSION = "ce-perps-live-risk-v2" as const;
 
 export type RecognizedPerpTheme = "Crypto" | "Memory" | "Metals" | "AI / Compute" | "Energy";
 export type PerpTheme = RecognizedPerpTheme | "UNCLASSIFIED";
@@ -37,14 +37,20 @@ export type CurrentPerpCampaign = {
 
 export type PerpPositionRisk = {
   coveragePct: number | null;
+  /** Future P&L after walking current exposure and resting adverse-path orders. */
   expectedStopPnl: number | null;
+  /** Clear audit label for `expectedStopPnl`, including pending-entry effects. */
+  currentAndOrdersWorstCasePnl: number | null;
   netPnlAtStops: number | null;
+  /** Current realized campaign P&L plus today’s open-position P&L at the mark. */
+  currentCampaignPnlAtMark: number | null;
   givebackFromMark: number | null;
   riskDollars: number | null;
   riskPctOfAccount: number | null;
   protection: PerpProtection;
   outcome: "DOWNSIDE" | "PROTECTED_PROFIT" | "FLAT" | "UNAVAILABLE";
   campaign: CurrentPerpCampaign;
+  simulationLimitation: string | null;
   hasUnavailableStopData: boolean;
   stopLegs: Array<{ orderId: string; quantity: number; triggerPrice: number; expectedPnl: number; givebackFromMark: number; positionWide: boolean }>;
 };
@@ -234,12 +240,131 @@ function expectedExitSide(position: HyperliquidPosition): HyperliquidOrder["side
   return position.side === "LONG" ? "SELL" : "BUY";
 }
 
-function stopOrders(position: HyperliquidPosition) {
+function expectedEntrySide(position: HyperliquidPosition): HyperliquidOrder["side"] {
+  return position.side === "LONG" ? "BUY" : "SELL";
+}
+
+function stopOrders(position: HyperliquidPosition): HyperliquidOrder[] {
   return position.orders.filter((order) =>
     order.kind === "STOP_LOSS" && order.reduceOnly && order.side === expectedExitSide(position) && order.marketId === position.marketId,
-  ).sort((left, right) => position.side === "LONG"
-    ? (right.triggerPrice ?? -Infinity) - (left.triggerPrice ?? -Infinity)
-    : (left.triggerPrice ?? Infinity) - (right.triggerPrice ?? Infinity));
+  );
+}
+
+function activeLimitEntries(position: HyperliquidPosition): HyperliquidOrder[] {
+  return position.orders.filter((order) =>
+    order.marketId === position.marketId
+    && order.kind === "LIMIT"
+    && !order.isTrigger
+    && !order.reduceOnly
+    && order.side === expectedEntrySide(position),
+  );
+}
+
+function isOnAdversePath(position: HyperliquidPosition, price: number): boolean {
+  return position.side === "LONG" ? price <= position.markPrice! : price >= position.markPrice!;
+}
+
+/**
+ * A non-reduce-only trigger order has no deterministic fill price in the
+ * public open-order payload. Do not pretend a trigger price is an exact fill.
+ */
+function hasUnsupportedAdversePathOrder(position: HyperliquidPosition): boolean {
+  return position.orders.some((order) => {
+    if (order.marketId !== position.marketId || order.reduceOnly) return false;
+    const price = order.isTrigger ? order.triggerPrice : order.limitPrice;
+    if (!validNumber(price) || price <= 0) return true;
+    if (!isOnAdversePath(position, price)) return false;
+    return order.kind !== "LIMIT" || order.isTrigger || order.side !== expectedEntrySide(position);
+  });
+}
+
+function hasUnsupportedStopExecution(stops: HyperliquidOrder[]): boolean {
+  return stops.some((order) => /limit/i.test(order.orderType ?? "") || /limit/i.test(order.triggerCondition ?? ""));
+}
+
+type CampaignPathEvent = {
+  kind: "ENTRY" | "STOP";
+  order: HyperliquidOrder;
+  price: number;
+};
+
+type CampaignPathSimulation = {
+  expectedStopPnl: number;
+  coveragePct: number;
+  remainingSize: number;
+  stopLegs: PerpPositionRisk["stopLegs"];
+};
+
+/**
+ * Walks the one monotonic adverse path from the live mark. Resting limits at
+ * an identical price are evaluated before a stop trigger; both are then
+ * consumed once, so a position-wide stop closes the exposure that actually
+ * exists at that point. This is deterministic and makes the conservative
+ * same-price outcome explicit without inventing a fill after an order fired.
+ */
+function simulateAdverseCampaignPath(
+  position: HyperliquidPosition,
+  stops: HyperliquidOrder[],
+  entries: HyperliquidOrder[],
+): CampaignPathSimulation {
+  const events: CampaignPathEvent[] = [
+    ...entries.map((order) => ({ kind: "ENTRY" as const, order, price: order.limitPrice! })),
+    ...stops.map((order) => ({ kind: "STOP" as const, order, price: order.triggerPrice! })),
+  ].sort((left, right) => {
+    const priceOrder = position.side === "LONG" ? right.price - left.price : left.price - right.price;
+    if (priceOrder !== 0) return priceOrder;
+    if (left.kind !== right.kind) return left.kind === "ENTRY" ? -1 : 1;
+    return left.order.id.localeCompare(right.order.id);
+  });
+
+  const direction = position.side === "LONG" ? 1 : -1;
+  let size = position.size;
+  let averageEntry = position.entryPrice!;
+  let totalEntered = position.size;
+  let totalStopped = 0;
+  let expectedStopPnl = 0;
+  const stopLegs: PerpPositionRisk["stopLegs"] = [];
+
+  for (const event of events) {
+    if (event.kind === "ENTRY") {
+      const quantity = event.order.size!;
+      const nextSize = size + quantity;
+      averageEntry = size > 0 ? ((averageEntry * size) + (event.price * quantity)) / nextSize : event.price;
+      size = nextSize;
+      totalEntered += quantity;
+      continue;
+    }
+
+    const quantity = event.order.isPositionTpsl === true ? size : Math.min(event.order.size!, size);
+    if (quantity <= 0) continue;
+    const expectedPnl = direction * (event.price - averageEntry) * quantity;
+    stopLegs.push({
+      orderId: event.order.id,
+      quantity,
+      triggerPrice: event.price,
+      positionWide: event.order.isPositionTpsl === true,
+      expectedPnl,
+      // Per-leg mark deltas are diagnostic only. The top-level giveback is
+      // calculated against the full campaign outcome below.
+      givebackFromMark: direction * (event.price - position.markPrice!) * quantity,
+    });
+    expectedStopPnl += expectedPnl;
+    totalStopped += quantity;
+    size -= quantity;
+    if (size <= 1e-12) {
+      size = 0;
+      averageEntry = 0;
+    }
+  }
+
+  return {
+    expectedStopPnl,
+    coveragePct: totalStopped >= totalEntered - Math.max(1e-9, totalEntered * 1e-8)
+      ? CE_PERP_RISK_POLICY.coverage.fullPct
+      : Math.min((totalStopped / totalEntered) * 100, CE_PERP_RISK_POLICY.coverage.fullPct),
+    remainingSize: size,
+    stopLegs,
+  };
 }
 
 export function classifyPerpTheme(symbol: string): PerpTheme {
@@ -254,54 +379,75 @@ export function isRecognizedPerpTheme(theme: PerpTheme): theme is RecognizedPerp
 
 export function calculatePerpPositionRisk(position: HyperliquidPosition, accountValue: number | null | undefined): PerpPositionRisk {
   const stops = stopOrders(position);
+  const allEntries = activeLimitEntries(position);
   const campaign = reconstructCurrentPerpCampaign(position);
-  if (!stops.length) {
+  const validLivePosition = validNumber(position.markPrice) && validNumber(position.entryPrice) && position.size > 0;
+  const hasUnavailableStopData = stops.some((order) => !validNumber(order.triggerPrice) || order.triggerPrice <= 0
+    || (!order.isPositionTpsl && (!validNumber(order.size) || order.size <= 0)));
+  const hasUnsupportedStop = hasUnsupportedStopExecution(stops);
+  const hasUnavailableEntryData = allEntries.some((order) => !validNumber(order.limitPrice) || order.limitPrice <= 0
+    || !validNumber(order.size) || order.size <= 0);
+  const hasUnsupportedOrder = validLivePosition && hasUnsupportedAdversePathOrder(position);
+  const hasStopOutsideAdversePath = validLivePosition && stops.some((order) => !isOnAdversePath(position, order.triggerPrice!));
+
+  if (!stops.length && !hasUnsupportedOrder) {
     return {
-      coveragePct: 0, expectedStopPnl: null, netPnlAtStops: null, givebackFromMark: null, riskDollars: null,
+      coveragePct: 0, expectedStopPnl: null, currentAndOrdersWorstCasePnl: null, netPnlAtStops: null,
+      currentCampaignPnlAtMark: null, givebackFromMark: null, riskDollars: null,
       riskPctOfAccount: null, protection: "UNPROTECTED", outcome: "UNAVAILABLE", campaign,
-      hasUnavailableStopData: false, stopLegs: [],
+      simulationLimitation: "No active protective stop is available for the adverse campaign path.", hasUnavailableStopData: false, stopLegs: [],
     };
   }
-  const hasUnavailableStopData = stops.some((order) => !validNumber(order.triggerPrice)
-    || (!order.isPositionTpsl && (!validNumber(order.size) || order.size <= 0)));
-  const canCalculate = validNumber(position.markPrice) && validNumber(position.entryPrice) && position.size > 0 && !hasUnavailableStopData;
+  const canCalculate = validLivePosition && !hasUnavailableStopData && !hasUnsupportedStop && !hasUnavailableEntryData && !hasUnsupportedOrder && !hasStopOutsideAdversePath;
   if (!canCalculate) {
+    const simulationLimitation = hasUnsupportedOrder
+      ? "An active non-reduce-only order can execute on the adverse path but has no deterministic public fill-price semantics."
+      : hasUnsupportedStop
+        ? "A stop-limit order has no guaranteed fill price on an adverse path."
+      : hasStopOutsideAdversePath
+        ? "An active stop is already beyond the current mark, so its adverse-path execution cannot be reconstructed from this snapshot."
+        : hasUnavailableEntryData
+          ? "A pending entry lacks a valid limit price or quantity."
+          : hasUnavailableStopData
+            ? "A protective stop lacks a valid trigger price or quantity."
+            : "The live mark, entry price, or position size is unavailable.";
     return {
-      coveragePct: null, expectedStopPnl: null, netPnlAtStops: null, givebackFromMark: null, riskDollars: null,
+      coveragePct: null, expectedStopPnl: null, currentAndOrdersWorstCasePnl: null, netPnlAtStops: null,
+      currentCampaignPnlAtMark: null, givebackFromMark: null, riskDollars: null,
       riskPctOfAccount: null, protection: "UNKNOWN", outcome: "UNAVAILABLE", campaign,
-      hasUnavailableStopData, stopLegs: [],
+      simulationLimitation, hasUnavailableStopData: hasUnavailableStopData || hasUnsupportedStop || hasUnavailableEntryData || hasUnsupportedOrder || hasStopOutsideAdversePath,
+      stopLegs: [],
     };
   }
 
-  let remaining = position.size;
-  const direction = position.side === "LONG" ? 1 : -1;
-  const stopLegs: PerpPositionRisk["stopLegs"] = [];
-  for (const order of stops) {
-    if (remaining <= 0) break;
-    const quantity = order.isPositionTpsl ? remaining : Math.min(order.size!, remaining);
-    if (quantity <= 0) continue;
-    const triggerPrice = order.triggerPrice!;
-    stopLegs.push({
-      orderId: order.id, quantity, triggerPrice, positionWide: order.isPositionTpsl,
-      expectedPnl: direction * (triggerPrice - position.entryPrice!) * quantity,
-      givebackFromMark: direction * (triggerPrice - position.markPrice!) * quantity,
-    });
-    remaining -= quantity;
-  }
-  const coveredQuantity = position.size - remaining;
-  const coveragePct = Math.min((coveredQuantity / position.size) * 100, CE_PERP_RISK_POLICY.coverage.fullPct);
+  const entries = allEntries.filter((order) => isOnAdversePath(position, order.limitPrice!));
+  const simulation = simulateAdverseCampaignPath(position, stops, entries);
+  const coveragePct = simulation.coveragePct;
   const protection: PerpProtection = coveragePct >= CE_PERP_RISK_POLICY.coverage.fullPct ? "FULL" : coveragePct > 0 ? "PARTIAL" : "UNPROTECTED";
-  const expectedStopPnl = stopLegs.reduce((total, leg) => total + leg.expectedPnl, 0);
-  const givebackFromMark = stopLegs.reduce((total, leg) => total + leg.givebackFromMark, 0);
+  const expectedStopPnl = simulation.expectedStopPnl;
   // Gross of fees and funding: future stop fees and funding through trigger time are unknowable.
   const netPnlAtStops = campaign.realizedPnl === null ? null : campaign.realizedPnl + expectedStopPnl;
+  const direction = position.side === "LONG" ? 1 : -1;
+  const currentCampaignPnlAtMark = campaign.realizedPnl === null ? null
+    : campaign.realizedPnl + (direction * (position.markPrice! - position.entryPrice!) * position.size);
+  // A partial path is still useful as Defined P/L, but it is not a terminal
+  // campaign outcome and must never be presented as locked profit/giveback.
+  const terminalTolerance = Math.max(1e-9, position.size * 1e-8);
+  const reachesTerminalOutcome = simulation.remainingSize <= terminalTolerance;
+  const givebackFromMark = reachesTerminalOutcome && netPnlAtStops !== null && currentCampaignPnlAtMark !== null
+    ? netPnlAtStops - currentCampaignPnlAtMark
+    : null;
   const riskDollars = netPnlAtStops === null ? null : Math.max(0, -netPnlAtStops);
   const riskPctOfAccount = riskDollars === 0 ? 0
     : riskDollars !== null && validNumber(accountValue) && accountValue > 0 ? (riskDollars / accountValue) * 100 : null;
   return {
-    coveragePct, expectedStopPnl, netPnlAtStops, givebackFromMark, riskDollars, riskPctOfAccount, protection,
+    coveragePct, expectedStopPnl, currentAndOrdersWorstCasePnl: expectedStopPnl, netPnlAtStops, currentCampaignPnlAtMark,
+    givebackFromMark, riskDollars, riskPctOfAccount, protection,
     outcome: netPnlAtStops === null ? "UNAVAILABLE" : netPnlAtStops > 0 ? "PROTECTED_PROFIT" : netPnlAtStops < 0 ? "DOWNSIDE" : "FLAT",
-    campaign, hasUnavailableStopData: false, stopLegs,
+    campaign,
+    simulationLimitation: reachesTerminalOutcome ? null : "Active orders leave exposure open after the adverse path; a full campaign worst-case outcome is unavailable.",
+    hasUnavailableStopData: false,
+    stopLegs: simulation.stopLegs,
   };
 }
 

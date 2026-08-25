@@ -50,6 +50,13 @@ function stop(id: string, price: number | null, size: number | null, side: "BUY"
   };
 }
 
+function entry(id: string, price: number | null, size: number | null, side: "BUY" | "SELL" = "BUY", marketId = "SOL") {
+  return {
+    id, marketId, coin: marketId, kind: "LIMIT" as const, side, limitPrice: price, triggerPrice: null, triggerCondition: "N/A",
+    orderType: "Limit", size, originalSize: size, reduceOnly: false, isTrigger: false, isPositionTpsl: false, timestamp: null,
+  };
+}
+
 /** Build a fully protected LONG with exact riskPctOfAccount (entry 100, size sized so stop loss = target $). */
 function downsidePosition(symbol: string, riskPct: number, accountValue: number, unrealizedPnl = 0): HyperliquidPosition {
   const riskDollars = (riskPct / 100) * accountValue;
@@ -126,6 +133,113 @@ test("partial take profit booked in the current campaign contributes realized P&
   const risk = calculatePerpPositionRisk(item, 1_000);
   assert.equal(campaign.realizedPnl, 4.73);
   assert.ok(Math.abs(risk.netPnlAtStops! - (-2.77)) < 1e-9);
+});
+
+test("pending adverse adds change weighted average entry before the position-wide stop executes", () => {
+  const risk = calculatePerpPositionRisk(position({
+    size: 10, entryPrice: 100, markPrice: 110,
+    orders: [entry("add", 90, 5), stop("core", 80, 100, "SELL", "SOL", true)],
+  }), 1_000);
+
+  // 10 @ 100 plus 5 @ 90 becomes 15 @ 96.666..., all stopped at 80.
+  assert.equal(risk.coveragePct, 100);
+  assert.deepEqual(risk.stopLegs.map((leg) => [leg.orderId, leg.quantity]), [["core", 15]]);
+  assert.ok(Math.abs(risk.currentAndOrdersWorstCasePnl! - (-250)) < 1e-9);
+  assert.ok(Math.abs(risk.netPnlAtStops! - (-250)) < 1e-9);
+  assert.equal(risk.currentCampaignPnlAtMark, 100);
+  assert.ok(Math.abs(risk.givebackFromMark! - (-350)) < 1e-9);
+});
+
+test("a close-position stop closes only live size and does not double-count deeper reduce-only stops", () => {
+  const risk = calculatePerpPositionRisk(position({
+    size: 10, entryPrice: 100, markPrice: 120,
+    orders: [
+      stop("partial", 105, 5),
+      stop("close-position", 100, 10, "SELL", "SOL", true),
+      stop("deeper", 95, 5),
+    ],
+  }), 1_000);
+
+  assert.deepEqual(risk.stopLegs.map((leg) => [leg.orderId, leg.quantity]), [["partial", 5], ["close-position", 5]]);
+  assert.equal(risk.expectedStopPnl, 25);
+  assert.equal(risk.netPnlAtStops, 25);
+  assert.equal(risk.coveragePct, 100);
+});
+
+test("an entry below a close-position stop reopens the campaign and its attached stop executes", () => {
+  const risk = calculatePerpPositionRisk(position({
+    size: 10, entryPrice: 100, markPrice: 110,
+    orders: [
+      stop("close-position", 95, 10, "SELL", "SOL", true),
+      entry("reopen", 90, 5),
+      stop("reopen-stop", 80, 5),
+    ],
+  }), 1_000);
+
+  assert.deepEqual(risk.stopLegs.map((leg) => [leg.orderId, leg.quantity]), [["close-position", 10], ["reopen-stop", 5]]);
+  assert.equal(risk.expectedStopPnl, -100);
+  assert.equal(risk.netPnlAtStops, -100);
+  assert.equal(risk.coveragePct, 100);
+  assert.equal(risk.givebackFromMark, -200);
+});
+
+test("realized partial profit is included once with a pending add and eventual campaign stop", () => {
+  const historicalFills = [
+    fill("entry", "BUY", 10, 0, 0, "2026-08-24T10:00:00.000Z"),
+    fill("partial-profit", "SELL", 3, 10, 30, "2026-08-24T11:00:00.000Z"),
+  ];
+  const risk = calculatePerpPositionRisk(position({
+    size: 7, entryPrice: 100, markPrice: 110, historicalFills,
+    orders: [entry("add", 90, 3), stop("core", 80, 10, "SELL", "SOL", true)],
+  }), 1_000);
+
+  assert.equal(risk.campaign.realizedPnl, 30);
+  assert.equal(risk.expectedStopPnl, -170);
+  assert.equal(risk.netPnlAtStops, -140);
+  assert.equal(risk.currentCampaignPnlAtMark, 100);
+  assert.equal(risk.givebackFromMark, -240);
+});
+
+test("no pending order preserves the current-position stop path", () => {
+  const risk = calculatePerpPositionRisk(position({
+    size: 2, entryPrice: 100, markPrice: 110, orders: [stop("core", 90, 2)],
+  }), 1_000);
+  assert.equal(risk.expectedStopPnl, -20);
+  assert.equal(risk.currentAndOrdersWorstCasePnl, -20);
+  assert.equal(risk.netPnlAtStops, -20);
+  assert.equal(risk.givebackFromMark, -40);
+});
+
+test("a non-terminal partial path is Defined P/L, not Profit Locked or a full giveback", () => {
+  const risk = calculatePerpPositionRisk(position({
+    size: 10, entryPrice: 100, markPrice: 110, orders: [stop("partial", 90, 6)],
+  }), 1_000);
+  assert.equal(risk.protection, "PARTIAL");
+  assert.equal(risk.netPnlAtStops, -60);
+  assert.equal(risk.givebackFromMark, null);
+  assert.match(risk.simulationLimitation!, /leave exposure open/i);
+});
+
+test("stop-limit orders fail closed because an adverse-path fill price is not guaranteed", () => {
+  const stopLimit = { ...stop("stop-limit", 90, 2), orderType: "Stop Limit", triggerCondition: "Stop Limit", limitPrice: 89 };
+  const risk = calculatePerpPositionRisk(position({ orders: [stopLimit] }), 1_000);
+  assert.equal(risk.protection, "UNKNOWN");
+  assert.equal(risk.netPnlAtStops, null);
+  assert.match(risk.simulationLimitation!, /stop-limit/i);
+});
+
+test("short campaigns mirror pending-add, weighted-entry, and stop-path accounting", () => {
+  const risk = calculatePerpPositionRisk(position({
+    side: "SHORT", size: 10, entryPrice: 100, markPrice: 90,
+    historicalFills: [fill("short-entry", "SELL", 10, 0)],
+    orders: [entry("short-add", 110, 5, "SELL"), stop("short-core", 120, 100, "BUY", "SOL", true)],
+  }), 1_000);
+
+  assert.deepEqual(risk.stopLegs.map((leg) => [leg.orderId, leg.quantity]), [["short-core", 15]]);
+  assert.ok(Math.abs(risk.expectedStopPnl! - (-250)) < 1e-9);
+  assert.ok(Math.abs(risk.netPnlAtStops! - (-250)) < 1e-9);
+  assert.equal(risk.currentCampaignPnlAtMark, 100);
+  assert.ok(Math.abs(risk.givebackFromMark! - (-350)) < 1e-9);
 });
 
 test("profitable campaign with large mark giveback remains PROFIT LOCKED", () => {
@@ -222,7 +336,7 @@ test("net-at-stops excludes funding so a sign flip cannot change stop simulation
 });
 
 test("live risk policy version is explicit and aggregate high max is 25", () => {
-  assert.equal(CE_PERP_LIVE_RISK_POLICY_VERSION, "ce-perps-live-risk-v1");
+  assert.equal(CE_PERP_LIVE_RISK_POLICY_VERSION, "ce-perps-live-risk-v2");
   assert.equal(CE_PERP_RISK_POLICY.aggregate.highMaxPctOfAccount, 25);
   assert.equal(CE_PERP_RISK_POLICY.theme.highMaxPctOfAccount, 12);
 });
@@ -563,10 +677,12 @@ test("Perps table preserves Hyperliquid column order and separated risk labels",
   assert.match(panel, /THEME_CRITICAL_LIMIT|highMaxPctOfAccount/);
   assert.match(panel, /Protected profit/);
   assert.match(panel, /Gross downside/);
-  assert.match(panel, /Net at stops/);
+  assert.match(panel, /Campaign worst case/);
   assert.match(panel, /Protected profit exceeds modeled downside/);
   assert.match(panel, /sentenceCaseHeadline/);
-  assert.match(panel, /Risk uses active stop trigger prices/);
+  assert.match(panel, /Risk walks active stop triggers and resting adverse-path entries/);
+  assert.match(dashboard, /Profit Locked/);
+  assert.match(dashboard, /Realized \{signedMoney\(risk\.campaign\.realizedPnl!\)\} · Current\/open orders worst case/);
   assert.match(panel, /AV = account value/);
   assert.doesNotMatch(panel, /TOP RISK DRIVER/);
   assert.doesNotMatch(dashboard, /Net downside/);
