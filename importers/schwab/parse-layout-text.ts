@@ -36,9 +36,23 @@ function parseSnapshotUpdatedAt(text: string): string | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }
 
-function parseIraNav(text: string): number | null {
-  const match = text.match(IRA_NAV);
-  return match ? parseMoney(match[1]) : null;
+function parseIraAccountRow(text: string): { accountNav: number | null; accountCashAndInvestments: number | null } {
+  const line = text.match(/Roth Contributory IRA[^\n]*/)?.[0];
+  if (!line) return { accountNav: null, accountCashAndInvestments: null };
+
+  const monies = extractMoneyValues(line);
+  if (monies.length >= 2) {
+    return {
+      accountNav: monies[1],
+      accountCashAndInvestments: monies[2] ?? null,
+    };
+  }
+
+  const legacy = line.match(IRA_NAV);
+  return {
+    accountNav: legacy ? parseMoney(legacy[1]) : null,
+    accountCashAndInvestments: null,
+  };
 }
 
 type SectionName = "equities" | "etfs" | "options" | "cash";
@@ -246,10 +260,14 @@ function parseOptionBlock(
 function parseCashBlock(
   lines: string[],
   start: number,
+  symbol: "SWVXX" | "CASH",
 ): { holding: NormalizedHolding | null; next: number; ignored: number } {
   let i = start;
   const line = lines[i]?.trim() ?? "";
-  if (!line.startsWith("SWVXX")) {
+  const matchesSymbol = symbol === "SWVXX"
+    ? line.startsWith("SWVXX")
+    : /^Cash\b/i.test(line) && !/^Cash &/i.test(line);
+  if (!matchesSymbol) {
     return { holding: null, next: i + 1, ignored: line ? 1 : 0 };
   }
 
@@ -260,7 +278,7 @@ function parseCashBlock(
   while (i < lines.length) {
     const current = lines[i];
     if (sectionFromHeader(current) || isSectionTotal(current)) break;
-    if (current.trim().startsWith("SWVXX")) break;
+    if (/^(SWVXX|Cash)\b/i.test(current.trim()) && !/^Cash &/i.test(current.trim())) break;
     if (DATA_LINE.test(current)) {
       dataLine = current;
       const pctMatch = current.trim().match(HOLDINGS_PCT);
@@ -285,26 +303,47 @@ function parseCashBlock(
   const marketValue = parseMoney(dataMatch[3]);
   const averageCost = parseMoney(dataMatch[4]);
 
-  const holding: NormalizedHolding = {
-    brokerageSymbol: "SWVXX",
-    assetKey: "SWVXX",
-    description: "SCHWAB PRIME ADVANTAGE MONEY INVESTOR",
-    instrumentType: "cash",
-    quantity,
-    side: "long",
-    averageCost,
-    currentPrice,
-    marketValue,
-    unrealizedPnl: 0,
-    unrealizedPnlPct: 0,
-    holdingsPct,
-    underlying: "SWVXX",
-    optionType: null,
-    strike: null,
-    expiration: null,
-    contracts: null,
-    displayInstrument: "Money market",
-  };
+  const holding: NormalizedHolding = symbol === "SWVXX"
+    ? {
+        brokerageSymbol: "SWVXX",
+        assetKey: "SWVXX",
+        description: "SCHWAB PRIME ADVANTAGE MONEY INVESTOR",
+        instrumentType: "cash",
+        quantity,
+        side: "long",
+        averageCost,
+        currentPrice,
+        marketValue,
+        unrealizedPnl: 0,
+        unrealizedPnlPct: 0,
+        holdingsPct,
+        underlying: "SWVXX",
+        optionType: null,
+        strike: null,
+        expiration: null,
+        contracts: null,
+        displayInstrument: "Money market",
+      }
+    : {
+        brokerageSymbol: "CASH",
+        assetKey: "CASH",
+        description: "Uninvested cash",
+        instrumentType: "cash",
+        quantity,
+        side: "long",
+        averageCost,
+        currentPrice,
+        marketValue,
+        unrealizedPnl: 0,
+        unrealizedPnlPct: 0,
+        holdingsPct,
+        underlying: null,
+        optionType: null,
+        strike: null,
+        expiration: null,
+        contracts: null,
+        displayInstrument: "Cash",
+      };
 
   return { holding, next: i, ignored: 0 };
 }
@@ -312,7 +351,7 @@ function parseCashBlock(
 export function parseSchwabAccountSummaryText(text: string): ParsedSchwabExport {
   const lines = text.split(/\r?\n/);
   const snapshotUpdatedAt = parseSnapshotUpdatedAt(text);
-  const accountNav = parseIraNav(text);
+  const { accountNav, accountCashAndInvestments } = parseIraAccountRow(text);
   const holdings: NormalizedHolding[] = [];
   const warnings: string[] = [];
   const sectionTotals: Record<string, number> = {};
@@ -359,8 +398,15 @@ export function parseSchwabAccountSummaryText(text: string): ParsedSchwabExport 
     }
 
     if (section === "cash") {
+      if (/^Cash\b/i.test(trimmed) && !/^Cash &/i.test(trimmed)) {
+        const result = parseCashBlock(lines, i, "CASH");
+        rowsIgnored += result.ignored;
+        if (result.holding) holdings.push(result.holding);
+        i = result.next - 1;
+        continue;
+      }
       if (!trimmed.startsWith("SWVXX")) continue;
-      const result = parseCashBlock(lines, i);
+      const result = parseCashBlock(lines, i, "SWVXX");
       rowsIgnored += result.ignored;
       if (result.holding) holdings.push(result.holding);
       i = result.next - 1;
@@ -381,6 +427,7 @@ export function parseSchwabAccountSummaryText(text: string): ParsedSchwabExport 
     snapshotUpdatedAt,
     accountLabel: "Roth Contributory IRA",
     accountNav,
+    accountCashAndInvestments,
     holdings,
     rowsParsed,
     rowsIgnored,
