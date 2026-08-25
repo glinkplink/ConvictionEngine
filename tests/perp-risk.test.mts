@@ -305,8 +305,7 @@ test("protected-profit positions contribute zero downside and do not offset anot
 
 test("modeled stop-book outcome is gross downside plus protected profit when fully covered", () => {
   const accountValue = 1_000;
-  const loser = downsidePosition("SOL", 5.534, accountValue);
-  const winner = protectedProfitPosition("GOLD", 60.77, accountValue);
+  const winner = protectedProfitPosition("GOLD", 60.77);
   // Adjust loser size so riskDollars ≈ 55.34
   const preciseLoser = position({
     id: "SOL:master", displaySymbol: "SOL", marketId: "SOL", coin: "SOL",
@@ -319,11 +318,10 @@ test("modeled stop-book outcome is gross downside plus protected profit when ful
   assert.ok(Math.abs(total.lockedProfitDollars - 60.77) < 1e-9);
   assert.ok(total.modeledStopBookPnl !== null);
   assert.ok(Math.abs(total.modeledStopBookPnl! - 5.43) < 1e-9);
-  void loser;
 });
 
 test("modeled stop-book outcome is unavailable when coverage is incomplete", () => {
-  const winner = protectedProfitPosition("GOLD", 20, 1_000);
+  const winner = protectedProfitPosition("GOLD", 20);
   const partial = position({
     id: "LIT:master", displaySymbol: "LIT", marketId: "LIT", size: 10, entryPrice: 100, markPrice: 100,
     historicalFills: [fill("lit-entry", "BUY", 10, 0)],
@@ -409,7 +407,7 @@ test("posture precedence: HIGH account with profits recommends TAKE PROFITS / TI
     downsidePosition("DRAM", 3, 1_000, 5),
     downsidePosition("NVDA", 3, 1_000, 5),
     downsidePosition("AMD", 3, 1_000, 5),
-    protectedProfitPosition("GOLD", 20, 1_000),
+    protectedProfitPosition("GOLD", 20),
   ], 1_000);
   assert.equal(total.accountRiskState, "HIGH");
   assert.ok(total.worstThemeRiskState !== "CRITICAL");
