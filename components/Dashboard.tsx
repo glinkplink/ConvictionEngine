@@ -301,10 +301,6 @@ function PerpsView({ data, status, error, refreshing, onRefresh, onConnect, onOp
   if (!data.configured) return <section className="page-view"><HyperliquidConnect initialAddress="" onConnect={onConnect} connecting={refreshing}/></section>;
   if (!data.snapshot) return <section className="page-view"><div className="empty-state"><span className="eyebrow">HYPERLIQUID API UNAVAILABLE</span><h2>No account snapshot is available yet</h2><p>{data.error ?? "The public Info API did not return usable account data."}</p><button className="primary-button" onClick={onRefresh} disabled={refreshing}>{refreshing ? "Retrying…" : "Retry"}</button></div><HyperliquidConnect initialAddress={data.masterAddress ?? ""} onConnect={onConnect} connecting={refreshing}/></section>;
   const snapshot = data.snapshot;
-  const maintenanceMargin = snapshot.overview.maintenanceMarginUsed;
-  const usdcBalance = snapshot.overview.usdcBalance ?? snapshot.spotUsdc?.reduce((total, item) => total + item.total, 0) ?? 0;
-  const availableBalance = snapshot.overview.availableBalance;
-  const marginPct = snapshot.overview.accountValue ? (maintenanceMargin / snapshot.overview.accountValue) * 100 : null;
   const accountSummaries = snapshot.accountSummaries ?? snapshot.accounts.map((account) => {
     const native = snapshot.accountStates.find((state) => state.accountId === account.id && !state.dex);
     return { accountId: account.id, abstractionMode: snapshot.overview.abstractionMode ?? "disabled", accountValue: native?.accountValue ?? 0, usdcBalance: snapshot.spotUsdc?.find((item) => item.accountId === account.id)?.total ?? 0, availableBalance: null, availableBalanceSource: null, totalNotional: native?.totalNotional ?? 0, totalMarginUsed: native?.totalMarginUsed ?? 0, maintenanceMarginUsed: native?.maintenanceMarginUsed ?? 0, withdrawable: native?.withdrawable ?? 0, openPositions: snapshot.positions.filter((position) => position.accountId === account.id).length };
