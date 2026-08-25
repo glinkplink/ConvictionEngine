@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { seedSnapshot } from "../data/canonical.ts";
-import { assertEvidenceTimeline, assertUpdatedEvidenceTimelines, effectiveExpiryAt, evaluateRetainedObservationStatus } from "../engine/evidence.ts";
+import { assertEvidenceTimeline, assertUpdatedEvidenceTimelines, effectiveExpiryAt, evaluateRetainedObservationStatus, marketSessionExpiresAt } from "../engine/evidence.ts";
 import { applyCanonicalTransition } from "../engine/macro.ts";
 import { copyForwardSnapshot } from "../engine/snapshot.ts";
 
@@ -81,6 +81,32 @@ test("Signal 2 retains its H.10 release-aware expiry instead of the generic hour
   assert.equal(effectiveExpiryAt(signal), signal.expires_at);
   assert.equal(evaluateRetainedObservationStatus(signal, "2026-08-30T23:00:00.000Z"), "VALID");
   assert.equal(evaluateRetainedObservationStatus(signal, "2026-08-31T21:15:00.001Z"), "STALE");
+});
+
+test("Signals 4 and 5 remain usable through the next market-session publication grace", () => {
+  for (const signalId of [4, 5]) {
+    const signal = {
+      signal_id: signalId,
+      observed_at: "2026-08-21T20:00:00.000Z",
+      effective_at: "2026-08-21T20:00:00.000Z",
+      checked_at: "2026-08-21T20:30:00.000Z",
+      retrieved_at: "2026-08-21T20:30:00.000Z",
+      expires_at: "2026-08-24T20:00:00.000Z",
+      cadence: "Daily calculation",
+      evidence_path: "AUTOMATED" as const,
+    };
+
+    assert.equal(effectiveExpiryAt(signal), "2026-08-24T21:30:00.000Z");
+    assert.equal(evaluateRetainedObservationStatus(signal, "2026-08-24T21:29:59.999Z"), "VALID");
+    assert.equal(evaluateRetainedObservationStatus(signal, "2026-08-24T21:30:00.001Z"), "STALE");
+  }
+});
+
+test("market-session expiry skips Labor Day and uses the next completed bar window", () => {
+  assert.equal(
+    marketSessionExpiresAt("2026-09-04T20:00:00.000Z"),
+    "2026-09-08T21:30:00.000Z",
+  );
 });
 
 test("newly completed evidence can promote a B1 snapshot through the slow B2 path", () => {
