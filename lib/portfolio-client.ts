@@ -56,7 +56,7 @@ export async function importPortfolioFile(file: File): Promise<ImportResult> {
 
 export async function patchAssetMetadata(
   assetKey: string,
-  patch: Partial<Pick<AssetMetadataRecord, "thesis" | "theme" | "themeState" | "assetState">>,
+  patch: Partial<Pick<AssetMetadataRecord, "thesis" | "theme" | "themeState" | "assetState" | "catalystDates">>,
 ): Promise<AssetMetadataRecord> {
   const response = await fetch(`/api/portfolio/assets/${encodeURIComponent(assetKey)}`, {
     method: "PATCH",
@@ -65,6 +65,12 @@ export async function patchAssetMetadata(
   });
   if (!response.ok) throw new Error("Failed to save asset metadata.");
   return response.json() as Promise<AssetMetadataRecord>;
+}
+
+export async function fetchPositionDetail(positionId: string) {
+  const response = await fetch(`/api/portfolio/positions/${encodeURIComponent(positionId)}/detail`, { cache: "no-store" });
+  if (!response.ok) throw new Error("Failed to load position detail.");
+  return response.json();
 }
 
 export async function patchPositionMetadata(

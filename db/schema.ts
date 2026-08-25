@@ -66,6 +66,7 @@ export const assetMetadata = sqliteTable("asset_metadata", {
   theme: text("theme").notNull().default(""),
   themeState: text("theme_state").notNull().default("HEALTHY"),
   assetState: text("asset_state").notNull().default("HEALTHY"),
+  catalystDates: text("catalyst_dates").notNull().default("[]"),
   updatedAt: text("updated_at").notNull(),
 });
 

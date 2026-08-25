@@ -12,9 +12,7 @@ import {
   type IraConcentrationRow,
   type IraPortfolioMetrics,
 } from "@/lib/ira-portfolio-metrics";
-import type { Snapshot } from "@/data/canonical";
-import { decidePosition, type HumanLayerState, type PortfolioPosition, type PositionStructureState } from "@/engine/conviction";
-import { patchAssetMetadata, patchPositionMetadata } from "@/lib/portfolio-client";
+import type { PortfolioPosition } from "@/engine/conviction";
 
 const fmtTime = (iso?: string | null) => {
   if (!iso || Number.isNaN(new Date(iso).getTime())) return "Not recorded";
@@ -177,128 +175,6 @@ function IraConcentrationSection({
         })}
       </tbody>
     </table></div>
-  </div>;
-}
-
-export function PortfolioPositionDetail({
-  snapshot,
-  portfolio,
-  position,
-  onClose,
-  onPortfolioChange,
-}: {
-  snapshot: Snapshot;
-  portfolio: PortfolioState;
-  position: PortfolioPositionRecord;
-  onClose: () => void;
-  onPortfolioChange: (portfolio: PortfolioState) => void;
-}) {
-  const asset = portfolio.assets[position.assetKey];
-  const meta = portfolio.positionMeta[position.id];
-  const conviction = toPortfolioPosition(position, asset, meta);
-  const decision = decidePosition(conviction, snapshot.state.code);
-  const [thesisDraft, setThesisDraft] = useState(asset?.thesis ?? "");
-  const [themeDraft, setThemeDraft] = useState(asset?.theme ?? "");
-  const [themeStateDraft, setThemeStateDraft] = useState<HumanLayerState>(asset?.themeState ?? "HEALTHY");
-  const [assetStateDraft, setAssetStateDraft] = useState<HumanLayerState>(asset?.assetState ?? "HEALTHY");
-  const [positionStateDraft, setPositionStateDraft] = useState<PositionStructureState>(meta?.positionState ?? "HEALTHY");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const saveThesis = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      const updated = await patchAssetMetadata(position.assetKey, {
-        thesis: thesisDraft,
-        theme: themeDraft,
-        themeState: themeStateDraft,
-        assetState: assetStateDraft,
-      });
-      onPortfolioChange({ ...portfolio, assets: { ...portfolio.assets, [updated.assetKey]: updated } });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save thesis.");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const savePositionMeta = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      const updated = await patchPositionMetadata(position.id, { positionState: positionStateDraft });
-      onPortfolioChange({ ...portfolio, positionMeta: { ...portfolio.positionMeta, [updated.positionId]: updated } });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save position metadata.");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return <div className="drawer-backdrop" onMouseDown={onClose} role="presentation">
-    <aside className="drawer position-detail-drawer" onMouseDown={(event) => event.stopPropagation()} aria-label={`${position.assetKey} position detail`}>
-      <button className="drawer-close" onClick={onClose} aria-label="Close position detail">×</button>
-      <span className="eyebrow">POSITION DETAIL</span>
-      <h2>{position.assetKey}</h2>
-      <p>{position.displayInstrument}</p>
-      {error && <div className="refresh-message error"><strong>Save failed.</strong> {error}</div>}
-
-      <section className="drawer-section">
-        <span className="label">Position facts</span>
-        <dl className="metadata-grid">
-          <div><dt>Instrument</dt><dd>{position.displayInstrument}</dd></div>
-          <div><dt>Quantity</dt><dd>{position.quantity}</dd></div>
-          <div><dt>Cost basis</dt><dd>{money(position.averageCost)}</dd></div>
-          <div><dt>Last brokerage mark</dt><dd>{money(position.currentPrice)}</dd></div>
-          <div><dt>Market value</dt><dd>{money(position.marketValue)}</dd></div>
-          <div><dt>P / L</dt><dd>{money(position.unrealizedPnl)} ({pct(position.unrealizedPnlPct)})</dd></div>
-          <div><dt>Brokerage snapshot</dt><dd>{fmtTime(portfolio.sourceUpdatedAt ?? portfolio.portfolioUpdatedAt)}</dd></div>
-          <div><dt>Source symbol</dt><dd><small>{position.brokerageSymbol}</small></dd></div>
-        </dl>
-      </section>
-
-      <section className="drawer-section">
-        <span className="label">CE intelligence</span>
-        <div className="decision-layers">
-          <article><span>Macro</span><strong>{decision.macroPermission}</strong></article>
-          <article><span>Theme</span><strong>{asset?.themeState ? asset.themeState.toLowerCase() : "Not evaluated"}</strong></article>
-          <article><span>Asset</span><strong>{asset?.assetState ? asset.assetState.toLowerCase() : "Not evaluated"}</strong></article>
-          <article><span>Position</span><strong>{meta?.positionState ? meta.positionState.toLowerCase() : "Not evaluated"}</strong></article>
-          <article><span>Action</span><strong className={`text-${decision.tone}`}>{decision.action}</strong></article>
-        </div>
-      </section>
-
-      <section className="drawer-section">
-        <span className="label">Thesis · {position.assetKey}</span>
-        {asset?.thesis ? <p className="thesis-body">{asset.thesis}</p> : <p>No thesis saved.</p>}
-        <label className="wide"><span>Thesis (Markdown / plain text)</span>
-          <textarea value={thesisDraft} onChange={(event) => setThesisDraft(event.target.value)} rows={5} placeholder="Paste thesis for this asset."/>
-        </label>
-        <label><span>Theme label</span><input value={themeDraft} onChange={(event) => setThemeDraft(event.target.value)} placeholder="Optional theme label"/></label>
-        <label><span>Theme state</span>
-          <select value={themeStateDraft} onChange={(event) => setThemeStateDraft(event.target.value as HumanLayerState)}>
-            <option>STRENGTHENING</option><option>HEALTHY</option><option>CAUTION</option><option>FAILED</option>
-          </select>
-        </label>
-        <label><span>Asset state</span>
-          <select value={assetStateDraft} onChange={(event) => setAssetStateDraft(event.target.value as HumanLayerState)}>
-            <option>STRENGTHENING</option><option>HEALTHY</option><option>CAUTION</option><option>FAILED</option>
-          </select>
-        </label>
-        <button className="primary-button" disabled={saving} onClick={() => void saveThesis()}>{saving ? "Saving…" : "Save thesis / asset assessment"}</button>
-      </section>
-
-      <section className="drawer-section">
-        <span className="label">Position assessment</span>
-        <label><span>Position state</span>
-          <select value={positionStateDraft} onChange={(event) => setPositionStateDraft(event.target.value as PositionStructureState)}>
-            <option>STRONG</option><option>HEALTHY</option><option>CAUTION</option><option>FAILED</option>
-          </select>
-        </label>
-        <button className="primary-button" disabled={saving} onClick={() => void savePositionMeta()}>{saving ? "Saving…" : "Save position assessment"}</button>
-      </section>
-    </aside>
   </div>;
 }
 

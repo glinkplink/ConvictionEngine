@@ -261,3 +261,19 @@ export function filterPositionsByBucket(
     return instrumentBucket(position) === bucket;
   });
 }
+
+export function concentrationForPosition(
+  metrics: IraPortfolioMetrics,
+  position: PortfolioPositionRecord,
+): IraConcentrationRow | null {
+  const ticker = resolveUnderlyingTicker(position);
+  if (!ticker) return null;
+  return metrics.concentration.find((row) => row.ticker === ticker) ?? null;
+}
+
+export function positionAllocationPct(
+  metrics: IraPortfolioMetrics,
+  position: PortfolioPositionRecord,
+): number | null {
+  return pctOf(finite(position.marketValue), metrics.accountValue);
+}
