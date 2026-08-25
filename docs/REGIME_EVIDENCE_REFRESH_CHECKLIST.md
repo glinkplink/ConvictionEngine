@@ -43,7 +43,7 @@ CHECK OFF EACH TO-DO AND CROSS OUT EACH PR ONCE COMPLETE.
 - [x] Reject a funding component with impossible timing (`observed_at > released_at`, when known, or `released_at > checked_at`); it must not contribute to the aggregate.
 - [x] Define and test Signal 3 aggregation: all required current components can be `FULL`; an unexpired but incomplete set is `PARTIAL`; expired, missing, or impossible required evidence is `UNKNOWN` and displays `Waiting for data`.
 
-### ~~PR P0-4 — Signals 4 and 5 market-session freshness~~
+### ~~PR P0-4 — Signals 4 and 5 market-session freshness~~ ✅ merged ([#15](https://github.com/glinkplink/ConvictionEngine/pull/15))
 
 - [x] Give Signals 4 and 5 a market-session availability rule with a short publication grace period, so the prior completed bar does not turn stale while the next completed bar is still propagating.
 
