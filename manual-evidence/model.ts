@@ -1,4 +1,5 @@
 import type { NormalizedObservation } from "../engine/evidence";
+import type { WarehouseRevolverReview } from "../engine/warehouse-revolver";
 
 export type EquityLocationObservation = {
   symbol: "QQQ" | "SPY";
@@ -34,6 +35,7 @@ export type ManualEvidenceEntry = {
   notes: string;
   verificationStatus: "DRAFT" | "VERIFIED";
   finraMonthly?: FinraMonthlyFacts;
+  warehouseReview?: WarehouseRevolverReview;
 };
 
 export function normalizeManualEvidence(entry: ManualEvidenceEntry): NormalizedObservation<string> {

@@ -12,6 +12,7 @@ import {
   equityStructureBreakPresent,
   evaluateSignal1,
 } from "./runnable-leverage.ts";
+import { evaluateSignal9 } from "./warehouse-revolver.ts";
 
 export type ManualEvidenceMergeResult = {
   applied: number;
@@ -180,6 +181,57 @@ export function mergeVerifiedManualEvidence(
       target.retrieved_at = checked.toISOString();
       target.checked_at = checked.toISOString();
       target.expires_at = review.toISOString();
+      result.applied += 1;
+      result.updatedSignals.add(entry.signalId);
+      result.details.push(`Signal ${entry.signalId}: applied verified evidence`);
+      result.attempts.push({
+        collector,
+        signal_ids: [entry.signalId],
+        status: "SUCCEEDED",
+        checked_at: now,
+        detail: "Verified evidence applied",
+      });
+      continue;
+    }
+
+    if (entry.signalId === 9) {
+      const evaluation = evaluateSignal9({
+        review: entry.warehouseReview,
+        conclusion: entry.conclusion,
+        supportingFact: entry.supportingFact,
+        verificationStatus: entry.verificationStatus,
+        evidenceStatus: entry.evidenceStatus,
+      });
+      if (!evaluation.applyToSnapshot) {
+        skip(result, entry, now, evaluation.skipReason ?? "incomplete");
+        continue;
+      }
+      target.current_value = evaluation.currentValue;
+      target.explanation = evaluation.supportingFact;
+      target.source = `${entry.signalName} · human verified`;
+      target.source_url = entry.sourceUrl;
+      target.status = evaluation.status;
+      target.state_vote = entry.conclusion === "THRESHOLD_MET"
+        ? "Human-verified threshold"
+        : "Human-verified observation";
+      target.freshness = "CURRENT";
+      target.coverage = evaluation.coverage;
+      target.evidence_path = "HUMAN_VERIFIED";
+      target.last_change = "Verified warehouse / revolver review applied";
+      target.effective_at = observed.toISOString();
+      target.observed_at = observed.toISOString();
+      target.retrieved_at = checked.toISOString();
+      target.checked_at = checked.toISOString();
+      target.expires_at = review.toISOString();
+
+      const gate = mappedGate(snapshot, entry.signalId);
+      if (gate) {
+        gate.nearest = evaluation.supportingFact;
+        if (entry.conclusion === "THRESHOLD_MET") gate.state = "SATISFIED";
+        else if (entry.conclusion === "WATCH") gate.state = "WATCH";
+        else gate.state = "MISSING";
+      }
+
       result.applied += 1;
       result.updatedSignals.add(entry.signalId);
       result.details.push(`Signal ${entry.signalId}: applied verified evidence`);
