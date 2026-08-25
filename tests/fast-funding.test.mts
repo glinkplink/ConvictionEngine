@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { FRED_TGCR_SERIES } from "../collectors/fast-funding.ts";
+import { fetchFredSeries } from "../collectors/fred.ts";
 import { isFutureObservation, rejectFutureObservations } from "../engine/evidence.ts";
 import {
   evaluateFundingGate,
@@ -223,4 +225,25 @@ test("funding red requires three-day persistence plus facility or dealer confirm
   assert.equal(red.yellow, true);
   assert.equal(red.red, true);
   assert.equal(red.persistenceDays >= 3, true);
+});
+
+test("funding collector requests TGCRRATE from FRED and retains the observation date", async () => {
+  assert.equal(FRED_TGCR_SERIES, "TGCRRATE");
+
+  const originalFetch = globalThis.fetch;
+  let requestedUrl = "";
+  globalThis.fetch = async (input) => {
+    requestedUrl = String(input);
+    return new Response("date,TGCRRATE\n2026-08-22,4.35\n", { status: 200 });
+  };
+
+  try {
+    const series = await fetchFredSeries(FRED_TGCR_SERIES);
+    assert.match(requestedUrl, /id=TGCRRATE/);
+    assert.equal(series.series, "TGCRRATE");
+    assert.equal(series.observedAt, "2026-08-22T20:00:00.000Z");
+    assert.equal(series.value, 4.35);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

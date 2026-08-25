@@ -8,7 +8,8 @@ import { expiresAt } from "../engine/evidence.ts";
 
 const FRED_YEN = "DEXJPUS";
 const FRED_VIX = "VIXCLS";
-const FUNDING_SERIES = ["SOFR", "SOFR25", "SOFR99", "TGCR", "IORB"] as const;
+export const FRED_TGCR_SERIES = "TGCRRATE" as const;
+const FUNDING_SERIES = ["SOFR", "SOFR25", "SOFR99", FRED_TGCR_SERIES, "IORB"] as const;
 
 function latestCheckedAt(...values: string[]) {
   return values.filter(Boolean).sort().at(-1) ?? new Date().toISOString();
