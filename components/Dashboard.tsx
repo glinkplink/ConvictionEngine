@@ -20,7 +20,7 @@ import type { HyperliquidApiResponse, HyperliquidPosition } from "@/data/hyperli
 import { PerpRiskConcentration } from "@/components/PerpRiskConcentration";
 import { PerpsPerformanceSummary } from "@/components/PerpsPerformanceSummary";
 import { buildPerpCollateralStressFromSnapshot } from "@/engine/perp-collateral-stress";
-import { calculatePerpPortfolioRisk, calculatePerpPositionRisk, classifyPerpRisk, classifyPerpTheme, formatStopAllocation, sortPerpPositions, totalDisplayedNotional, type PerpPositionRisk, type PerpRiskState, type PerpSortDirection, type PerpSortKey } from "@/engine/perp-risk";
+import { calculatePerpPortfolioRisk, calculatePerpPositionRisk, classifyPerpPositionRisk, classifyPerpProtectionRisk, classifyPerpTheme, formatStopAllocation, sortPerpPositions, totalDisplayedNotional, type PerpPositionRisk, type PerpSortDirection, type PerpSortKey } from "@/engine/perp-risk";
 
 import { FinraMonthlyReview } from "@/components/FinraMonthlyReview";
 import { normalizeManualEvidence, type ManualEvidenceEntry } from "@/manual-evidence/model";
@@ -264,10 +264,6 @@ function orderSummary(position: HyperliquidPosition) {
   }).join(" · ");
 }
 
-function riskTone(state: PerpRiskState) {
-  return state === "NORMAL" ? "green" : state === "ELEVATED" ? "amber" : "red";
-}
-
 function signedMoney(value: number) {
   return `${value > 0 ? "+" : value < 0 ? "-" : ""}${moneyPrecise(Math.abs(value))}`;
 }
@@ -279,13 +275,14 @@ const RISK_TITLES = {
   floor: "Realized campaign P&L plus remaining modeled P&L if open-position and pending-order stops execute. Not live book downside.",
 } as const;
 
-function PerpLiveRiskCell({ risk, state }: { risk: PerpPositionRisk; state: PerpRiskState }) {
+function PerpLiveRiskCell({ risk }: { risk: PerpPositionRisk }) {
   const unavailableTitle = risk.campaign.limitation ?? risk.simulationLimitation ?? undefined;
+  const positionRisk = risk.riskPctOfAccount === null ? null : classifyPerpPositionRisk(risk.riskPctOfAccount);
   if (risk.protection === "UNPROTECTED") {
-    return <td className="perp-risk-col"><div className="perp-metric-stack"><strong className="perp-risk-unprotected" title={risk.simulationLimitation ?? undefined}>UNPROTECTED</strong><small className={`text-${riskTone(state)}`}>{state}</small></div></td>;
+    return <td className="perp-risk-col"><div className="perp-metric-stack"><strong className="perp-risk-unprotected" title={risk.simulationLimitation ?? undefined}>UNPROTECTED</strong><small className="text-red">CRITICAL</small></div></td>;
   }
   if (risk.protection === "UNKNOWN") {
-    return <td className="perp-risk-col"><div className="perp-metric-stack"><strong className="perp-risk-unprotected" title={unavailableTitle}>STOP OUTCOME UNAVAILABLE</strong><small className={`text-${riskTone(state)}`}>{state}</small></div></td>;
+    return <td className="perp-risk-col"><div className="perp-metric-stack"><strong className="perp-risk-unprotected" title={unavailableTitle}>STOP OUTCOME UNAVAILABLE</strong><small className="text-red">CRITICAL</small></div></td>;
   }
   const maxPlanned = risk.maxPlannedRiskPnl;
   const riskPct = risk.riskPctOfAccount;
@@ -294,7 +291,9 @@ function PerpLiveRiskCell({ risk, state }: { risk: PerpPositionRisk; state: Perp
   const showPending = pending !== null && Math.abs(pending) > 1e-9;
   return <td className="perp-risk-col">
     <div className="perp-metric-stack">
-      <span className={`pill pill-${riskTone(state)}`}>{state}</span>
+      {positionRisk
+        ? <span className={`pill pill-${positionRisk.colorToken}`} title={positionRisk.description}>{positionRisk.label}</span>
+        : <span className="pill pill-slate">POSITION RISK UNAVAILABLE</span>}
       {maxPlanned === null ? (
         <>
           <strong className="perp-metric-primary" title={risk.simulationLimitation ?? undefined}>{risk.expectedStopPnl === null ? "unavailable" : signedMoney(risk.expectedStopPnl)}</strong>
@@ -308,10 +307,10 @@ function PerpLiveRiskCell({ risk, state }: { risk: PerpPositionRisk; state: Perp
       ) : (
         <>
           <strong className={`perp-metric-primary ${maxPlanned < 0 ? "text-red" : ""}`} title={RISK_TITLES.maxPlanned}>{signedMoney(maxPlanned)}{riskPct !== null ? ` · ${riskPct.toFixed(2)}% AV` : ""}</strong>
-          <small className="perp-metric-caption">Max planned risk</small>
+          <small className="perp-metric-caption">Position risk</small>
         </>
       )}
-      {risk.givebackFromMark !== null && <small className="perp-metric-line" title={RISK_TITLES.giveback}>Giveback <strong className="text-red">{signedMoney(risk.givebackFromMark)}{givebackPct !== null ? ` · ${givebackPct.toFixed(2)}% AV` : ""}</strong></small>}
+      {risk.givebackFromMark !== null && <small className="perp-metric-line" title={RISK_TITLES.giveback}>Giveback risk <strong className="text-red">{signedMoney(risk.givebackFromMark)}{givebackPct !== null ? ` · ${givebackPct.toFixed(2)}% AV` : ""}</strong></small>}
       {showPending && <small className="perp-metric-line" title={RISK_TITLES.maxPlanned}>Pending adds <strong>{signedMoney(pending!)}</strong></small>}
       {maxPlanned === null && <small className="perp-metric-line" title={risk.simulationLimitation ?? undefined}>Coverage <strong>{risk.coveragePct!.toFixed(0)}%{risk.protection === "PARTIAL" ? " · PARTIAL" : ""}</strong></small>}
     </div>
@@ -348,14 +347,15 @@ function HyperliquidConnect({ initialAddress, onConnect, connecting }: { initial
   return <form className="hyperliquid-connect" onSubmit={(event) => { event.preventDefault(); onConnect(address); }}><span className="eyebrow">PUBLIC ACCOUNT CONFIGURATION</span><h2>Hyperliquid not connected</h2><p>Enter only the public master wallet address. This dashboard never asks for a private key, seed phrase, API wallet, or trading authorization.</p><label><span>Public wallet address</span><input aria-label="Hyperliquid public wallet address" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="0x..." minLength={42} maxLength={42} required pattern="0x[a-fA-F0-9]{40}"/></label><button className="primary-button" type="submit" disabled={connecting}>{connecting ? "Connecting…" : "Connect"}</button></form>;
 }
 
-function HyperliquidPositionDetail({ position, status, refreshedAt, onClose }: { position: HyperliquidPosition; status: string; refreshedAt: string; onClose: () => void }) {
+function HyperliquidPositionDetail({ position, status, refreshedAt, onClose, risk }: { position: HyperliquidPosition; status: string; refreshedAt: string; onClose: () => void; risk: PerpPositionRisk }) {
+  const positionRisk = risk.riskPctOfAccount === null ? null : classifyPerpPositionRisk(risk.riskPctOfAccount);
   const fields: Array<[string, string]> = [
     ["Market", position.marketId], ["Account", position.accountName ?? position.accountAddress], ["Direction", position.side], ["Size", quantity(position.size)],
     ["Entry", moneyPrecise(position.entryPrice)], ["Mark", moneyPrecise(position.markPrice)], ["Position value", moneyPrecise(position.positionValue)], ["Unrealized P/L", moneyPrecise(position.unrealizedPnl)],
     ["Return on equity", pct(position.returnOnEquity ? position.returnOnEquity * 100 : position.returnOnEquity)], ["Leverage", position.leverage === null ? "—" : `${position.leverage}× ${position.marginMode ?? ""}`],
     ["Liquidation", moneyPrecise(position.liquidationPrice)], ["Distance to liquidation", pct(position.distanceToLiquidationPct)], ["Funding", position.funding === null ? "—" : `${position.funding.toFixed(6)} / interval`], ["Open interest", quantity(position.openInterest)],
   ];
-  return <div className="drawer-backdrop" onMouseDown={onClose} role="presentation"><aside className="drawer hyperliquid-drawer" onMouseDown={(event) => event.stopPropagation()} aria-label={`${position.displaySymbol} Hyperliquid position`}><button className="drawer-close" onClick={onClose} aria-label="Close position detail">×</button><span className="eyebrow">HYPERLIQUID POSITION · READ ONLY</span><h2>{position.displaySymbol} · {position.side}</h2><div className="pill-row"><Pill tone={status === "LIVE" ? "green" : "amber"}>{status}</Pill><Pill>{position.dex || "Hyperliquid"}</Pill><Pill>Source: Hyperliquid</Pill></div><p className="drawer-intro">Current facts refreshed {fmtTime(refreshedAt)}. This is not a CE Theme, Asset, Position-state, or Action recommendation.</p><dl className="metadata-grid">{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><section className="drawer-section"><span className="label">Existing risk-management orders</span>{position.orders.length === 0 ? <p>No currently open orders were returned for this position.</p> : <div className="matrix-wrap"><table className="matrix compact-matrix"><thead><tr><th>Kind</th><th>Side</th><th>Price</th><th>Size</th><th>Condition</th></tr></thead><tbody>{position.orders.map((order) => <tr key={order.id}><td><Pill>{order.kind.replaceAll("_", " ")}{order.isPositionTpsl ? " · Position TP/SL" : ""}</Pill></td><td>{order.side}</td><td>{moneyPrecise(order.triggerPrice ?? order.limitPrice)}</td><td>{quantity(order.size)}</td><td>{order.triggerCondition ?? order.orderType ?? "—"}</td></tr>)}</tbody></table></div>}</section><section className="drawer-section"><span className="label">Recent relevant fills</span>{position.recentFills.length === 0 ? <p>No unambiguous recent fill was associated with this open market.</p> : <div className="matrix-wrap"><table className="matrix compact-matrix"><thead><tr><th>Time</th><th>Direction</th><th>Price</th><th>Size</th><th>Closed P/L</th><th>Fee</th></tr></thead><tbody>{position.recentFills.map((fill) => <tr key={fill.id}><td>{fmtTime(fill.timestamp ?? undefined)}</td><td>{fill.direction ?? fill.side}</td><td>{moneyPrecise(fill.price)}</td><td>{quantity(fill.size)}</td><td>{moneyPrecise(fill.closedPnl)}</td><td>{moneyPrecise(fill.fee)}</td></tr>)}</tbody></table></div>}</section><section className="drawer-section"><span className="label">CE architecture boundary</span><div className="rule-box"><p>Hyperliquid supplies account and market facts. The future deterministic action engine may enrich the same position identity with <strong>MACRO → THEME → ASSET → POSITION → ACTION</strong>; no such states are fabricated here.</p></div></section></aside></div>;
+  return <div className="drawer-backdrop" onMouseDown={onClose} role="presentation"><aside className="drawer hyperliquid-drawer" onMouseDown={(event) => event.stopPropagation()} aria-label={`${position.displaySymbol} Hyperliquid position`}><button className="drawer-close" onClick={onClose} aria-label="Close position detail">×</button><span className="eyebrow">HYPERLIQUID POSITION · READ ONLY</span><h2>{position.displaySymbol} · {position.side}</h2><div className="pill-row"><Pill tone={status === "LIVE" ? "green" : "amber"}>{status}</Pill><Pill>{position.dex || "Hyperliquid"}</Pill><Pill>Source: Hyperliquid</Pill></div><p className="drawer-intro">Current facts refreshed {fmtTime(refreshedAt)}. This is not a CE Theme, Asset, Position-state, or Action recommendation.</p><dl className="metadata-grid">{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><section className="drawer-section"><span className="label">Position risk and giveback</span><div className="pill-row">{positionRisk ? <span className={`pill pill-${positionRisk.colorToken}`} title={positionRisk.description}>{positionRisk.label}</span> : <span className="pill pill-slate">POSITION RISK UNAVAILABLE</span>}</div><dl className="metadata-grid"><div><dt>Position risk</dt><dd>{risk.riskPctOfAccount === null ? "unavailable" : `${risk.riskPctOfAccount.toFixed(2)}% AV`}{risk.maxPlannedRiskPnl !== null ? ` · ${signedMoney(risk.maxPlannedRiskPnl)}` : ""}</dd></div><div><dt>Giveback risk</dt><dd>{risk.givebackPctOfAccount === null ? "unavailable" : `${risk.givebackPctOfAccount.toFixed(2)}% AV`}{risk.givebackFromMark !== null ? ` · ${signedMoney(risk.givebackFromMark)}` : ""}</dd></div></dl><p>Giveback is mark-to-stop equity that could be surrendered. It does not change the position-risk classification.</p></section><section className="drawer-section"><span className="label">Existing risk-management orders</span>{position.orders.length === 0 ? <p>No currently open orders were returned for this position.</p> : <div className="matrix-wrap"><table className="matrix compact-matrix"><thead><tr><th>Kind</th><th>Side</th><th>Price</th><th>Size</th><th>Condition</th></tr></thead><tbody>{position.orders.map((order) => <tr key={order.id}><td><Pill>{order.kind.replaceAll("_", " ")}{order.isPositionTpsl ? " · Position TP/SL" : ""}</Pill></td><td>{order.side}</td><td>{moneyPrecise(order.triggerPrice ?? order.limitPrice)}</td><td>{quantity(order.size)}</td><td>{order.triggerCondition ?? order.orderType ?? "—"}</td></tr>)}</tbody></table></div>}</section><section className="drawer-section"><span className="label">Recent relevant fills</span>{position.recentFills.length === 0 ? <p>No unambiguous recent fill was associated with this open market.</p> : <div className="matrix-wrap"><table className="matrix compact-matrix"><thead><tr><th>Time</th><th>Direction</th><th>Price</th><th>Size</th><th>Closed P/L</th><th>Fee</th></tr></thead><tbody>{position.recentFills.map((fill) => <tr key={fill.id}><td>{fmtTime(fill.timestamp ?? undefined)}</td><td>{fill.direction ?? fill.side}</td><td>{moneyPrecise(fill.price)}</td><td>{quantity(fill.size)}</td><td>{moneyPrecise(fill.closedPnl)}</td><td>{moneyPrecise(fill.fee)}</td></tr>)}</tbody></table></div>}</section><section className="drawer-section"><span className="label">CE architecture boundary</span><div className="rule-box"><p>Hyperliquid supplies account and market facts. The future deterministic action engine may enrich the same position identity with <strong>MACRO → THEME → ASSET → POSITION → ACTION</strong>; no such states are fabricated here.</p></div></section></aside></div>;
 }
 
 function PerpsView({ data, status, error, refreshing, onRefresh, onConnect, onOpenTradeReview }: { data: HyperliquidApiResponse | null; status: HydrationStatus; error: string | null; refreshing: boolean; onRefresh: () => void; onConnect: (address: string) => void; onOpenTradeReview: () => void }) {
@@ -396,8 +396,12 @@ function PerpsView({ data, status, error, refreshing, onRefresh, onConnect, onOp
         {positions.map((position) => {
           const risk = risks.get(position.id)!;
           const theme = classifyPerpTheme(position.displaySymbol);
-          const state = classifyPerpRisk(risk, theme);
-          return <tr key={position.id} className={`perp-risk-${state.toLowerCase()}`} tabIndex={0} onClick={() => setSelected(position)} onKeyDown={(event) => { if (event.key === "Enter") setSelected(position); }}>
+          const positionRisk = risk.riskPctOfAccount === null ? null : classifyPerpPositionRisk(risk.riskPctOfAccount);
+          const protectionRisk = classifyPerpProtectionRisk(risk);
+          const rowRiskClass = protectionRisk === "NORMAL"
+            ? positionRisk ? `perp-risk-${positionRisk.level.toLowerCase()}` : ""
+            : `perp-risk-${protectionRisk.toLowerCase()}`;
+          return <tr key={position.id} className={rowRiskClass} tabIndex={0} onClick={() => setSelected(position)} onKeyDown={(event) => { if (event.key === "Enter") setSelected(position); }}>
             <td><strong>{position.displaySymbol}</strong><small>{position.marketId}</small></td>
             <td><Pill tone={position.side === "LONG" ? "green" : "red"}>{position.side}</Pill><small>{quantity(position.size)}</small></td>
             <td>{moneyPrecise(position.positionValue)}</td>
@@ -409,7 +413,7 @@ function PerpsView({ data, status, error, refreshing, onRefresh, onConnect, onOp
             <td>{position.fundingSinceOpen === null ? "—" : signedMoney(position.fundingSinceOpen)}<small>since open{position.funding === null ? "" : ` · ${position.funding.toFixed(6)} rate`}</small></td>
             <td>{orderSummary(position)}<small>{formatStopAllocation(risk, position.size)}</small></td>
             <td>{theme}</td>
-            <PerpLiveRiskCell risk={risk} state={state} />
+            <PerpLiveRiskCell risk={risk} />
             <PerpCampaignCell risk={risk} />
           </tr>;
         })}
@@ -420,7 +424,7 @@ function PerpsView({ data, status, error, refreshing, onRefresh, onConnect, onOp
     <div className="section-heading"><div><span className="eyebrow">ACCOUNT BREAKDOWN</span><h2>USDC equity and perp positions by account</h2></div><span>Builder DEX cash and non-USDC spot tokens are excluded.</span></div>
     <div className="matrix-wrap"><table className="matrix compact-matrix"><thead><tr><th>Account</th><th>Account value</th><th>USDC</th><th>Available</th><th>Notional</th><th>Maintenance margin</th><th>Open positions</th><th>Perp day P/L</th></tr></thead><tbody>{accountSummaries.map((summary) => { const account = snapshot.accounts.find((item) => item.id === summary.accountId); return <tr key={summary.accountId}><td>{account?.name ?? account?.address ?? summary.accountId}</td><td>{money(summary.accountValue)}</td><td>{money(summary.usdcBalance)}</td><td>{summary.availableBalance == null ? "—" : money(summary.availableBalance)}</td><td>{money(summary.totalNotional)}</td><td>{money(summary.maintenanceMarginUsed)}</td><td>{summary.openPositions}</td><td>{money(snapshot.histories[summary.accountId]?.perpDayPnl)}</td></tr>; })}</tbody></table></div>
     {snapshot.diagnostics.skippedRequests.length > 0 && <details className="documentation"><summary><div><span className="eyebrow">PARTIAL-REFRESH DIAGNOSTICS</span><h2>Some supplemental data was unavailable</h2></div><b>＋</b></summary><div className="manual-body"><p>Basic account state was usable. The following optional public-data calls were skipped; no valid cached data was overwritten.</p><ul>{snapshot.diagnostics.skippedRequests.map((item, index) => <li key={`${item}:${index}`}>{item}</li>)}</ul></div></details>}
-    {selected && <HyperliquidPositionDetail position={selected} status={data.status ?? "STALE"} refreshedAt={snapshot.refreshedAt} onClose={() => setSelected(null)}/>}
+    {selected && <HyperliquidPositionDetail position={selected} risk={risks.get(selected.id)!} status={data.status ?? "STALE"} refreshedAt={snapshot.refreshedAt} onClose={() => setSelected(null)}/>}
   </section>;
 }
 

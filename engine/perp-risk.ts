@@ -1,22 +1,76 @@
 import type { HyperliquidFill, HyperliquidOrder, HyperliquidPosition } from "@/data/hyperliquid";
 
 /** Live-position / book risk policy version. Distinct from trading strategy version `ce-perps-v1`. */
-export const CE_PERP_LIVE_RISK_POLICY_VERSION = "ce-perps-live-risk-v3" as const;
+export const CE_PERP_LIVE_RISK_POLICY_VERSION = "ce-perps-live-risk-v4" as const;
 
 export type RecognizedPerpTheme = "Crypto" | "Memory" | "Metals" | "AI / Compute" | "Energy";
 export type PerpTheme = RecognizedPerpTheme | "UNCLASSIFIED";
 export type PerpRiskState = "NORMAL" | "ELEVATED" | "HIGH" | "CRITICAL";
+export type PerpPositionRiskLevel = "LOW" | "NORMAL" | "ASSERTIVE" | "ELEVATED" | "HIGH" | "EXTREME";
+export type PerpPositionRiskColorToken = "green" | "cyan" | "gold" | "orange" | "red" | "crimson";
 export type PerpProtection = "FULL" | "PARTIAL" | "UNPROTECTED" | "UNKNOWN";
 export type PerpSortKey = "value" | "pnl" | "roe" | "theme" | "risk";
 export type PerpSortDirection = "asc" | "desc";
 
+export type PerpPositionRiskClassification = {
+  level: PerpPositionRiskLevel;
+  label: PerpPositionRiskLevel;
+  colorToken: PerpPositionRiskColorToken;
+  description: string;
+};
+
 export const CE_PERP_RISK_POLICY = {
-  standard: { normalMaxPctOfAccount: 1, elevatedMaxPctOfAccount: 2, highMaxPctOfAccount: 4 },
-  metals: { normalMaxPctOfAccount: 2, elevatedMaxPctOfAccount: 4, highMaxPctOfAccount: 6 },
+  /** Max planned risk / AV bands for this aggressive perps mandate. Exclusive upper bounds except EXTREME. */
+  position: {
+    lowMaxPctOfAccount: 0.75,
+    normalMaxPctOfAccount: 1.5,
+    assertiveMaxPctOfAccount: 2.5,
+    elevatedMaxPctOfAccount: 4,
+    highMaxPctOfAccount: 6,
+  },
   aggregate: { normalMaxPctOfAccount: 10, elevatedMaxPctOfAccount: 15, highMaxPctOfAccount: 25 },
   theme: { normalMaxPctOfAccount: 5, elevatedMaxPctOfAccount: 8, highMaxPctOfAccount: 12 },
   coverage: { unprotectedMaxPct: 0, materiallyIncompleteMaxPct: 50, fullPct: 100 },
 } as const;
+
+const POSITION_RISK_CLASSIFICATIONS: Record<PerpPositionRiskLevel, PerpPositionRiskClassification> = {
+  LOW: {
+    level: "LOW",
+    label: "LOW",
+    colorToken: "green",
+    description: "Small defined risk relative to account value.",
+  },
+  NORMAL: {
+    level: "NORMAL",
+    label: "NORMAL",
+    colorToken: "cyan",
+    description: "Standard position sizing for this aggressive mandate.",
+  },
+  ASSERTIVE: {
+    level: "ASSERTIVE",
+    label: "ASSERTIVE",
+    colorToken: "gold",
+    description: "Assertive sizing — within the normal range for this aggressive mandate.",
+  },
+  ELEVATED: {
+    level: "ELEVATED",
+    label: "ELEVATED",
+    colorToken: "orange",
+    description: "Above the normal aggressive range. Watch size and correlated exposure.",
+  },
+  HIGH: {
+    level: "HIGH",
+    label: "HIGH",
+    colorToken: "red",
+    description: "Large single-position defined risk. Portfolio impact is material.",
+  },
+  EXTREME: {
+    level: "EXTREME",
+    label: "EXTREME",
+    colorToken: "crimson",
+    description: "Extreme single-position defined risk. Isolated invalidation would be unacceptable.",
+  },
+};
 
 /** One deterministic registry; normalized keys make namespaced HIP-3 symbols work unchanged. */
 const THEMES: Record<RecognizedPerpTheme, ReadonlySet<string>> = {
@@ -593,12 +647,42 @@ function stateForPct(value: number | null, thresholds: { normalMaxPctOfAccount: 
 
 const SEVERITY: Record<PerpRiskState, number> = { NORMAL: 0, ELEVATED: 1, HIGH: 2, CRITICAL: 3 };
 
-export function classifyPerpRisk(risk: PerpPositionRisk, theme: PerpTheme): PerpRiskState {
+const POSITION_LEVEL_TO_BOOK_STATE: Record<PerpPositionRiskLevel, PerpRiskState> = {
+  LOW: "NORMAL",
+  NORMAL: "NORMAL",
+  ASSERTIVE: "NORMAL",
+  ELEVATED: "ELEVATED",
+  HIGH: "HIGH",
+  EXTREME: "CRITICAL",
+};
+
+function positionRiskLevelForPct(riskPctOfAccount: number): PerpPositionRiskLevel {
+  if (!Number.isFinite(riskPctOfAccount)) return "EXTREME";
+  const bands = CE_PERP_RISK_POLICY.position;
+  if (riskPctOfAccount < bands.lowMaxPctOfAccount) return "LOW";
+  if (riskPctOfAccount < bands.normalMaxPctOfAccount) return "NORMAL";
+  if (riskPctOfAccount < bands.assertiveMaxPctOfAccount) return "ASSERTIVE";
+  if (riskPctOfAccount < bands.elevatedMaxPctOfAccount) return "ELEVATED";
+  if (riskPctOfAccount < bands.highMaxPctOfAccount) return "HIGH";
+  return "EXTREME";
+}
+
+/** Position-size classification from max planned risk / AV. Does not include giveback, theme, or book aggregates. */
+export function classifyPerpPositionRisk(riskPctOfAccount: number): PerpPositionRiskClassification {
+  return POSITION_RISK_CLASSIFICATIONS[positionRiskLevelForPct(riskPctOfAccount)];
+}
+
+function classifyPerpPositionPosture(riskPctOfAccount: number): PerpRiskState {
+  return POSITION_LEVEL_TO_BOOK_STATE[classifyPerpPositionRisk(riskPctOfAccount).level];
+}
+
+/** Stop-coverage warning. Deliberately separate from position-size classification. */
+export function classifyPerpProtectionRisk(risk: PerpPositionRisk): PerpRiskState {
   if (risk.protection === "UNPROTECTED" || risk.protection === "UNKNOWN") return "CRITICAL";
-  const coverageState = risk.coveragePct! < CE_PERP_RISK_POLICY.coverage.materiallyIncompleteMaxPct ? "HIGH"
-    : risk.coveragePct! < CE_PERP_RISK_POLICY.coverage.fullPct ? "ELEVATED" : "NORMAL";
-  const thresholdState = stateForPct(risk.riskPctOfAccount, theme === "Metals" ? CE_PERP_RISK_POLICY.metals : CE_PERP_RISK_POLICY.standard);
-  return SEVERITY[coverageState] > SEVERITY[thresholdState] ? coverageState : thresholdState;
+  if (risk.coveragePct === null) return "CRITICAL";
+  if (risk.coveragePct < CE_PERP_RISK_POLICY.coverage.materiallyIncompleteMaxPct) return "HIGH";
+  if (risk.coveragePct < CE_PERP_RISK_POLICY.coverage.fullPct) return "ELEVATED";
+  return "NORMAL";
 }
 
 export function classifyAggregatePerpRisk(riskPctOfAccount: number | null): PerpRiskState {
@@ -827,7 +911,8 @@ export function calculatePerpPortfolioRisk(
   const positionRows = positions.map((position, index) => {
     const theme = classifyPerpTheme(position.displaySymbol);
     const risk = risks[index];
-    const state = classifyPerpRisk(risk, theme);
+    // Missing size risk is handled by exactness/protection warnings; it is not fabricated as an EXTREME size band.
+    const state = risk.riskPctOfAccount === null ? "NORMAL" : classifyPerpPositionPosture(risk.riskPctOfAccount);
     return { position, risk, theme, state };
   });
 
