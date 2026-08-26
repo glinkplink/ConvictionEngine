@@ -31,6 +31,8 @@ export type Signal = {
   last_change: string;
 };
 
+export const SIGNAL_3_CADENCE = "Daily" as const;
+
 export type PathComponent = {
   condition: string;
   state: "SATISFIED" | "MISSING" | "STALE" | "WATCH";
@@ -93,7 +95,7 @@ const seedSignalRecords: Signal[] = [
     source: "NY Fed / Federal Reserve", source_url: urls.nyfed, freshness: "CURRENT", coverage: "PARTIAL",
     threshold: "Yellow requires any two repo stress facts; red requires persistence plus facility use or documented dealer/prime reduction.",
     status: "PARTIAL — NO YELLOW", state_vote: "No confirmed yellow", explanation: "Pulled components are calm, but TGCR, fails, facilities, and dealer coverage are not fully wired. Partial evidence is not green.",
-    cadence: "Daily / hourly where public", fallback: "FRED mirror, then last verified official release marked STALE.", last_change: "SOFR −1 bp vs IORB",
+    cadence: SIGNAL_3_CADENCE, fallback: "FRED mirror, then last verified official release marked STALE.", last_change: "SOFR −1 bp vs IORB",
   },
   {
     signal_id: 4, name: "Equity qVWAP", domain: "Equity structure",

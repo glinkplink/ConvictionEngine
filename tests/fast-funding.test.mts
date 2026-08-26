@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { FRED_TGCR_SERIES, refreshFastFundingSignals } from "../collectors/fast-funding.ts";
 import { fetchFredSeries, type FredSeries } from "../collectors/fred.ts";
-import { seedSnapshot } from "../data/canonical.ts";
+import { SIGNAL_3_CADENCE, seedSnapshot } from "../data/canonical.ts";
 import { assertUpdatedEvidenceTimelines, evaluateH10ObservationStatus, h10Timing, isFutureObservation, observationInstant, rejectFutureObservations } from "../engine/evidence.ts";
 import { copyForwardSnapshot } from "../engine/snapshot.ts";
 import {
@@ -156,6 +156,7 @@ test("Signal 2 stamps its H.10 source timeline even when VIX has a newer session
   ];
   const next = copyForwardSnapshot(structuredClone(seedSnapshot), "2026-08-25T20:31:00.000Z");
   const refreshed = await refreshFastFundingSignals(next, {
+    now: () => "2026-08-25T20:30:00.000Z",
     fetchFredSeries: async (series) => {
       if (series === "DEXJPUS") return dexjpus;
       if (series === "VIXCLS") return vix;
@@ -402,8 +403,7 @@ test("funding coverage distinguishes complete, deferred, and unusable required c
   ).coverage, "UNKNOWN");
 });
 
-function fundingCollectorDependencies(now: string, failedSeries?: string, checkedAt = now) {
-  const rateDate = now.slice(0, 10);
+function fundingCollectorDependencies(now: string, failedSeries?: string, checkedAt = now, rateDate = now.slice(0, 10)) {
   const previousDate = new Date(new Date(rateDate + "T00:00:00.000Z").getTime() - 86_400_000).toISOString().slice(0, 10);
   const rates: Record<string, number> = {
     SOFR: 3.64,
@@ -479,4 +479,50 @@ test("Signal 3 becomes Waiting for data when a required retained component expir
   assert.equal(signal.state_vote, "Waiting for data");
   assert.equal(second.b2.fast[1].state, "MISSING");
   assert.match(signal.explanation, /missing, expired, or has impossible timing/i);
+});
+
+function poisonSignal3Timeline(next: typeof seedSnapshot) {
+  const signal = next.signals.find((item) => item.signal_id === 3)!;
+  signal.cadence = "Daily / hourly where public";
+  signal.effective_at = "2026-08-24T20:00:00.000Z";
+  signal.observed_at = "2026-08-24T20:00:00.000Z";
+  signal.retrieved_at = "2026-08-22T18:43:12.380Z";
+  signal.checked_at = "2026-08-22T18:43:12.380Z";
+  signal.expires_at = "2026-08-23T06:43:12.380Z";
+  signal.funding_components = [];
+}
+
+test("Signal 3 heals a poisoned persisted timeline with valid two-day-old daily funding", async () => {
+  const now = "2026-08-26T21:00:00.000Z";
+  const next = copyForwardSnapshot(structuredClone(seedSnapshot), now);
+  poisonSignal3Timeline(next);
+
+  const refreshed = await refreshFastFundingSignals(
+    next,
+    fundingCollectorDependencies(now, undefined, now, "2026-08-24"),
+  );
+  const signal = next.signals.find((item) => item.signal_id === 3)!;
+
+  assert.equal(signal.cadence, SIGNAL_3_CADENCE);
+  assert.equal(signal.expires_at, "2026-08-27T20:00:00.000Z");
+  assert.notEqual(signal.state_vote, "Waiting for data");
+  assert.doesNotThrow(() => assertUpdatedEvidenceTimelines(next, refreshed.updatedSignals));
+});
+
+test("Signal 3 incomplete refresh restamps a poisoned parent check without inventing an observation", async () => {
+  const now = "2026-08-26T21:00:00.000Z";
+  const next = copyForwardSnapshot(structuredClone(seedSnapshot), now);
+  poisonSignal3Timeline(next);
+
+  const refreshed = await refreshFastFundingSignals(
+    next,
+    fundingCollectorDependencies(now, "TGCRRATE", now, "2026-08-24"),
+  );
+  const signal = next.signals.find((item) => item.signal_id === 3)!;
+
+  assert.equal(signal.state_vote, "Waiting for data");
+  assert.equal(signal.observed_at, "2026-08-24T20:00:00.000Z");
+  assert.equal(signal.checked_at, now);
+  assert.equal(signal.retrieved_at, now);
+  assert.doesNotThrow(() => assertUpdatedEvidenceTimelines(next, refreshed.updatedSignals));
 });

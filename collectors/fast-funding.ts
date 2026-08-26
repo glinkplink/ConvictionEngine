@@ -4,7 +4,7 @@ import type { CollectorAttempt } from "../engine/evidence.ts";
 import { expiresAt, h10Timing, observationInstant, type DatedValue } from "../engine/evidence.ts";
 import { evaluateFundingGate, evaluateYenVolatilityGate } from "../engine/fast-funding.ts";
 import { aggregateFundingComponentCoverage, evaluateFundingComponentStatus, FUNDING_COMPONENT_REQUIREMENTS, retainFundingComponent, type FundingComponentId, type FundingComponentObservation, type FundingFredPayload, type FundingRepoPayload } from "../engine/funding-components.ts";
-import type { Signal, Snapshot } from "../data/canonical.ts";
+import { SIGNAL_3_CADENCE, type Signal, type Snapshot } from "../data/canonical.ts";
 
 const FRED_YEN = "DEXJPUS";
 const FRED_VIX = "VIXCLS";
@@ -132,6 +132,9 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
   }
 
   const signal = next.signals.find((item) => item.signal_id === 3)!;
+  // Persisted snapshots retain their original cadence. Normalize Signal 3 on
+  // refresh so existing rows adopt the Canon's daily funding cadence.
+  signal.cadence = SIGNAL_3_CADENCE;
   const fundingResults = await Promise.allSettled([
     ...FUNDING_SERIES.map((item) => dependencies.fetchFredSeries(item.series)),
     dependencies.fetchRecentRepoOperations(),
@@ -229,6 +232,11 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
     signal.state_vote = "Waiting for data";
     signal.explanation = "A required funding component is missing, expired, or has impossible timing. No calm or non-triggered conclusion is emitted.";
     signal.evidence_path = "PARTIAL";
+    // This branch materially updates the signal to report the failed/incomplete
+    // check, so keep it inside the timeline guard without inventing a new
+    // observed_at value.
+    signal.retrieved_at = aggregationCheckedAt;
+    signal.checked_at = aggregationCheckedAt;
     next.b2.fast[1] = {
       condition: "Actual funding stress",
       state: "MISSING",
