@@ -17,6 +17,8 @@ import {
   reconstructCurrentPerpCampaign,
   sortPerpPositions,
   totalDisplayedNotional,
+  resolvePerpPosturePositionPct,
+  resolvePerpPostureThemePct,
   type PerpRiskPosture,
 } from "../engine/perp-risk.ts";
 
@@ -497,7 +499,7 @@ test("risk column sorts by campaign net P&L at stops, not downside dollars only"
 });
 
 test("central theme registry covers traded crypto, memory, and metals symbols", () => {
-  for (const symbol of ["BTC", "ETH", "SOL", "BNB", "HYPE", "LIT", "JTO", "ENA", "ONDO", "ZEC"]) assert.equal(classifyPerpTheme(symbol), "Crypto");
+  for (const symbol of ["BTC", "ETH", "SOL", "BNB", "HYPE", "LIT", "JTO", "ENA", "ONDO", "ZEC", "FARTCOIN"]) assert.equal(classifyPerpTheme(symbol), "Crypto");
   for (const symbol of ["MU", "xyz:DRAM", "SK-HYNIX", "xyz:000660"]) assert.equal(classifyPerpTheme(symbol), "Memory");
   for (const symbol of ["xyz:GOLD", "SILVER", "XAU", "XAG"]) assert.equal(classifyPerpTheme(symbol), "Metals");
   assert.equal(classifyPerpTheme("UNKNOWN"), "UNCLASSIFIED");
@@ -1067,6 +1069,135 @@ test("book protection is FULL only when every open position is fully covered", (
   assert.equal(calculatePerpPortfolioRisk([position({ orders: [] })], 1_000).bookProtection, "UNPROTECTED");
 });
 
+test("posture position badge uses position risk pct, not overloaded account pct", () => {
+  const accountValue = 1_000;
+  const silver = downsidePosition("SILVER", 4.49, accountValue);
+  const extras = [
+    downsidePosition("SOL", 2.67, accountValue),
+    downsidePosition("ETH", 2.67, accountValue),
+    downsidePosition("JTO", 2.66, accountValue),
+  ];
+  const total = calculatePerpPortfolioRisk([silver, ...extras], accountValue);
+  const silverRisk = calculatePerpPositionRisk(silver, accountValue);
+
+  assert.ok(total.riskPctOfAccount !== null && total.riskPctOfAccount > 12.4 && total.riskPctOfAccount < 12.6);
+  assert.ok(silverRisk.riskPctOfAccount !== null && silverRisk.riskPctOfAccount > 4.4 && silverRisk.riskPctOfAccount < 4.6);
+  assert.equal(total.accountRiskState, "ELEVATED");
+  assert.equal(total.worstPositionRiskSymbol, "SILVER");
+  assert.equal(total.posture.action, "HOLD RISK");
+  assert.equal(total.posture.symbol, "SILVER");
+  assert.equal(formatPerpRiskActionHeadline(total.posture), "HOLD SILVER RISK");
+  assert.equal(total.posture.riskPctOfAccount, total.riskPctOfAccount);
+  const positionPct = resolvePerpPosturePositionPct(total.posture, total.worstPositionRiskSymbol, total.worstPositionRiskPctOfAccount);
+  assert.ok(positionPct !== null && positionPct > 4.4 && positionPct < 4.6);
+  assert.notEqual(Math.round((positionPct ?? 0) * 10) / 10, Math.round((total.riskPctOfAccount ?? 0) * 10) / 10);
+});
+
+test("aggregate giveback sums gross mark-to-stop surrender across positions", () => {
+  const accountValue = 500;
+  const first = position({
+    id: "A:master", displaySymbol: "A", marketId: "A", coin: "A",
+    size: 2, entryPrice: 100, markPrice: 110, positionValue: 220, unrealizedPnl: 20,
+    historicalFills: [fill("a-entry", "BUY", 2, 0)],
+    orders: [stop("a-stop", 100, 2, "SELL", "A", true)],
+  });
+  const second = position({
+    id: "B:master", displaySymbol: "B", marketId: "B", coin: "B",
+    size: 3, entryPrice: 100, markPrice: 110, positionValue: 330, unrealizedPnl: 30,
+    historicalFills: [fill("b-entry", "BUY", 3, 0)],
+    orders: [stop("b-stop", 100, 3, "SELL", "B", true)],
+  });
+  const total = calculatePerpPortfolioRisk([first, second], accountValue);
+  assert.equal(calculatePerpPositionRisk(first, accountValue).givebackDollars, 20);
+  assert.equal(calculatePerpPositionRisk(second, accountValue).givebackDollars, 30);
+  assert.equal(total.givebackExact, true);
+  assert.equal(total.givebackDollars, 50);
+  assert.equal(total.givebackPctOfAccount, 10);
+});
+
+test("profitable stop path can show zero entry downside and non-zero giveback", () => {
+  const risk = calculatePerpPositionRisk(position({
+    entryPrice: 80, markPrice: 120, unrealizedPnl: 80, orders: [stop("profit", 90, 2)],
+  }), 1_000);
+  assert.equal(risk.maxPlannedRiskPnl, 20);
+  assert.equal(risk.riskDollars, 0);
+  assert.equal(risk.givebackFromMark, -60);
+  assert.equal(risk.givebackDollars, 60);
+  assert.equal(risk.givebackPctOfAccount, 6);
+  assert.equal(risk.outcome, "PROTECTED_PROFIT");
+});
+
+test("aggregate giveback is unavailable when any position lacks deterministic giveback", () => {
+  const modeled = downsidePosition("SOL", 2, 1_000);
+  const partial = position({
+    id: "LIT:master", displaySymbol: "LIT", marketId: "LIT", size: 10, entryPrice: 100, markPrice: 100,
+    historicalFills: [fill("lit-entry", "BUY", 10, 0)],
+    orders: [stop("partial", 90, 6, "SELL", "LIT")],
+  });
+  const total = calculatePerpPortfolioRisk([modeled, partial], 1_000);
+  assert.equal(total.givebackExact, false);
+  assert.equal(total.givebackDollars, null);
+  assert.equal(total.givebackPctOfAccount, null);
+});
+
+test("campaign floor isolation: realized campaign P&L does not change downside or giveback", () => {
+  const orders = [stop("core", 90, 1)];
+  const loss = calculatePerpPositionRisk(position({
+    size: 1, entryPrice: 100, markPrice: 103,
+    historicalFills: [
+      fill("entry", "BUY", 2, 0, 0, "2026-08-24T10:00:00.000Z"),
+      fill("partial", "SELL", 1, 2, -9.48, "2026-08-24T11:00:00.000Z"),
+    ],
+    orders,
+  }), 1_000);
+  const gain = calculatePerpPositionRisk(position({
+    size: 1, entryPrice: 100, markPrice: 103,
+    historicalFills: [
+      fill("entry", "BUY", 2, 0, 0, "2026-08-24T10:00:00.000Z"),
+      fill("partial", "SELL", 1, 2, 15, "2026-08-24T11:00:00.000Z"),
+    ],
+    orders,
+  }), 1_000);
+  assert.equal(loss.riskDollars, gain.riskDollars);
+  assert.equal(loss.givebackDollars, gain.givebackDollars);
+  assert.notEqual(loss.netPnlAtStops, gain.netPnlAtStops);
+});
+
+test("theme giveback aggregates gross mark-to-stop surrender within a theme", () => {
+  const accountValue = 1_000;
+  const silver = position({
+    id: "SILVER:master", displaySymbol: "SILVER", marketId: "SILVER", coin: "SILVER",
+    size: 2, entryPrice: 100, markPrice: 110, positionValue: 220, unrealizedPnl: 20,
+    historicalFills: [fill("silver-entry", "BUY", 2, 0)],
+    orders: [stop("silver-stop", 100, 2, "SELL", "SILVER", true)],
+  });
+  const gold = position({
+    id: "GOLD:master", displaySymbol: "GOLD", marketId: "GOLD", coin: "GOLD",
+    size: 1, entryPrice: 100, markPrice: 120, positionValue: 120, unrealizedPnl: 20,
+    historicalFills: [fill("gold-entry", "BUY", 1, 0)],
+    orders: [stop("gold-stop", 110, 1, "SELL", "GOLD", true)],
+  });
+  const total = calculatePerpPortfolioRisk([silver, gold], accountValue);
+  const metals = total.themes.find((theme) => theme.theme === "Metals");
+  assert.ok(metals);
+  assert.equal(metals!.givebackDollars, 30);
+  assert.equal(metals!.givebackPctOfAccount, 3);
+});
+
+test("posture theme badge uses theme aggregate pct, not account pct", () => {
+  const accountValue = 1_000;
+  const total = calculatePerpPortfolioRisk([
+    downsidePosition("SOL", 3, accountValue),
+    downsidePosition("LIT", 3, accountValue),
+    downsidePosition("JTO", 2, accountValue),
+    downsidePosition("ENA", 2, accountValue),
+    downsidePosition("MU", 2, accountValue),
+  ], accountValue);
+  const themePct = resolvePerpPostureThemePct("Crypto", total.themes);
+  assert.ok(themePct !== null && Math.abs(themePct - 10) < 1e-9);
+  assert.ok(total.riskPctOfAccount !== null && total.riskPctOfAccount > 11);
+});
+
 test("Perps table preserves Hyperliquid column order and separated risk labels", () => {
   const dashboard = readFileSync(new URL("../components/Dashboard.tsx", import.meta.url), "utf8");
   const panel = readFileSync(new URL("../components/PerpRiskConcentration.tsx", import.meta.url), "utf8");
@@ -1081,11 +1212,14 @@ test("Perps table preserves Hyperliquid column order and separated risk labels",
   assert.match(dashboard, /Mark Price[\s\S]*PnlSortableHeader[\s\S]*Liq\. Price/);
   assert.match(dashboard, />PNL \{arrow\("pnl"\)\}</);
   assert.match(panel, /RISK & CONCENTRATION/);
-  assert.match(panel, /ACCOUNT DOWNSIDE/);
+  assert.match(panel, /LIVE DOWNSIDE/);
+  assert.match(panel, /ENTRY-BASIS DOWNSIDE/);
+  assert.match(panel, /EQUITY GIVEBACK/);
   assert.match(panel, /STOP PROTECTION/);
   assert.match(panel, /ACTION REQUIRED/);
   assert.match(panel, /THEME RISK/);
   assert.match(panel, /Risk-to-stops/);
+  assert.match(panel, />GIVEBACK</);
   assert.match(panel, />POSITION</);
   assert.match(panel, /LIVE MODEL|INCOMPLETE MODEL/);
   assert.match(panel, /% AV/);
@@ -1096,15 +1230,18 @@ test("Perps table preserves Hyperliquid column order and separated risk labels",
   assert.match(panel, /Remaining at stops/);
   assert.match(panel, /Protected profit exceeds modeled downside/);
   assert.match(panel, /sentenceCaseHeadline/);
-  assert.match(panel, /max planned stop-path P&amp;L/);
+  assert.match(panel, /resolvePerpPosturePositionPct/);
+  assert.match(panel, /Entry-basis downside uses max planned stop-path/);
   assert.match(dashboard, /Profit locked/);
   assert.match(dashboard, /Max planned/);
   assert.match(dashboard, /PerpLiveRiskCell/);
   assert.match(dashboard, /PerpCampaignCell/);
   assert.match(dashboard, /Giveback:/);
+  assert.match(dashboard, /Pending adds:/);
   assert.match(dashboard, /Floor:/);
   assert.match(dashboard, /@ Mark:/);
   assert.match(panel, /AV = account value/);
+  assert.doesNotMatch(panel, /ACCOUNT DOWNSIDE/);
   assert.doesNotMatch(dashboard, /Campaign worst case/);
   assert.doesNotMatch(panel, /Campaign worst case/);
   assert.doesNotMatch(dashboard, /Current\/open orders worst case/);

@@ -5,6 +5,8 @@ import {
   classifyPerpTheme,
   formatPerpRiskActionHeadline,
   isRecognizedPerpTheme,
+  resolvePerpPosturePositionPct,
+  resolvePerpPostureThemePct,
   type PerpPortfolioRisk,
   type PerpProtection,
   type PerpRiskState,
@@ -65,10 +67,39 @@ function sentenceCaseHeadline(headline: string, symbol?: string, theme?: string)
   return result;
 }
 
+function LiveMetric({
+  label,
+  dollars,
+  pct,
+  barPct,
+  barTone,
+  helper,
+  unavailable,
+}: {
+  label: string;
+  dollars: number | null;
+  pct: number | null;
+  barPct: number | null;
+  barTone: string;
+  helper: string;
+  unavailable?: boolean;
+}) {
+  return <div className="perp-conc-live-metric">
+    <span className="perp-conc-live-metric-label">{label}</span>
+    <strong className={dollars ? "text-red" : undefined}>{dollars === null ? "unavailable" : moneyPrecise(dollars)}</strong>
+    {pct !== null && <b className={pct ? "text-red" : undefined}>{pct.toFixed(2)}% AV</b>}
+    <PerpConcBar fillPct={barPct ?? 0} tone={barTone} />
+    <small>{unavailable ? "Incomplete model — one or more positions lack deterministic mark-to-stop giveback." : helper}</small>
+  </div>;
+}
+
 export function PerpRiskConcentration({ risk }: { risk: PerpPortfolioRisk }) {
   const modelExact = risk.exact;
+  const givebackExact = risk.givebackExact;
   const downside = modelExact ? risk.riskDollars : null;
   const downsidePct = modelExact ? risk.riskPctOfAccount : null;
+  const giveback = givebackExact ? risk.givebackDollars : null;
+  const givebackPct = givebackExact ? risk.givebackPctOfAccount : null;
   const campaignFloor = risk.modeledStopBookPnl;
   const protectedProfit = risk.lockedProfitDollars;
   const headline = sentenceCaseHeadline(
@@ -79,8 +110,8 @@ export function PerpRiskConcentration({ risk }: { risk: PerpPortfolioRisk }) {
   const bookTag = risk.accountRiskState === "CRITICAL" ? "BOOK ABOVE CRITICAL" : "BOOK BELOW CRITICAL";
   const themeFromSymbol = risk.posture.symbol ? classifyPerpTheme(risk.posture.symbol) : "UNCLASSIFIED";
   const actionTheme = risk.posture.theme ?? (isRecognizedPerpTheme(themeFromSymbol) ? themeFromSymbol : undefined);
-  const themePct = actionTheme && actionTheme === risk.worstTheme ? risk.worstThemeRiskPctOfAccount : risk.posture.theme ? risk.posture.riskPctOfAccount : null;
-  const positionPct = risk.posture.symbol ? risk.posture.riskPctOfAccount ?? risk.worstPositionRiskPctOfAccount : null;
+  const positionPct = resolvePerpPosturePositionPct(risk.posture, risk.worstPositionRiskSymbol, risk.worstPositionRiskPctOfAccount);
+  const themePct = resolvePerpPostureThemePct(actionTheme, risk.themes);
   const protectionEdge = protectedProfit !== null && downside !== null ? protectedProfit - downside : null;
   const themeRows = [
     ...risk.themes.map((theme) => ({
@@ -91,6 +122,7 @@ export function PerpRiskConcentration({ risk }: { risk: PerpPortfolioRisk }) {
       statusTone: riskTone(theme.state),
       dot: themeDotTone(theme.state),
       riskPct: theme.riskPctOfAccount,
+      givebackPct: theme.givebackPctOfAccount,
       notionalPct: theme.notionalPctOfAccount,
       driver: theme.topRiskDriver,
       others: theme.otherSymbols,
@@ -103,6 +135,7 @@ export function PerpRiskConcentration({ risk }: { risk: PerpPortfolioRisk }) {
       statusTone: "slate",
       dot: themeDotTone("UNCLASSIFIED"),
       riskPct: risk.unclassifiedRiskPctOfAccount,
+      givebackPct: null as number | null,
       notionalPct: null as number | null,
       driver: risk.unclassifiedTopRiskDriver,
       others: risk.unclassifiedOtherSymbols,
@@ -112,25 +145,41 @@ export function PerpRiskConcentration({ risk }: { risk: PerpPortfolioRisk }) {
   return <section className="perp-risk-concentration">
     <header className="perp-conc-header">
       <div>
-            <span className="eyebrow">RISK & CONCENTRATION</span>
+        <span className="eyebrow">RISK & CONCENTRATION</span>
         <p>Modeled from active stops and adverse-path resting entries</p>
       </div>
-      <span className={`pill ${modelExact ? "pill-cyan" : "pill-amber"}`}>
-        <i className={`status-dot ${modelExact ? "tone-green" : "tone-amber"}`} />
-        {modelExact ? "LIVE MODEL" : "INCOMPLETE MODEL"}
+      <span className={`pill ${modelExact && givebackExact ? "pill-cyan" : "pill-amber"}`}>
+        <i className={`status-dot ${modelExact && givebackExact ? "tone-green" : "tone-amber"}`} />
+        {modelExact && givebackExact ? "LIVE MODEL" : "INCOMPLETE MODEL"}
       </span>
     </header>
 
     <div className="perp-conc-columns">
-      <article>
+      <article className="perp-conc-live-downside">
         <div className="perp-conc-label">
-          <span>ACCOUNT DOWNSIDE</span>
+          <span>LIVE DOWNSIDE</span>
           <span className={`pill pill-${riskTone(risk.accountRiskState)}`}>{risk.accountRiskState}</span>
         </div>
-        <strong>{downside === null ? "unavailable" : moneyPrecise(downside)}</strong>
-        {downsidePct !== null && <b className={downside ? "text-red" : undefined}>{downsidePct.toFixed(2)}% of account value</b>}
-        <PerpConcBar fillPct={downsidePct ?? 0} tone="red" />
-        <small>Gross stop-path downside at modeled stops, measured from entries and excluding realized campaign P&amp;L</small>
+        <div className="perp-conc-live-pair">
+          <LiveMetric
+            label="ENTRY-BASIS DOWNSIDE"
+            dollars={downside}
+            pct={downsidePct}
+            barPct={downsidePct}
+            barTone="red"
+            helper="Entry-basis loss at modeled stops, including adverse-path pending entries. Excludes realized campaign P&amp;L."
+            unavailable={!modelExact}
+          />
+          <LiveMetric
+            label="EQUITY GIVEBACK"
+            dollars={giveback}
+            pct={givebackPct}
+            barPct={givebackPct}
+            barTone="amber"
+            helper="Current equity surrendered from today&apos;s marks if all modeled stops execute. Not entry-to-stop risk."
+            unavailable={!givebackExact}
+          />
+        </div>
       </article>
 
       <article>
@@ -138,6 +187,7 @@ export function PerpRiskConcentration({ risk }: { risk: PerpPortfolioRisk }) {
           <span>STOP PROTECTION</span>
           <span className={`pill pill-${protectionTone(risk.bookProtection)}`}><i className={`status-dot tone-${protectionTone(risk.bookProtection)}`} />{risk.bookProtection}</span>
         </div>
+        <small className="perp-conc-protection-note">FULL = all live exposure has modeled stop coverage. It does not mean giveback or entry-basis downside is small.</small>
         <div className="perp-conc-formula">
           <div><span>Protected profit</span><strong className={protectedProfit ? "text-green" : undefined}>{protectedProfit === null ? "unavailable" : signedMoney(protectedProfit)}</strong></div>
           <i>—</i>
@@ -145,12 +195,13 @@ export function PerpRiskConcentration({ risk }: { risk: PerpPortfolioRisk }) {
           <i>=</i>
           <div><span>Remaining at stops</span><strong className={protectionEdge == null ? undefined : protectionEdge >= 0 ? "text-green" : "text-red"}>{protectionEdge == null ? "unavailable" : signedMoney(protectionEdge)}</strong></div>
         </div>
+        <small className="perp-conc-formula-note">Based on remaining stop-path P&amp;L from entry basis.</small>
         {protectionEdge !== null && <p className={`perp-conc-protection-confirmation ${protectionEdge >= 0 ? "positive" : "negative"}`}>
           <i aria-hidden="true">{protectionEdge >= 0 ? "✓" : "!"}</i>
           {protectionEdge > 0 ? `Protected profit exceeds modeled downside by ${moneyPrecise(protectionEdge)}` : protectionEdge < 0 ? `Modeled downside exceeds protected profit by ${moneyPrecise(Math.abs(protectionEdge))}` : "Protected profit matches modeled downside"}
         </p>}
         <div className="perp-conc-campaign-floor">
-          <span title="Realized campaign P&L plus remaining modeled stop P&L. Not live book downside.">Campaign floor</span>
+          <span title="Realized campaign P&L plus remaining modeled P&L at stops. Historical accounting only; not live downside.">Campaign floor</span>
           <strong className={campaignFloor == null ? undefined : campaignFloor >= 0 ? "text-green" : "text-red"}>{campaignFloor == null ? "unavailable" : signedMoney(campaignFloor)}</strong>
         </div>
         {campaignFloor === null && <small>Campaign floor is unavailable until every open position has reconstructable campaign P&amp;L and a fully modeled adverse path.</small>}
@@ -172,8 +223,8 @@ export function PerpRiskConcentration({ risk }: { risk: PerpPortfolioRisk }) {
     </div>
 
     <div className="perp-conc-themes">
-      <div className="perp-conc-themes-heading"><span className="eyebrow">THEME RISK</span><small>Risk-to-stops <i>•</i> Notional</small></div>
-      {themeRows.length === 0 ? <p className="perp-conc-empty">No open theme exposure.</p> : <div className="matrix-wrap"><table className="matrix perp-conc-table"><colgroup><col className="perp-conc-theme-column"/><col className="perp-conc-risk-column"/><col className="perp-conc-notional-column"/><col className="perp-conc-status-column"/><col className="perp-conc-position-column"/></colgroup><thead><tr><th>THEME</th><th>RISK TO STOPS</th><th>NOTIONAL</th><th>STATUS</th><th>POSITION</th></tr></thead><tbody>
+      <div className="perp-conc-themes-heading"><span className="eyebrow">THEME RISK</span><small>Risk-to-stops <i>•</i> Giveback <i>•</i> Notional</small></div>
+      {themeRows.length === 0 ? <p className="perp-conc-empty">No open theme exposure.</p> : <div className="matrix-wrap"><table className="matrix perp-conc-table"><colgroup><col className="perp-conc-theme-column"/><col className="perp-conc-risk-column"/><col className="perp-conc-giveback-column"/><col className="perp-conc-notional-column"/><col className="perp-conc-status-column"/><col className="perp-conc-position-column"/></colgroup><thead><tr><th>THEME</th><th>RISK TO STOPS</th><th>GIVEBACK</th><th>NOTIONAL</th><th>STATUS</th><th>POSITION</th></tr></thead><tbody>
         {themeRows.map((row) => {
           const fill = row.riskPct == null ? 0 : (row.riskPct / THEME_CRITICAL_LIMIT) * 100;
           return <tr key={row.key}>
@@ -183,6 +234,7 @@ export function PerpRiskConcentration({ risk }: { risk: PerpPortfolioRisk }) {
               <PerpConcBar fillPct={fill} tone={row.dot} />
             </span>
             </td>
+            <td>{row.givebackPct == null ? "—" : `${row.givebackPct.toFixed(1)}% AV`}</td>
             <td>{row.notionalPct == null ? "—" : `${row.notionalPct.toFixed(0)}%`}</td>
             <td><span className={`pill pill-${row.statusTone}`}>{row.status}</span></td>
             <td><DriverCell driver={row.driver} others={row.others} /></td>
@@ -190,6 +242,6 @@ export function PerpRiskConcentration({ risk }: { risk: PerpPortfolioRisk }) {
         })}
       </tbody></table></div>}
     </div>
-    <small className="perp-conc-note"><i aria-hidden="true">i</i> Account downside uses max planned stop-path P&amp;L at stops, measured from entries. Campaign floor is separate historical accounting. Fees, funding and slippage are excluded. AV = account value.</small>
+    <small className="perp-conc-note"><i aria-hidden="true">i</i> Entry-basis downside uses max planned stop-path P&amp;L at stops. Equity giveback uses current mark to modeled stops. Campaign floor is separate historical accounting. Fees, funding and slippage are excluded. AV = account value.</small>
   </section>;
 }
