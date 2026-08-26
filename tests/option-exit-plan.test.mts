@@ -136,6 +136,7 @@ test("thesis FAILED overrides cheerful windows", () => {
   assert.match(failed.status, /CONTRACT_IMPAIRED|REASSESS/);
   assert.equal(failed.preferredExitStart, null);
   assert.equal(failed.preferredExitEnd, null);
+  assert.ok(!failed.triggers.some((trigger) => trigger.kind === "MONETIZE"));
 });
 
 test("invalidation text does not alone trigger override", () => {
@@ -176,6 +177,24 @@ test("missing underlying quote is INSUFFICIENT", () => {
   }));
   assert.equal(plan.dataQuality, "INSUFFICIENT");
   assert.ok(plan.unavailableReason);
+  assert.equal(plan.classification, null);
+});
+
+test("missing quote observation time is INSUFFICIENT", () => {
+  const plan = evaluateOptionExitPlan(baseInput({
+    market: { underlyingPrice: 20, underlyingPriceObservedAt: null, underlyingQuoteStatus: "CURRENT" },
+  }));
+  assert.equal(plan.dataQuality, "INSUFFICIENT");
+  assert.match(plan.unavailableReason ?? "", /underlying quote missing/);
+});
+
+test("missing required contract metadata is INSUFFICIENT", () => {
+  const plan = evaluateOptionExitPlan(baseInput({
+    position: { ...baseInput().position, expiration: null },
+  }));
+  assert.equal(plan.dataQuality, "INSUFFICIENT");
+  assert.equal(plan.classification, null);
+  assert.match(plan.unavailableReason ?? "", /contract metadata missing/);
 });
 
 test("stale quote marks dataQuality STALE but plan may still compute", () => {

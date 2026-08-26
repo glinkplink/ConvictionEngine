@@ -84,10 +84,15 @@ export async function fetchYahooIntradayQuote(symbol: string): Promise<Underlyin
     break;
   }
 
-  if (price === null && typeof result?.meta?.regularMarketPrice === "number") {
+  if (
+    price === null
+    && typeof result?.meta?.regularMarketPrice === "number"
+    && Number.isFinite(result.meta.regularMarketPrice)
+    && typeof result.meta.regularMarketTime === "number"
+    && Number.isFinite(result.meta.regularMarketTime)
+  ) {
     price = result.meta.regularMarketPrice;
-    const metaTime = result.meta.regularMarketTime;
-    observedAt = typeof metaTime === "number" ? new Date(metaTime * 1000).toISOString() : checkedAt;
+    observedAt = new Date(result.meta.regularMarketTime * 1000).toISOString();
   }
 
   if (price === null || observedAt === null) {

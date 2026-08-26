@@ -193,6 +193,43 @@ test("buildIraPositionDetail evaluates option exit plan from concentration + quo
   assert.equal(detail.dataQualityLabel, "GOOD");
 });
 
+test("buildIraPositionDetail fails closed when an option contract is incomplete", async () => {
+  const option = makePosition({
+    id: "incomplete-option",
+    assetKey: "MOS",
+    instrumentType: "option",
+    underlying: "MOS",
+    optionType: "call",
+    strike: 50,
+    expiration: null,
+    contracts: 1,
+  });
+  const portfolio = {
+    account: "IRA",
+    positions: [option],
+    assets: {},
+    positionMeta: {},
+    lastImport: null,
+    importedSwvxxPct: null,
+    portfolioNav: 10_000,
+    accountCashAndInvestments: null,
+    freshness: "CURRENT",
+    portfolioUpdatedAt: "2026-08-25T12:00:00.000Z",
+    sourceUpdatedAt: "2026-08-25T12:00:00.000Z",
+  };
+  const detail = await buildIraPositionDetail(portfolio, option, seedSnapshot, {
+    symbol: "MOS",
+    price: 20,
+    observedAt: "2026-08-25T15:00:00.000Z",
+    source: "mock",
+    status: "CURRENT",
+  });
+  assert.equal(detail.isOption, true);
+  assert.equal(detail.optionExitPlan?.dataQuality, "INSUFFICIENT");
+  assert.equal(detail.optionExitPlan?.classification, null);
+  assert.match(detail.optionExitPlan?.unavailableReason ?? "", /contract metadata missing/);
+});
+
 test("catalyst dates persist on asset metadata", () => {
   const originalPersistence = process.env.CE_PERSISTENCE;
   const originalDbPath = process.env.CE_DB_PATH;

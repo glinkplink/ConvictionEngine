@@ -59,6 +59,21 @@ test("intraday collector requests 1-minute chart, not daily bars", async () => {
   }
 });
 
+test("intraday collector never fabricates an observation time from the request time", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    chart: { result: [{ meta: { regularMarketPrice: 12.5 } }] },
+  }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+  try {
+    const quote = await fetchYahooIntradayQuote("USAS");
+    assert.equal(quote.price, null);
+    assert.equal(quote.observedAt, null);
+    assert.equal(quote.status, "UNAVAILABLE");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("getUnderlyingQuote uses cache within TTL", async () => {
   clearUnderlyingQuoteCacheForTests();
   let calls = 0;
