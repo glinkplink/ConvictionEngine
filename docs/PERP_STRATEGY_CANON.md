@@ -431,14 +431,14 @@ Maximum values for **entry-attempt risk** and **campaign risk** remain **OPEN PO
 
 Operating Model research ranges (10–15% strategic leader, 2–7% satellite, 35–50% correlated-cluster) are explicitly **not personalized capital policy** and are **not** adopted as perp limits.
 
-Live position / book monitoring thresholds are adopted separately in **§15A**. They were introduced under `ce-perps-live-risk-v1` and are currently governed by `ce-perps-live-risk-v3`; neither version rewrites historical `ce-perps-v1` trade reviews or replays.
+Live position / book monitoring thresholds are adopted separately in **§15A**. They were introduced under `ce-perps-live-risk-v1` and are currently governed by `ce-perps-live-risk-v4`; neither version rewrites historical `ce-perps-v1` trade reviews or replays.
 
 ---
 
-## 15A. Adopted live position and book risk policy (`ce-perps-live-risk-v3`)
+## 15A. Adopted live position and book risk policy (`ce-perps-live-risk-v4`)
 
-**Adopted:** 2026-08-24
-**Policy version:** `ce-perps-live-risk-v3` (originally adopted as `ce-perps-live-risk-v1`)
+**Adopted:** 2026-08-26
+**Policy version:** `ce-perps-live-risk-v4` (originally adopted as `ce-perps-live-risk-v1`)
 **Scope:** Current live-position risk, current book downside at stops, correlated theme concentration, and deterministic risk-posture labels on the Perps risk surface.
 
 This section does **not** resolve entry-attempt sizing (OPQ-1), campaign-risk caps (OPQ-2), macro→risk mapping (OPQ-12), or ADD NOW veto wiring beyond naming measurable live-risk facts. Historical reviews/replays produced under `ce-perps-v1` / `ce-perps-v1-open-policy` must continue to treat those as `POLICY OPEN` unless recomputed under a later strategy version.
@@ -460,27 +460,28 @@ These answers must remain distinct:
 
 Protected profit, a positive remaining-at-stops result, and a still-profitable campaign floor **do not** erase account, position, or theme concentration severity. Defined stop-path downside remains gross. Realized campaign losses are historical accounting; they must not be added back into current live book downside.
 
-Live monitoring policy version `ce-perps-live-risk-v3` (2026-08-26) makes this split explicit. Percentage thresholds in this section are unchanged.
+Live monitoring policy version `ce-perps-live-risk-v4` (2026-08-26) recalibrates **position-size labels** to this aggressive mandate. Aggregate book and theme thresholds are unchanged. Giveback, theme concentration, and portfolio risk remain separate objects and are not overridden by the more permissive position labels.
 
-### Single-position thresholds (unchanged)
+### Single-position thresholds (max planned risk / AV)
 
-**Standard positions**
+These labels apply only to individual defined downside (`max planned loss / account value`). They do **not** classify giveback, theme concentration, or book aggregates.
 
-```text
-NORMAL      <= 1% AV risk-to-stop
-ELEVATED    >1% to 2%
-HIGH        >2% to 4%
-CRITICAL    >4%
-```
-
-**Metals positions**
+The implementation boundary is deliberately explicit: `classifyPerpPositionRisk(riskPct)` accepts only the individual position's max planned risk as a percentage of AV. Theme, portfolio, giveback, protection, leverage, and liquidation concerns are evaluated separately; none may alter this position-size band.
 
 ```text
-NORMAL      <= 2% AV
-ELEVATED    >2% to 4%
-HIGH        >4% to 6%
-CRITICAL    >6%
+LOW         < 0.75% AV
+NORMAL      0.75% to < 1.50%
+ASSERTIVE   1.50% to < 2.50%
+ELEVATED    2.50% to < 4.00%
+HIGH        4.00% to < 6.00%
+EXTREME     >= 6.00%
 ```
+
+`ASSERTIVE` is intentional aggressive sizing for this book, not a major warning. A position can be `ASSERTIVE` while still carrying material giveback, and while correlated theme or book risk is independently `ELEVATED` / `HIGH` / `CRITICAL`.
+
+Metals no longer receive a separate individual-position scale. Correlated metal exposure is still one theme bet under the theme thresholds below.
+
+For book-posture mapping, `LOW` / `NORMAL` / `ASSERTIVE` are treated as position-`NORMAL`; `EXTREME` maps to posture `CRITICAL` (`REDUCE CONCENTRATION`). Incomplete stop coverage still forces `PROTECT NOW` independently of these size labels.
 
 ### Aggregate book-risk thresholds
 
@@ -493,7 +494,7 @@ CRITICAL    >25%
 
 `HIGH` (15–25% defined book downside) is intentionally tolerated for this aggressive tactical sleeve. `CRITICAL` is reserved for genuinely extreme book-level loss exposure.
 
-Account risk is derived **only** from aggregate defined book downside. A single-position `CRITICAL` must not rewrite account risk to `CRITICAL`.
+Account risk is derived **only** from aggregate defined book downside. A single-position `EXTREME` (posture `CRITICAL`) must not rewrite account risk to `CRITICAL`.
 
 ### Theme concentration
 
@@ -510,7 +511,7 @@ HIGH        >8% to 12%
 CRITICAL    >12%
 ```
 
-No special relaxed metals theme threshold in this version. Metals already receive wider individual-position allowances; correlated metal exposure remains one theme bet.
+No special relaxed metals theme threshold in this version. Correlated metal exposure remains one theme bet.
 
 Material unclassified downside prevents claiming that theme concentration is fully known and blocks `RISK CAPACITY AVAILABLE`. Zero-risk / protected-profit unclassified artifacts do not poison coverage.
 
@@ -543,7 +544,7 @@ Precedence:
 
 1. `PROTECT NOW` — unprotected / unknown / incomplete stop data
 2. `REDUCE RISK NOW` — account `CRITICAL` (>25% AV) or recognized theme `CRITICAL` (>12% AV)
-3. `REDUCE CONCENTRATION` — position `CRITICAL` while account/themes are below critical
+3. `REDUCE CONCENTRATION` — position `EXTREME` (posture `CRITICAL`) while account/themes are below critical
 4. `TAKE PROFITS / TIGHTEN PROTECTION` — account or theme `HIGH` **and** meaningful profitable exposure exists
 5. `REDUCE RISK` — account or theme `HIGH` without meaningful profits to harvest
 6. `HOLD RISK` — elevated/high-but-subcritical pressure, or incomplete theme classification
@@ -879,6 +880,7 @@ Changelog for this version:
 | 2026-08-22 | Initial Canon. Encodes aggressive tactical compounding policy; leaves numeric risk/structure thresholds open. |
 | 2026-08-24 | Adopted live position/book/theme risk monitoring as `ce-perps-live-risk-v1` (§15A). Does not change historical `ce-perps-v1` review grading of still-open entry/campaign OPQs. |
 | 2026-08-26 | Live-risk `ce-perps-live-risk-v3`: book/position/theme severity uses max planned stop-path downside, measured from entry basis. Campaign floor remains realized + remaining stop P&L and is not live book downside. Threshold percentages unchanged. |
+| 2026-08-26 | Live-risk `ce-perps-live-risk-v4`: recalibrates single-position labels for the aggressive mandate (`LOW` / `NORMAL` / `ASSERTIVE` / `ELEVATED` / `HIGH` / `EXTREME`). Aggregate and theme thresholds unchanged. Giveback and correlation remain separate. |
 
 ---
 
@@ -922,7 +924,7 @@ Do not resolve these by importing generic best practices. Each needs an explicit
 
 ### OPQ-3 — Maximum total book risk
 
-**Partial adoption (2026-08-24):** Live monitoring severity for aggregate defined downside uses §15A (`NORMAL ≤10%`, `ELEVATED ≤15%`, `HIGH ≤25%`, `CRITICAL >25%`), originally under `ce-perps-live-risk-v1` and currently under `ce-perps-live-risk-v3`.
+**Partial adoption (2026-08-24):** Live monitoring severity for aggregate defined downside uses §15A (`NORMAL ≤10%`, `ELEVATED ≤15%`, `HIGH ≤25%`, `CRITICAL >25%`), originally under `ce-perps-live-risk-v1` and currently under `ce-perps-live-risk-v4`.
 **Still open:** Whether those same caps hard-block `ADD NOW` / entry sizing, and how campaign-level book risk interacts with live position risk.
 **Controls:** `HOLD / ADD BLOCKED` versus `ADD NOW` when several campaigns are live.  
 **Plausible remaining options:** (a) monitoring-only labels until entry engine exists; (b) hard veto at CRITICAL; (c) hard veto at HIGH.

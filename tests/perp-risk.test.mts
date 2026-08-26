@@ -8,7 +8,7 @@ import {
   calculatePerpPortfolioRisk,
   calculatePerpPositionRisk,
   classifyAggregatePerpRisk,
-  classifyPerpRisk,
+  classifyPerpPositionRisk,
   classifyPerpTheme,
   classifyThemePerpRisk,
   derivePerpRiskPosture,
@@ -372,7 +372,7 @@ test("profitable campaign with large mark giveback remains PROFIT LOCKED", () =>
   assert.equal(risk.givebackFromMark, -60);
   assert.equal(risk.riskDollars, 0);
   assert.equal(risk.outcome, "PROTECTED_PROFIT");
-  assert.equal(classifyPerpRisk(risk, "Crypto"), "NORMAL");
+  assert.equal(classifyPerpPositionRisk(risk.riskPctOfAccount).level, "LOW");
 });
 
 test("multi-stop LONG processes highest trigger first", () => {
@@ -432,7 +432,7 @@ test("same-timestamp ladder fills reconstruct in start-position order, not fill-
   assert.equal(risk.protection, "FULL");
   assert.equal(risk.coveragePct, 100);
   assert.ok(risk.netPnlAtStops !== null);
-  assert.equal(classifyPerpRisk(risk, "Crypto"), "NORMAL");
+  assert.equal(classifyPerpPositionRisk(risk.riskPctOfAccount).level, "LOW");
 });
 
 test("same-timestamp short adds reconstruct from the start-position chain", () => {
@@ -519,7 +519,7 @@ test("net-at-stops excludes funding so a sign flip cannot change stop simulation
 });
 
 test("live risk policy version is explicit and aggregate high max is 25", () => {
-  assert.equal(CE_PERP_LIVE_RISK_POLICY_VERSION, "ce-perps-live-risk-v3");
+  assert.equal(CE_PERP_LIVE_RISK_POLICY_VERSION, "ce-perps-live-risk-v4");
   assert.equal(CE_PERP_RISK_POLICY.aggregate.highMaxPctOfAccount, 25);
   assert.equal(CE_PERP_RISK_POLICY.theme.highMaxPctOfAccount, 12);
 });
@@ -548,7 +548,7 @@ test("realized campaign losses are excluded from current stop-path downside", ()
   assert.ok(Math.abs(risk.riskDollars! - 11.27) < 1e-9);
   assert.ok(risk.riskPctOfAccount! > 4.1 && risk.riskPctOfAccount! < 4.3);
   assert.ok(Math.abs(risk.campaignFloorPctOfAccount! - (-7.71)) < 0.01);
-  assert.equal(classifyPerpRisk(risk, "Metals"), "HIGH");
+  assert.equal(classifyPerpPositionRisk(risk.riskPctOfAccount).level, "HIGH");
 });
 
 test("realized campaign gains do not erase current stop-path downside", () => {
@@ -571,7 +571,7 @@ test("realized campaign gains do not erase current stop-path downside", () => {
   assert.equal(risk.currentCampaignPnlAtMark, 18);
   assert.equal(risk.givebackFromMark, -13);
   assert.equal(risk.outcome, "DOWNSIDE");
-  assert.equal(classifyPerpRisk(risk, "Crypto"), "NORMAL");
+  assert.equal(classifyPerpPositionRisk(risk.riskPctOfAccount).level, "NORMAL");
 });
 
 test("pending adds contribute incremental stop-path downside without changing realized campaign P&L", () => {
@@ -675,7 +675,7 @@ test("unreconstructable campaign P&L still yields stop-path downside when stops 
   assert.equal(risk.protection, "FULL");
   assert.ok(risk.maxPlannedRiskPnl !== null);
   assert.ok(risk.riskDollars !== null);
-  assert.equal(classifyPerpRisk(risk, "Crypto"), "HIGH");
+  assert.equal(classifyPerpPositionRisk(risk.riskPctOfAccount).level, "ELEVATED");
 });
 
 test("giveback is independent of realized campaign P&L", () => {
@@ -711,7 +711,7 @@ test("campaign floor does not create a live-risk state", () => {
     orders: [stop("core", 90, 1)],
   }), 1_000);
   assert.equal(risk.netPnlAtStops, -15);
-  assert.equal(classifyPerpRisk(risk, "Crypto"), "NORMAL");
+  assert.equal(classifyPerpPositionRisk(risk.riskPctOfAccount).level, "NORMAL");
 });
 
 test("aggregate book-risk thresholds use inclusive upper bounds", () => {
@@ -732,6 +732,87 @@ test("theme concentration thresholds use inclusive upper bounds", () => {
   assert.equal(classifyThemePerpRisk(12.01), "CRITICAL");
 });
 
+test("position risk bands classify max planned risk / AV for an aggressive mandate", () => {
+  const cases: Array<[number, "LOW" | "NORMAL" | "ASSERTIVE" | "ELEVATED" | "HIGH" | "EXTREME"]> = [
+    [0, "LOW"],
+    [0.50, "LOW"],
+    [0.749, "LOW"],
+    [0.75, "NORMAL"],
+    [1.00, "NORMAL"],
+    [1.499, "NORMAL"],
+    [1.50, "ASSERTIVE"],
+    [1.71, "ASSERTIVE"],
+    [2.499, "ASSERTIVE"],
+    [2.50, "ELEVATED"],
+    [3.99, "ELEVATED"],
+    [4.00, "HIGH"],
+    [5.99, "HIGH"],
+    [6.00, "EXTREME"],
+    [9.00, "EXTREME"],
+  ];
+  for (const [pct, level] of cases) {
+    const classified = classifyPerpPositionRisk(pct);
+    assert.equal(classified.level, level, `${pct}% AV should be ${level}`);
+    assert.equal(classified.label, level);
+    assert.ok(classified.colorToken);
+    assert.ok(classified.description.length > 0);
+  }
+});
+
+test("position risk classification uses distinct semantic colors and readable labels", () => {
+  const expected = {
+    LOW: "green",
+    NORMAL: "cyan",
+    ASSERTIVE: "gold",
+    ELEVATED: "orange",
+    HIGH: "red",
+    EXTREME: "crimson",
+  } as const;
+  for (const [level, colorToken] of Object.entries(expected)) {
+    const classified = classifyPerpPositionRisk(
+      level === "LOW" ? 0.5
+        : level === "NORMAL" ? 1
+          : level === "ASSERTIVE" ? 1.71
+            : level === "ELEVATED" ? 2.5
+              : level === "HIGH" ? 4
+                : 6,
+    );
+    assert.equal(classified.level, level);
+    assert.equal(classified.colorToken, colorToken);
+    assert.equal(classified.label, level);
+  }
+  assert.match(classifyPerpPositionRisk(1.71).description, /assertive sizing/i);
+  assert.match(classifyPerpPositionRisk(1.71).description, /aggressive mandate/i);
+});
+
+test("giveback does not change position-risk classification", () => {
+  const item = position({
+    size: 1.71, entryPrice: 100, markPrice: 115, unrealizedPnl: 25.65,
+    orders: [stop("core", 90, 1.71)],
+  });
+  const risk = calculatePerpPositionRisk(item, 1_000);
+  assert.ok(Math.abs(risk.riskPctOfAccount! - 1.71) < 1e-9);
+  assert.ok(risk.givebackPctOfAccount! > risk.riskPctOfAccount!);
+  assert.equal(classifyPerpPositionRisk(risk.riskPctOfAccount).level, "ASSERTIVE");
+});
+
+test("ASSERTIVE positions can still produce ELEVATED theme risk", () => {
+  const accountValue = 1_000;
+  const total = calculatePerpPortfolioRisk([
+    downsidePosition("ZEC", 2.4, accountValue),
+    downsidePosition("SOL", 1.0, accountValue),
+    downsidePosition("LIT", 2.4, accountValue),
+  ], accountValue);
+  assert.equal(classifyPerpPositionRisk(2.4).level, "ASSERTIVE");
+  assert.equal(classifyPerpPositionRisk(1.0).level, "NORMAL");
+  assert.equal(total.worstPositionRiskState, "NORMAL");
+  assert.equal(total.accountRiskState, "NORMAL");
+  assert.equal(total.worstTheme, "Crypto");
+  assert.equal(total.worstThemeRiskState, "ELEVATED");
+  assert.equal(total.posture.reason, "THEME_ELEVATED");
+  assert.equal(total.posture.action, "HOLD RISK");
+});
+
 test("account risk stays HIGH when a single position is CRITICAL", () => {
   const accountValue = 1_000;
   // ~14.45% aggregate from diversified crypto + one 4.5% LIT
@@ -739,7 +820,7 @@ test("account risk stays HIGH when a single position is CRITICAL", () => {
   const eth = downsidePosition("ETH", 3.5, accountValue);
   const jto = downsidePosition("JTO", 3.45, accountValue);
   const ena = downsidePosition("ENA", 4.0, accountValue);
-  const lit = downsidePosition("LIT", 4.5, accountValue);
+  const lit = downsidePosition("LIT", 6.5, accountValue);
   const total = calculatePerpPortfolioRisk([sol, eth, jto, ena, lit], accountValue);
   assert.ok(total.riskPctOfAccount !== null && total.riskPctOfAccount > 15 && total.riskPctOfAccount <= 25);
   assert.equal(total.accountRiskState, "HIGH");
@@ -923,8 +1004,8 @@ test("posture precedence: theme CRITICAL forces REDUCE RISK NOW", () => {
 
 test("posture precedence: position CRITICAL with HIGH account is REDUCE CONCENTRATION", () => {
   const total = calculatePerpPortfolioRisk([
-    downsidePosition("LIT", 4.5, 1_000),
-    downsidePosition("ETH", 2, 1_000),
+    downsidePosition("LIT", 6.5, 1_000),
+    downsidePosition("ETH", 1, 1_000),
     downsidePosition("MU", 4, 1_000),
     downsidePosition("NVDA", 4, 1_000),
     downsidePosition("GOLD", 4, 1_000),
@@ -1248,12 +1329,18 @@ test("Perps table preserves Hyperliquid column order and separated risk labels",
   assert.match(panel, /availableAfterMaintenance/);
   assert.match(panel, /Risk-to-stops, giveback, collateral stress and campaign accounting are distinct metrics/);
   assert.match(dashboard, /Profit locked/);
-  assert.match(dashboard, /Max planned risk/);
+  assert.match(dashboard, /Position risk/);
+  assert.match(dashboard, /classifyPerpPositionRisk/);
+  assert.match(dashboard, /positionRisk\.colorToken/);
+  assert.match(dashboard, /positionRisk\.description/);
+  assert.match(dashboard, /Giveback risk/);
+  assert.match(dashboard, /Giveback is mark-to-stop equity that could be surrendered/);
+  assert.doesNotMatch(dashboard, /classifyPerpRisk\(/);
   assert.match(dashboard, /PerpLiveRiskCell/);
   assert.match(dashboard, /buildPerpCollateralStressFromSnapshot/);
   assert.match(dashboard, /collateralStress=\{collateralStress\}/);
   assert.match(dashboard, /PerpCampaignCell/);
-  assert.match(dashboard, /Giveback/);
+  assert.match(dashboard, /Giveback risk/);
   assert.match(dashboard, /Pending adds/);
   assert.match(dashboard, /Campaign floor/);
   assert.match(dashboard, /@ Mark/);
@@ -1280,4 +1367,9 @@ test("Perps table preserves Hyperliquid column order and separated risk labels",
   assert.match(css, /\.perp-conc-aam-inline\{display:none\}/);
   assert.match(css, /@media\(max-width:1320px\)\{[\s\S]*?\.perp-conc-aam-metric\{display:none\}[\s\S]*?\.perp-conc-aam-inline\{display:block\}/);
   assert.match(css, /\.perp-metric-stack/);
+  assert.match(css, /\.pill-gold/);
+  assert.match(css, /\.pill-orange/);
+  assert.match(css, /\.pill-crimson/);
+  assert.match(css, /\.perp-risk-assertive/);
+  assert.match(css, /\.perp-risk-extreme/);
 });
