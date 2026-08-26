@@ -46,7 +46,7 @@ test("dashboard copy does not present unset household rates as operative policy"
 
 test("Perps risk concentration keeps the reference panel's visible labels and hierarchy", () => {
   const panel = readFileSync(new URL("../components/PerpRiskConcentration.tsx", import.meta.url), "utf8");
-  assert.match(panel, /RISK & CONCENTRATION/);
+  assert.match(panel, /Risk &amp; Concentration/);
   assert.match(panel, /COLLATERAL STRESS/);
   assert.match(panel, /STOP PROTECTION/);
   assert.match(panel, /ACTION REQUIRED/);
