@@ -291,18 +291,28 @@ function PerpLiveRiskCell({ risk, state }: { risk: PerpPositionRisk; state: Perp
   const givebackPct = risk.givebackPctOfAccount;
   const pending = risk.pendingIncrementalRiskPnl;
   const showPending = pending !== null && Math.abs(pending) > 1e-9;
-  const primary = maxPlanned === null
-    ? <strong title={risk.simulationLimitation ?? undefined}>Defined P/L: {risk.expectedStopPnl === null ? "unavailable" : signedMoney(risk.expectedStopPnl)}</strong>
-    : maxPlanned > 0
-      ? <strong className="text-green" title={RISK_TITLES.maxPlanned}>Profit locked: {signedMoney(maxPlanned)}</strong>
-      : <strong className={maxPlanned < 0 ? "text-red" : undefined} title={RISK_TITLES.maxPlanned}>Max planned: {signedMoney(maxPlanned)}{riskPct !== null ? ` · ${riskPct.toFixed(2)}% AV` : ""}</strong>;
   return <td className="perp-risk-col">
     <div className="perp-metric-stack">
       <span className={`pill pill-${riskTone(state)}`}>{state}</span>
-      {primary}
-      {risk.givebackFromMark !== null && <small className="text-red" title={RISK_TITLES.giveback}>Giveback: {signedMoney(risk.givebackFromMark)}{givebackPct !== null ? ` · ${givebackPct.toFixed(2)}% AV` : ""}</small>}
-      {showPending && <small title={RISK_TITLES.maxPlanned}>Pending adds: {signedMoney(pending!)}</small>}
-      {maxPlanned === null && <small title={risk.simulationLimitation ?? undefined}>Coverage: {risk.coveragePct!.toFixed(0)}%{risk.protection === "PARTIAL" ? " · PARTIAL" : ""}</small>}
+      {maxPlanned === null ? (
+        <>
+          <strong className="perp-metric-primary" title={risk.simulationLimitation ?? undefined}>{risk.expectedStopPnl === null ? "unavailable" : signedMoney(risk.expectedStopPnl)}</strong>
+          <small className="perp-metric-caption">Defined P/L</small>
+        </>
+      ) : maxPlanned > 0 ? (
+        <>
+          <strong className="perp-metric-primary text-green" title={RISK_TITLES.maxPlanned}>{signedMoney(maxPlanned)}</strong>
+          <small className="perp-metric-caption">Profit locked</small>
+        </>
+      ) : (
+        <>
+          <strong className={`perp-metric-primary ${maxPlanned < 0 ? "text-red" : ""}`} title={RISK_TITLES.maxPlanned}>{signedMoney(maxPlanned)}{riskPct !== null ? ` · ${riskPct.toFixed(2)}% AV` : ""}</strong>
+          <small className="perp-metric-caption">Max planned risk</small>
+        </>
+      )}
+      {risk.givebackFromMark !== null && <small className="perp-metric-line" title={RISK_TITLES.giveback}>Giveback <strong className="text-red">{signedMoney(risk.givebackFromMark)}{givebackPct !== null ? ` · ${givebackPct.toFixed(2)}% AV` : ""}</strong></small>}
+      {showPending && <small className="perp-metric-line" title={RISK_TITLES.maxPlanned}>Pending adds <strong>{signedMoney(pending!)}</strong></small>}
+      {maxPlanned === null && <small className="perp-metric-line" title={risk.simulationLimitation ?? undefined}>Coverage <strong>{risk.coveragePct!.toFixed(0)}%{risk.protection === "PARTIAL" ? " · PARTIAL" : ""}</strong></small>}
     </div>
   </td>;
 }
@@ -310,14 +320,14 @@ function PerpLiveRiskCell({ risk, state }: { risk: PerpPositionRisk; state: Perp
 function PerpCampaignCell({ risk }: { risk: PerpPositionRisk }) {
   const floor = risk.netPnlAtStops;
   if (floor === null) {
-    return <td className="perp-campaign-col"><div className="perp-metric-stack"><strong title={risk.campaign.limitation ?? undefined}>Floor unavailable</strong><small title={risk.campaign.limitation ?? undefined}>Campaign P&amp;L could not be reconstructed</small></div></td>;
+    return <td className="perp-campaign-col"><div className="perp-metric-stack"><strong className="perp-metric-primary" title={risk.campaign.limitation ?? undefined}>Floor unavailable</strong><small className="perp-metric-caption">Campaign P&amp;L could not be reconstructed</small></div></td>;
   }
   return <td className="perp-campaign-col">
     <div className="perp-metric-stack">
-      <strong className={floor >= 0 ? "text-green" : "text-red"} title={RISK_TITLES.floor}>Floor: {signedMoney(floor)}{risk.campaignFloorPctOfAccount !== null ? ` · ${risk.campaignFloorPctOfAccount.toFixed(2)}% AV` : ""}</strong>
-      {risk.campaign.realizedPnl !== null && <small>Realized: {signedMoney(risk.campaign.realizedPnl)}</small>}
-      {risk.currentCampaignPnlAtMark !== null && <small>@ Mark: {signedMoney(risk.currentCampaignPnlAtMark)}</small>}
-      <small>Accounting only · not a risk state</small>
+      <strong className={`perp-metric-primary ${floor >= 0 ? "text-green" : "text-red"}`} title={RISK_TITLES.floor}>{signedMoney(floor)}{risk.campaignFloorPctOfAccount !== null ? ` · ${risk.campaignFloorPctOfAccount.toFixed(2)}% AV` : ""}</strong>
+      <small className="perp-metric-caption">Campaign floor</small>
+      {risk.campaign.realizedPnl !== null && <small className="perp-metric-line">Realized <strong>{signedMoney(risk.campaign.realizedPnl)}</strong></small>}
+      {risk.currentCampaignPnlAtMark !== null && <small className="perp-metric-line">@ Mark <strong>{signedMoney(risk.currentCampaignPnlAtMark)}</strong></small>}
     </div>
   </td>;
 }
@@ -380,7 +390,7 @@ function PerpsView({ data, status, error, refreshing, onRefresh, onConnect, onOp
     <div className="section-heading"><div><span className="eyebrow">OPEN POSITIONS</span><h2>Actual market facts and existing risk management</h2></div><Pill>{snapshot.positions.length} open</Pill></div>
     {snapshot.positions.length === 0 ? <div className="empty-state"><span className="eyebrow">NO OPEN PERP POSITIONS</span><h2>Hyperliquid returned no non-zero positions</h2><p>Account balances and open orders remain read-only facts; this view never substitutes examples.</p></div> : <>
     <div className="matrix-wrap">
-      <table className="matrix hyperliquid-positions"><thead><tr><th>Market</th><th>Size</th><SortableHeader label="Position Value" sortKey="value" activeKey={sortKey} direction={sortDirection} onSort={sort}/><th>Entry Price</th><th>Mark Price</th><PnlSortableHeader activeKey={sortKey} direction={sortDirection} onSort={sort}/><th>Liq. Price</th><th>Margin</th><th>Funding</th><th>TP/SL</th><SortableHeader label="Theme" sortKey="theme" activeKey={sortKey} direction={sortDirection} onSort={sort}/><SortableHeader label="Risk" sortKey="risk" activeKey={sortKey} direction={sortDirection} onSort={sort}/><th>Campaign</th></tr></thead><tbody>
+      <table className="matrix hyperliquid-positions"><thead><tr><th>Market</th><th>Size</th><SortableHeader label="Position Value" sortKey="value" activeKey={sortKey} direction={sortDirection} onSort={sort}/><th>Entry Price</th><th>Mark Price</th><PnlSortableHeader activeKey={sortKey} direction={sortDirection} onSort={sort}/><th>Liq. Price</th><th>Margin</th><th>Funding</th><th>TP/SL</th><SortableHeader label="Theme" sortKey="theme" activeKey={sortKey} direction={sortDirection} onSort={sort}/><SortableHeader label="Risk" sortKey="risk" activeKey={sortKey} direction={sortDirection} onSort={sort}/><th className="perp-campaign-head" title={RISK_TITLES.floor}>Campaign</th></tr></thead><tbody>
         {positions.map((position) => {
           const risk = risks.get(position.id)!;
           const theme = classifyPerpTheme(position.displaySymbol);
