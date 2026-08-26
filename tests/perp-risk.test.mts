@@ -1226,12 +1226,14 @@ test("Perps table preserves Hyperliquid column order and separated risk labels",
   assert.match(panel, /THEME_CRITICAL_LIMIT|highMaxPctOfAccount/);
   assert.match(panel, /Protected profit/);
   assert.match(panel, /Gross downside/);
-  assert.match(panel, /Campaign floor/);
+  assert.match(panel, /CAMPAIGN FLOOR/);
   assert.match(panel, /Remaining at stops/);
   assert.match(panel, /Protected profit exceeds modeled downside/);
   assert.match(panel, /sentenceCaseHeadline/);
   assert.match(panel, /resolvePerpPosturePositionPct/);
-  assert.match(panel, /Entry-basis downside uses max planned stop-path/);
+  assert.match(panel, /perp-conc-tooltip/);
+  assert.match(panel, /Loss from entry basis if all currently modeled stops/);
+  assert.match(panel, /Risk-to-stops, giveback and campaign accounting are distinct metrics/);
   assert.match(dashboard, /Profit locked/);
   assert.match(dashboard, /Max planned risk/);
   assert.match(dashboard, /PerpLiveRiskCell/);
@@ -1242,6 +1244,8 @@ test("Perps table preserves Hyperliquid column order and separated risk labels",
   assert.match(dashboard, /@ Mark/);
   assert.match(panel, /ENTRY-RISK STATUS/);
   assert.match(panel, /AV = account value/);
+  assert.doesNotMatch(panel, /Entry-basis loss at modeled stops, including adverse-path pending entries/);
+  assert.doesNotMatch(panel, /FULL = all live exposure has modeled stop coverage/);
   assert.doesNotMatch(dashboard, /Accounting only/);
   assert.doesNotMatch(panel, /ACCOUNT DOWNSIDE/);
   assert.doesNotMatch(dashboard, /Campaign worst case/);
