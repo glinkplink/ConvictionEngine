@@ -1279,19 +1279,24 @@ test("posture theme badge uses theme aggregate pct, not account pct", () => {
   assert.ok(total.riskPctOfAccount !== null && total.riskPctOfAccount > 11);
 });
 
-test("Perps table preserves Hyperliquid column order and separated risk labels", () => {
+test("Perps open positions use a two-tier strip and keep separated risk labels", () => {
   const dashboard = readFileSync(new URL("../components/Dashboard.tsx", import.meta.url), "utf8");
+  const positions = readFileSync(new URL("../components/PerpOpenPositions.tsx", import.meta.url), "utf8");
   const panel = readFileSync(new URL("../components/PerpRiskConcentration.tsx", import.meta.url), "utf8");
   const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
-  const headers = ["Market", "Size", "Position Value", "Entry Price", "Mark Price", "Liq. Price", "Margin", "Funding", "TP/SL", "Theme", "Risk", "Campaign"];
-  let cursor = 0;
-  for (const header of headers) {
-    const next = dashboard.indexOf(header, cursor);
-    assert.ok(next >= cursor, `${header} must appear in Hyperliquid column order`);
-    cursor = next + header.length;
+  const stripBlocks = ["Market", "Position", "Entry → mark", "P&L / ROE", "Leverage & liquidation", "Protection & payoff path", "Position risk", "Campaign"];
+  for (const block of stripBlocks) {
+    assert.ok(positions.includes(block), `${block} must appear in the Open Positions strip`);
   }
-  assert.match(dashboard, /Mark Price[\s\S]*PnlSortableHeader[\s\S]*Liq\. Price/);
-  assert.match(dashboard, />PNL \{arrow\("pnl"\)\}</);
+  assert.match(dashboard, /PerpOpenPositions/);
+  assert.doesNotMatch(dashboard, /hyperliquid-positions/);
+  assert.doesNotMatch(positions, /hyperliquid-positions/);
+  assert.match(positions, /perp-position-strip/);
+  assert.match(positions, /event\.key === "Enter" \|\| event\.key === " "/);
+  assert.match(positions, /No take-profit orders entered/);
+  assert.match(positions, /No stop orders entered/);
+  assert.match(positions, /formatStopAllocation/);
+  assert.match(dashboard, /Modeled stop allocation/);
   assert.match(panel, /RISK & CONCENTRATION/);
   assert.match(panel, /ENTRY-BASIS DOWNSIDE/);
   assert.match(panel, /EQUITY GIVEBACK/);
@@ -1328,22 +1333,19 @@ test("Perps table preserves Hyperliquid column order and separated risk labels",
   assert.match(panel, /maintenanceCoverage/);
   assert.match(panel, /availableAfterMaintenance/);
   assert.match(panel, /Risk-to-stops, giveback, collateral stress and campaign accounting are distinct metrics/);
-  assert.match(dashboard, /Profit locked/);
-  assert.match(dashboard, /Position risk/);
-  assert.match(dashboard, /classifyPerpPositionRisk/);
-  assert.match(dashboard, /positionRisk\.colorToken/);
-  assert.match(dashboard, /positionRisk\.description/);
+  assert.match(positions, /Profit locked/);
+  assert.match(positions, /Position risk/);
+  assert.match(positions, /classifyPerpPositionRisk/);
+  assert.match(positions, /positionRisk\.colorToken/);
+  assert.match(positions, /positionRisk\.description/);
   assert.match(dashboard, /Giveback risk/);
   assert.match(dashboard, /Giveback is mark-to-stop equity that could be surrendered/);
   assert.doesNotMatch(dashboard, /classifyPerpRisk\(/);
-  assert.match(dashboard, /PerpLiveRiskCell/);
   assert.match(dashboard, /buildPerpCollateralStressFromSnapshot/);
   assert.match(dashboard, /collateralStress=\{collateralStress\}/);
-  assert.match(dashboard, /PerpCampaignCell/);
-  assert.match(dashboard, /Giveback risk/);
-  assert.match(dashboard, /Pending adds/);
-  assert.match(dashboard, /Campaign floor/);
-  assert.match(dashboard, /@ Mark/);
+  assert.match(positions, /Pending adds/);
+  assert.match(positions, /"Floor"/);
+  assert.match(positions, /At mark/);
   assert.match(panel, /ENTRY-RISK STATUS/);
   assert.match(panel, /AV = account value/);
   assert.doesNotMatch(panel, /Entry-basis loss at modeled stops, including adverse-path pending entries/);
@@ -1357,19 +1359,26 @@ test("Perps table preserves Hyperliquid column order and separated risk labels",
   assert.doesNotMatch(dashboard, /Net downside/);
   assert.doesNotMatch(dashboard, /Overall risk/);
   assert.doesNotMatch(panel, /add now|Buy SOL|Long crypto/i);
-  assert.match(css, /\.hyperliquid-positions thead th\{[^}]*text-align:center/);
-  assert.match(css, /\.hyperliquid-positions thead \.table-sort\{[^}]*justify-content:center/);
-  assert.match(css, /\.hyperliquid-positions thead \.dual-table-sort\{[^}]*justify-content:center/);
+  assert.match(css, /\.perp-position-strip/);
+  assert.match(css, /\.perp-open-positions\{[^}]*--sans:var\(--font-geist-sans,Inter\)[^}]*--mono:var\(--font-geist-mono,ui-monospace\)/);
+  assert.match(css, /\.perp-strip-facts/);
+  assert.match(css, /\.perp-strip-manage/);
+  assert.match(css, /\.perp-order-chip/);
+  assert.match(css, /\.perp-order-line\{[^}]*align-items:start/);
+  assert.match(css, /grid-template-areas:"market position entry pnl lev"/);
+  assert.match(css, /@media\(min-width:1280px\)\{[\s\S]*?\.perp-strip-facts\{padding:2px 12px 1px 14px\}/);
+  assert.match(css, /@media\(max-width:1279px\)\{[\s\S]*?grid-template-areas:"market position" "entry pnl" "lev lev"/);
+  assert.match(css, /@media\(max-width:720px\)\{[\s\S]*?grid-template-areas:"market" "position" "entry" "pnl" "lev"/);
   assert.match(css, /\.perp-risk-concentration/);
   assert.match(css, /\.perp-conc-metric-strip/);
   assert.match(css, /\.perp-conc-second-row/);
   assert.match(css, /\.perp-conc-aam-metric/);
   assert.match(css, /\.perp-conc-aam-inline\{display:none\}/);
   assert.match(css, /@media\(max-width:1320px\)\{[\s\S]*?\.perp-conc-aam-metric\{display:none\}[\s\S]*?\.perp-conc-aam-inline\{display:block\}/);
-  assert.match(css, /\.perp-metric-stack/);
   assert.match(css, /\.pill-gold/);
   assert.match(css, /\.pill-orange/);
   assert.match(css, /\.pill-crimson/);
   assert.match(css, /\.perp-risk-assertive/);
   assert.match(css, /\.perp-risk-extreme/);
+  assert.doesNotMatch(css, /\.hyperliquid-positions\{min-width:1880px\}/);
 });
