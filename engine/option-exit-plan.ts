@@ -53,21 +53,23 @@ export type ExitTrigger = {
   label: string;
 };
 
+export type OptionExitContract = {
+  underlying: string;
+  optionType: "call" | "put" | null;
+  strike: number | null;
+  expiration: string | null;
+  contracts: number | null;
+  costBasis: number | null;
+  mark: number | null;
+  marketValue: number | null;
+  unrealizedPnl: number | null;
+  unrealizedPnlPct: number | null;
+};
+
 export type OptionExitPlanInput = {
   asOf: string;
 
-  position: {
-    underlying: string;
-    optionType: "call" | "put";
-    strike: number;
-    expiration: string;
-    contracts: number;
-    costBasis: number | null;
-    mark: number | null;
-    marketValue: number | null;
-    unrealizedPnl: number | null;
-    unrealizedPnlPct: number | null;
-  };
+  position: OptionExitContract;
 
   market: {
     underlyingPrice: number | null;
@@ -93,7 +95,7 @@ export type OptionExitPlanInput = {
 };
 
 export type OptionExitPlan = {
-  classification: OptionGeometryClassification;
+  classification: OptionGeometryClassification | null;
   status: OptionExitStatus;
   catalystTiming: CatalystTiming;
   preferredExitStart: string | null;
@@ -112,6 +114,37 @@ export type OptionExitPlan = {
 function parseDateOnly(iso: string): Date {
   const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
   return new Date(Date.UTC(y, m - 1, d));
+}
+
+function isDateOnly(value: string | null | undefined): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = parseDateOnly(value);
+  return Number.isFinite(date.getTime()) && toDateOnlyIso(date) === value;
+}
+
+function isTimestamp(value: string | null | undefined): value is string {
+  return typeof value === "string" && Number.isFinite(new Date(value).getTime());
+}
+
+function hasRequiredContractMetadata(
+  position: OptionExitContract,
+): position is OptionExitContract & {
+  optionType: "call" | "put";
+  strike: number;
+  expiration: string;
+  contracts: number;
+} {
+  return (
+    position.underlying.trim().length > 0
+    && (position.optionType === "call" || position.optionType === "put")
+    && typeof position.strike === "number"
+    && Number.isFinite(position.strike)
+    && position.strike > 0
+    && isDateOnly(position.expiration)
+    && typeof position.contracts === "number"
+    && Number.isFinite(position.contracts)
+    && position.contracts > 0
+  );
 }
 
 function addDays(date: Date, days: number): Date {
@@ -205,6 +238,7 @@ function computeCatalystTiming(
   const asOfDate = parseDateOnly(asOf);
   const expirationDate = parseDateOnly(expiration);
   const relevant = catalystDates
+    .filter(isDateOnly)
     .map((date) => parseDateOnly(date))
     .filter((date) => date.getTime() <= expirationDate.getTime());
   if (relevant.length === 0) return "AFTER_EXPIRY";
@@ -329,6 +363,8 @@ function buildTriggers(
     });
   }
 
+  if (thesisFailedFlag) return triggers;
+
   if (catalystTiming === "IN_WINDOW" || catalystTiming === "NEAR_EXPIRY") {
     triggers.push({ kind: "MONETIZE", label: "Stored catalyst date is inside or near the exit window — favor monetization on strength." });
   }
@@ -406,32 +442,45 @@ function buildReasons(
   return reasons;
 }
 
+function unavailablePlan(
+  input: OptionExitPlanInput,
+  optionData: OptionExitPlan["optionData"],
+  unavailableReason: string,
+): OptionExitPlan {
+  const dte = isDateOnly(input.asOf) && isDateOnly(input.position.expiration)
+    ? computeDte(input.asOf, input.position.expiration)
+    : 0;
+  return {
+    classification: null,
+    status: "REASSESS",
+    catalystTiming: "NONE",
+    preferredExitStart: null,
+    preferredExitEnd: null,
+    hardSellBy: null,
+    dte,
+    moneynessPct: null,
+    breakeven: null,
+    reasons: [unavailableReason],
+    triggers: [],
+    dataQuality: "INSUFFICIENT",
+    optionData,
+    unavailableReason,
+  };
+}
+
 export function evaluateOptionExitPlan(input: OptionExitPlanInput): OptionExitPlan {
   const optionData: OptionExitPlan["optionData"] = hasEnrichedGreeks(input.market) ? "ENRICHED" : "CORE_ONLY";
 
-  const missingCore =
+  const missingUnderlyingQuote =
     input.market.underlyingPrice == null
     || !Number.isFinite(input.market.underlyingPrice)
-    || input.position.strike == null
-    || !input.position.expiration;
+    || input.market.underlyingPrice <= 0
+    || !isTimestamp(input.market.underlyingPriceObservedAt)
+    || input.market.underlyingQuoteStatus === "UNAVAILABLE";
 
-  if (missingCore || input.market.underlyingQuoteStatus === "UNAVAILABLE") {
-    return {
-      classification: "OTM_CONVEX",
-      status: "REASSESS",
-      catalystTiming: "NONE",
-      preferredExitStart: null,
-      preferredExitEnd: null,
-      hardSellBy: null,
-      dte: input.position.expiration ? computeDte(input.asOf, input.position.expiration) : 0,
-      moneynessPct: null,
-      breakeven: null,
-      reasons: ["Exit plan unavailable — current underlying price missing."],
-      triggers: [],
-      dataQuality: "INSUFFICIENT",
-      optionData,
-      unavailableReason: "Exit plan unavailable — current underlying price missing",
-    };
+  if (missingUnderlyingQuote) return unavailablePlan(input, optionData, "Exit plan unavailable — current underlying quote missing.");
+  if (!isDateOnly(input.asOf) || !hasRequiredContractMetadata(input.position)) {
+    return unavailablePlan(input, optionData, "Exit plan unavailable — required contract metadata missing.");
   }
 
   const dataQuality: OptionExitPlan["dataQuality"] =
@@ -444,22 +493,7 @@ export function evaluateOptionExitPlan(input: OptionExitPlanInput): OptionExitPl
     input.market.underlyingPrice!,
   );
   if (moneynessPct === null) {
-    return {
-      classification: "OTM_CONVEX",
-      status: "REASSESS",
-      catalystTiming: "NONE",
-      preferredExitStart: null,
-      preferredExitEnd: null,
-      hardSellBy: null,
-      dte,
-      moneynessPct: null,
-      breakeven: null,
-      reasons: ["Exit plan unavailable — could not compute moneyness."],
-      triggers: [],
-      dataQuality: "INSUFFICIENT",
-      optionData,
-      unavailableReason: "Exit plan unavailable — current underlying price missing",
-    };
+    return unavailablePlan(input, optionData, "Exit plan unavailable — could not compute moneyness.");
   }
   const premiumPerShare = computePremiumPerShare(input.position.costBasis, input.position.contracts);
   const breakeven = computeBreakeven(input.position.optionType, input.position.strike, premiumPerShare);
@@ -499,7 +533,8 @@ export function evaluateOptionExitPlan(input: OptionExitPlanInput): OptionExitPl
   };
 }
 
-export function classificationDisplayLabel(classification: OptionGeometryClassification): string {
+export function classificationDisplayLabel(classification: OptionGeometryClassification | null): string | null {
+  if (classification === null) return null;
   switch (classification) {
     case "DEEP_ITM_LEAP": return "DEEP ITM LEAP";
     case "ITM_HIGH_DELTA_PROXY": return "ITM HIGH DELTA PROXY";

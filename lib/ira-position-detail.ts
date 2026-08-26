@@ -193,7 +193,7 @@ export async function buildIraPositionDetail(
   }
 
   let optionExitPlan: OptionExitPlan | null = null;
-  if (isOption && position.strike != null && position.expiration && position.optionType) {
+  if (isOption) {
     optionExitPlan = evaluateOptionExitPlan({
       asOf: new Date().toISOString().slice(0, 10),
       position: {
