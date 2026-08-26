@@ -45,10 +45,6 @@ function avPct(value: number | null | undefined, digits = 1) {
   return value === null || value === undefined || !Number.isFinite(value) ? "—" : `${value.toFixed(digits)}% AV`;
 }
 
-function coverageSecondaryLabel(label: string) {
-  return label.endsWith("×") ? `${label} maintenance coverage` : label;
-}
-
 function riskTone(state: PerpRiskState) {
   return state === "NORMAL" ? "green" : state === "ELEVATED" ? "amber" : "red";
 }
@@ -114,6 +110,8 @@ function StripMetric({
   label,
   tooltip,
   primary,
+  primarySuffix,
+  secondaryLabel,
   secondary,
   tertiary,
   tertiaryClassName,
@@ -128,6 +126,8 @@ function StripMetric({
   label: string;
   tooltip: string;
   primary: string;
+  primarySuffix?: string;
+  secondaryLabel?: string;
   secondary?: ReactNode;
   tertiary?: ReactNode;
   tertiaryClassName?: string;
@@ -140,11 +140,13 @@ function StripMetric({
   banner?: string | null;
 }) {
   return <div className={`perp-conc-strip-metric ${emphasis ? "is-emphasis" : ""} ${className ?? ""}`.trim()}>
-    <PerpConcLabel tooltip={tooltip}>{label}</PerpConcLabel>
-    <strong>{primary}</strong>
-    {secondary && <b>{secondary}</b>}
+    <div className="perp-conc-metric-heading">
+      <PerpConcLabel tooltip={tooltip}>{label}</PerpConcLabel>
+      {state && <span className={`pill pill-${riskTone(state)}`}>{state}</span>}
+    </div>
+    <strong>{primary}{primarySuffix && <small>{primarySuffix}</small>}</strong>
+    {secondary && <b>{secondaryLabel && <span>{secondaryLabel}</span>}{secondary}</b>}
     {tertiary && <small className={tertiaryClassName}>{tertiary}</small>}
-    {state && <span className={`pill pill-${riskTone(state)}`}>{state}</span>}
     {barPct !== undefined && barTone && <PerpConcBar fillPct={barPct ?? 0} tone={barTone} />}
     {unavailable && <small className="perp-conc-live-metric-unavailable">Incomplete model</small>}
     {banner && <p className="perp-conc-collateral-banner">{banner}</p>}
@@ -206,7 +208,8 @@ export function PerpRiskConcentration({ risk, collateralStress }: { risk: PerpPo
   return <section className="perp-risk-concentration">
     <header className="perp-conc-header">
       <div>
-        <span className="eyebrow">RISK & CONCENTRATION</span>
+        <span className="eyebrow">PERPETUALS</span>
+        <h2>Risk &amp; Concentration</h2>
         <p>Modeled from active stops and adverse-path resting entries</p>
       </div>
       <span className={`pill ${modelExact && givebackExact ? "pill-cyan" : "pill-amber"}`}>
@@ -219,8 +222,10 @@ export function PerpRiskConcentration({ risk, collateralStress }: { risk: PerpPo
       <StripMetric
         label="ENTRY-BASIS DOWNSIDE"
         tooltip={TOOLTIPS.entryBasisDownside}
-        primary={downside === null ? "unavailable" : moneyPrecise(downside)}
-        secondary={downsidePct !== null ? `${downsidePct.toFixed(2)}% AV` : null}
+        primary={downsidePct === null ? "unavailable" : downsidePct.toFixed(2)}
+        primarySuffix={downsidePct === null ? undefined : "% AV"}
+        secondaryLabel="Modeled downside"
+        secondary={downside !== null ? moneyPrecise(downside) : null}
         state={modelExact ? risk.accountRiskState : null}
         barPct={downsidePct}
         barTone="red"
@@ -229,8 +234,10 @@ export function PerpRiskConcentration({ risk, collateralStress }: { risk: PerpPo
       <StripMetric
         label="EQUITY GIVEBACK"
         tooltip={TOOLTIPS.equityGiveback}
-        primary={giveback === null ? "unavailable" : moneyPrecise(giveback)}
-        secondary={givebackPct !== null ? `${givebackPct.toFixed(2)}% AV` : null}
+        primary={givebackPct === null ? "unavailable" : givebackPct.toFixed(2)}
+        primarySuffix={givebackPct === null ? undefined : "% AV"}
+        secondaryLabel="From current equity"
+        secondary={giveback !== null ? moneyPrecise(giveback) : null}
         barPct={givebackPct}
         barTone="amber"
         unavailable={!givebackExact}
@@ -239,14 +246,17 @@ export function PerpRiskConcentration({ risk, collateralStress }: { risk: PerpPo
         label="COLLATERAL STRESS"
         tooltip={TOOLTIPS.collateralStress}
         primary={collateralSupported ? formatUnifiedAccountRatioPct(collateralStress.unifiedAccountRatio) : "unavailable"}
+        secondaryLabel="Maintenance coverage"
         secondary={collateralSupported
-          ? <PerpConcLabel tooltip={TOOLTIPS.maintenanceCoverage}>{coverageSecondaryLabel(collateralStress.maintenanceCoverageLabel)}</PerpConcLabel>
+          ? <PerpConcLabel tooltip={TOOLTIPS.maintenanceCoverage}>{collateralStress.maintenanceCoverageLabel}</PerpConcLabel>
           : collateralStress.unsupportedReason}
         tertiary={collateralSupported && collateralStress.availableAfterMaintenance !== null
           ? <PerpConcLabel tooltip={TOOLTIPS.availableAfterMaintenance}>{`${moneyPrecise(collateralStress.availableAfterMaintenance)} available after maintenance`}</PerpConcLabel>
           : null}
         tertiaryClassName="perp-conc-aam-inline"
         state={collateralSupported ? collateralState : null}
+        barPct={collateralStress.unifiedAccountRatio === null ? null : collateralStress.unifiedAccountRatio * 100}
+        barTone={collateralState ? riskTone(collateralState) : "slate"}
         emphasis={collateralEmphasis}
         className="perp-conc-collateral-metric"
         banner={collateralEmphasis && collateralState ? `COLLATERAL STRESS — ${collateralState}` : null}
@@ -265,6 +275,10 @@ export function PerpRiskConcentration({ risk, collateralStress }: { risk: PerpPo
           <PerpConcLabel tooltip={TOOLTIPS.stopProtection}>STOP PROTECTION</PerpConcLabel>
           <span className={`pill pill-${protectionTone(risk.bookProtection)}`}>{risk.bookProtection}</span>
         </div>
+        <div className="perp-conc-protection-answer">
+          <strong className={protectionEdge == null ? undefined : protectionEdge >= 0 ? "text-green" : "text-red"}>{protectionEdge == null ? "unavailable" : signedMoney(protectionEdge)}</strong>
+          <span>remaining exposure if active stops fill</span>
+        </div>
         <div className="perp-conc-formula">
           <div><span>Protected profit</span><strong className={protectedProfit ? "text-green" : undefined}>{protectedProfit === null ? "unavailable" : signedMoney(protectedProfit)}</strong></div>
           <i>—</i>
@@ -278,17 +292,17 @@ export function PerpRiskConcentration({ risk, collateralStress }: { risk: PerpPo
         </p>}
       </article>
 
-      <article className="perp-conc-action">
+      <article className={`perp-conc-action tone-${riskTone(risk.posture.state)}`}>
         <div className="perp-conc-label">
           <span>ACTION REQUIRED</span>
           <span className={`pill pill-${riskTone(risk.posture.state)}`}>{risk.posture.state}</span>
         </div>
-        <strong className={`perp-conc-headline text-${risk.posture.state === "NORMAL" ? "green" : "amber"}`}>{headline}</strong>
+        <strong className={`perp-conc-headline text-${riskTone(risk.posture.state)}`}>{headline}</strong>
         <p>{risk.posture.summary}</p>
         <div className="perp-conc-tags">
-          {risk.posture.symbol && <span className="perp-conc-tag alert"><small>POSITION</small><b>{risk.posture.symbol} · {avPct(positionPct)}</b></span>}
-          {actionTheme && <span className="perp-conc-tag alert"><small>THEME</small><b>{actionTheme.toUpperCase()} · {avPct(themePct)}</b></span>}
-          <span className={`perp-conc-tag ${risk.accountRiskState === "CRITICAL" ? "alert" : "ok"}`}>{bookTag}</span>
+          {risk.posture.symbol && <span className={`perp-conc-tag tone-${riskTone(risk.posture.state)}`}><small>POSITION</small><b>{risk.posture.symbol} · {avPct(positionPct)}</b></span>}
+          {actionTheme && <span className={`perp-conc-tag tone-${riskTone(risk.posture.state)}`}><small>THEME</small><b>{actionTheme.toUpperCase()} · {avPct(themePct)}</b></span>}
+          <span className={`perp-conc-tag tone-${risk.accountRiskState === "CRITICAL" ? "red" : "green"}`}><small>BOOK</small><b>{bookTag.replace("BOOK ", "")}</b></span>
         </div>
       </article>
     </div>
@@ -298,8 +312,8 @@ export function PerpRiskConcentration({ risk, collateralStress }: { risk: PerpPo
       <strong className={campaignFloor == null ? undefined : campaignFloor >= 0 ? "text-green" : "text-red"}>{campaignFloor == null ? "unavailable" : signedMoney(campaignFloor)}</strong>
     </div>
 
-    <div className="perp-conc-themes">
-      <div className="perp-conc-themes-heading"><span className="eyebrow">THEME RISK</span><small>Risk-to-stops <i>•</i> Giveback <i>•</i> Notional</small></div>
+    <details className="perp-conc-themes">
+      <summary className="perp-conc-themes-heading"><span className="eyebrow">THEME RISK DETAIL</span><small>Risk-to-stops <i>•</i> Giveback <i>•</i> Notional <b aria-hidden="true">＋</b></small></summary>
       {themeRows.length === 0 ? <p className="perp-conc-empty">No open theme exposure.</p> : <div className="matrix-wrap"><table className="matrix perp-conc-table"><colgroup><col className="perp-conc-theme-column"/><col className="perp-conc-risk-column"/><col className="perp-conc-giveback-column"/><col className="perp-conc-notional-column"/><col className="perp-conc-status-column"/><col className="perp-conc-position-column"/></colgroup><thead><tr><th>THEME</th><th><PerpConcLabel tooltip={TOOLTIPS.riskToStops}>RISK TO STOPS</PerpConcLabel></th><th><PerpConcLabel tooltip={TOOLTIPS.giveback}>GIVEBACK</PerpConcLabel></th><th><PerpConcLabel tooltip={TOOLTIPS.notional}>NOTIONAL</PerpConcLabel></th><th><PerpConcLabel tooltip={TOOLTIPS.entryRiskStatus}>ENTRY-RISK STATUS</PerpConcLabel></th><th>POSITION</th></tr></thead><tbody>
         {themeRows.map((row) => {
           const fill = row.riskPct == null ? 0 : (row.riskPct / THEME_CRITICAL_LIMIT) * 100;
@@ -317,7 +331,7 @@ export function PerpRiskConcentration({ risk, collateralStress }: { risk: PerpPo
           </tr>;
         })}
       </tbody></table></div>}
-    </div>
+    </details>
     <small className="perp-conc-note"><span aria-hidden="true">ⓘ</span> AV = account value. Risk-to-stops, giveback, collateral stress and campaign accounting are distinct metrics.</small>
   </section>;
 }

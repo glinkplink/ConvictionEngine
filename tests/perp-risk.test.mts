@@ -1297,7 +1297,7 @@ test("Perps open positions use a two-tier strip and keep separated risk labels",
   assert.match(positions, /No stop orders entered/);
   assert.match(positions, /formatStopAllocation/);
   assert.match(dashboard, /Modeled stop allocation/);
-  assert.match(panel, /RISK & CONCENTRATION/);
+  assert.match(panel, /Risk &amp; Concentration/);
   assert.match(panel, /ENTRY-BASIS DOWNSIDE/);
   assert.match(panel, /EQUITY GIVEBACK/);
   assert.match(panel, /COLLATERAL STRESS/);
@@ -1327,8 +1327,7 @@ test("Perps open positions use a two-tier strip and keep separated risk labels",
   assert.match(panel, /Hyperliquid Unified Account Ratio/);
   assert.match(panel, /Available cross-margin collateral divided by cross maintenance requirement/);
   assert.match(panel, /This does not include CE's modeled stop-path risk/);
-  assert.match(panel, /coverageSecondaryLabel/);
-  assert.doesNotMatch(panel, /maintenanceCoverageLabel\} maintenance coverage/);
+  assert.match(panel, /maintenanceCoverageLabel/);
   assert.match(panel, /collateralStress/);
   assert.match(panel, /maintenanceCoverage/);
   assert.match(panel, /availableAfterMaintenance/);
@@ -1372,9 +1371,13 @@ test("Perps open positions use a two-tier strip and keep separated risk labels",
   assert.match(css, /\.perp-risk-concentration/);
   assert.match(css, /\.perp-conc-metric-strip/);
   assert.match(css, /\.perp-conc-second-row/);
-  assert.match(css, /\.perp-conc-aam-metric/);
+  assert.match(panel, /perp-conc-aam-metric/);
   assert.match(css, /\.perp-conc-aam-inline\{display:none\}/);
-  assert.match(css, /@media\(max-width:1320px\)\{[\s\S]*?\.perp-conc-aam-metric\{display:none\}[\s\S]*?\.perp-conc-aam-inline\{display:block\}/);
+  assert.match(css, /grid-template-columns:minmax\(0,1\.6fr\) minmax\(340px,1fr\)/);
+  assert.match(css, /@media\(max-width:1100px\)\{\.perp-conc-metric-strip\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)\}\.perp-conc-second-row\{grid-template-columns:1fr\}/);
+  assert.match(css, /@media\(max-width:520px\)[\s\S]*?\.perp-conc-metric-strip\{grid-template-columns:1fr\}/);
+  assert.match(panel, /perp-conc-protection-answer/);
+  assert.match(panel, /THEME RISK DETAIL/);
   assert.match(css, /\.pill-gold/);
   assert.match(css, /\.pill-orange/);
   assert.match(css, /\.pill-crimson/);
