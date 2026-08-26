@@ -135,5 +135,22 @@ append-only collector can retain their history without changing
   positions, because the page is an open-position risk surface rather than an
   order-entry blotter.
 - Fills are useful recent context, not a rebuilt accounting or tax-lot engine.
-- No trade recommendation, position sizing, stress scenario, or action state
-  is generated from this integration.
+- No trade recommendation, position sizing, or CE action state is generated
+  from this integration. Unified-account collateral stress (UAR) is computed
+  separately for display; see below.
+
+## Collateral stress (Unified Account Ratio)
+
+For unified / portfolio-margin accounts, the Perps **Risk & Concentration** panel
+computes **Collateral Stress** separately from CE stop-path risk:
+
+```
+availableCollateral = spotTotal(token) - isolatedMarginUsed(token)
+tokenUAR            = crossMaintenanceMarginUsed(token) / availableCollateral
+account UAR         = max(tokenUAR across collateral tokens)
+```
+
+`crossMaintenanceMarginUsed` is aggregated across all perp DEXes sharing unified
+collateral (`overview.maintenanceMarginUsed`). The current snapshot builder is
+USDC-only; AAM uses `tokenToAvailableAfterMaintenance`, not `withdrawable`.
+Collateral stress does not override CE posture logic.

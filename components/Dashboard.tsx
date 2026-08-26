@@ -19,6 +19,7 @@ import { evaluateRetainedObservationStatus, effectiveExpiryAt } from "@/engine/e
 import type { HyperliquidApiResponse, HyperliquidPosition } from "@/data/hyperliquid";
 import { PerpRiskConcentration } from "@/components/PerpRiskConcentration";
 import { PerpsPerformanceSummary } from "@/components/PerpsPerformanceSummary";
+import { buildPerpCollateralStressFromSnapshot } from "@/engine/perp-collateral-stress";
 import { calculatePerpPortfolioRisk, calculatePerpPositionRisk, classifyPerpRisk, classifyPerpTheme, formatStopAllocation, sortPerpPositions, totalDisplayedNotional, type PerpPositionRisk, type PerpRiskState, type PerpSortDirection, type PerpSortKey } from "@/engine/perp-risk";
 
 import { FinraMonthlyReview } from "@/components/FinraMonthlyReview";
@@ -374,6 +375,7 @@ function PerpsView({ data, status, error, refreshing, onRefresh, onConnect, onOp
   const accountEquityById = new Map(accountSummaries.map((summary) => [summary.accountId, summary.accountValue]));
   const risks = new Map(snapshot.positions.map((position) => [position.id, calculatePerpPositionRisk(position, accountEquityById.get(position.accountId) ?? null)]));
   const portfolioRisk = calculatePerpPortfolioRisk(snapshot.positions, snapshot.overview.accountValue, accountEquityById);
+  const collateralStress = buildPerpCollateralStressFromSnapshot(snapshot);
   const positions = sortPerpPositions(snapshot.positions, risks, sortKey, sortDirection);
   const displayedNotional = totalDisplayedNotional(snapshot.positions);
   const sort = (key: PerpSortKey) => {
@@ -413,7 +415,7 @@ function PerpsView({ data, status, error, refreshing, onRefresh, onConnect, onOp
         })}
       </tbody></table>
     </div>
-      <PerpRiskConcentration risk={portfolioRisk} />
+      <PerpRiskConcentration risk={portfolioRisk} collateralStress={collateralStress} />
     </>}
     <div className="section-heading"><div><span className="eyebrow">ACCOUNT BREAKDOWN</span><h2>USDC equity and perp positions by account</h2></div><span>Builder DEX cash and non-USDC spot tokens are excluded.</span></div>
     <div className="matrix-wrap"><table className="matrix compact-matrix"><thead><tr><th>Account</th><th>Account value</th><th>USDC</th><th>Available</th><th>Notional</th><th>Maintenance margin</th><th>Open positions</th><th>Perp day P/L</th></tr></thead><tbody>{accountSummaries.map((summary) => { const account = snapshot.accounts.find((item) => item.id === summary.accountId); return <tr key={summary.accountId}><td>{account?.name ?? account?.address ?? summary.accountId}</td><td>{money(summary.accountValue)}</td><td>{money(summary.usdcBalance)}</td><td>{summary.availableBalance == null ? "—" : money(summary.availableBalance)}</td><td>{money(summary.totalNotional)}</td><td>{money(summary.maintenanceMarginUsed)}</td><td>{summary.openPositions}</td><td>{money(snapshot.histories[summary.accountId]?.perpDayPnl)}</td></tr>; })}</tbody></table></div>
