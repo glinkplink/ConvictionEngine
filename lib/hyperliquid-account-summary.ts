@@ -1,5 +1,7 @@
 import type { HyperliquidAbstractionMode, HyperliquidAccountSummary } from "@/data/hyperliquid";
 
+export const USDC_AVAILABLE_AFTER_MAINTENANCE_SOURCE = "spotClearinghouseState.tokenToAvailableAfterMaintenance.USDC";
+
 const SHARED_COLLATERAL_MODES = new Set<HyperliquidAbstractionMode>(["unifiedAccount", "portfolioMargin"]);
 
 export function normalizeAbstractionMode(value: unknown): HyperliquidAbstractionMode {
@@ -92,7 +94,7 @@ export function resolveHyperliquidAccountSummary({
       accountValue: dayAccountValue - stakedUsd,
       usdcBalance: usdcTotal,
       availableBalance,
-      availableBalanceSource: availableAfterMaintenance === null && usdcTotal !== 0 ? null : "spotClearinghouseState.tokenToAvailableAfterMaintenance.USDC",
+      availableBalanceSource: availableAfterMaintenance === null && usdcTotal !== 0 ? null : USDC_AVAILABLE_AFTER_MAINTENANCE_SOURCE,
       totalNotional,
       totalMarginUsed,
       maintenanceMarginUsed,
