@@ -1232,6 +1232,7 @@ test("Perps table preserves Hyperliquid column order and separated risk labels",
   assert.match(panel, /sentenceCaseHeadline/);
   assert.match(panel, /resolvePerpPosturePositionPct/);
   assert.match(panel, /perp-conc-tooltip/);
+  assert.match(panel, /aria-describedby=\{tooltipId\}/);
   assert.match(panel, /Loss from entry basis if all currently modeled stops/);
   assert.match(panel, /Risk-to-stops, giveback and campaign accounting are distinct metrics/);
   assert.match(dashboard, /Profit locked/);

@@ -89,7 +89,7 @@ function PerpConcLabel({ children, tooltip }: { children: string; tooltip?: stri
       type="button"
       className="perp-conc-tooltip-trigger"
       aria-label={`About ${children}`}
-      aria-describedby={open ? tooltipId : undefined}
+      aria-describedby={tooltipId}
       aria-expanded={open}
       onClick={() => setOpen((value) => !value)}
     >
