@@ -431,14 +431,14 @@ Maximum values for **entry-attempt risk** and **campaign risk** remain **OPEN PO
 
 Operating Model research ranges (10–15% strategic leader, 2–7% satellite, 35–50% correlated-cluster) are explicitly **not personalized capital policy** and are **not** adopted as perp limits.
 
-Live position / book monitoring thresholds are adopted separately in **§15A** under policy version `ce-perps-live-risk-v1`. That version does **not** rewrite historical `ce-perps-v1` trade reviews or replays.
+Live position / book monitoring thresholds are adopted separately in **§15A**. They were introduced under `ce-perps-live-risk-v1` and are currently governed by `ce-perps-live-risk-v3`; neither version rewrites historical `ce-perps-v1` trade reviews or replays.
 
 ---
 
-## 15A. Adopted live position and book risk policy (`ce-perps-live-risk-v1`)
+## 15A. Adopted live position and book risk policy (`ce-perps-live-risk-v3`)
 
 **Adopted:** 2026-08-24
-**Policy version:** `ce-perps-live-risk-v1`
+**Policy version:** `ce-perps-live-risk-v3` (originally adopted as `ce-perps-live-risk-v1`)
 **Scope:** Current live-position risk, current book downside at stops, correlated theme concentration, and deterministic risk-posture labels on the Perps risk surface.
 
 This section does **not** resolve entry-attempt sizing (OPQ-1), campaign-risk caps (OPQ-2), macro→risk mapping (OPQ-12), or ADD NOW veto wiring beyond naming measurable live-risk facts. Historical reviews/replays produced under `ce-perps-v1` / `ce-perps-v1-open-policy` must continue to treat those as `POLICY OPEN` unless recomputed under a later strategy version.
@@ -449,15 +449,18 @@ These answers must remain distinct:
 
 | Object | Question |
 |---|---|
-| **Gross downside / downside at stops** | How much can the whole book lose at active stops? |
-| **Protected / locked profit** | How much positive stop-book P&L is already defined? |
-| **Modeled stop-book outcome** | Sum of `netPnlAtStops` when the stop book is fully covered and exactly calculable |
-| **Account risk** | Severity of aggregate defined book downside only |
-| **Position concentration** | Worst single-position defined downside vs single-position thresholds |
-| **Theme concentration** | Worst recognized correlated-theme defined downside vs theme thresholds |
+| **Gross downside / max planned stop-path P&L** | What terminal P&L does the live book have at active stops and pending adverse-path adds, measured from the open exposure's entry basis and pending-entry limit prices? Excludes already-realized campaign P&L. |
+| **Protected / locked profit** | How much positive remaining stop-path P&L is already defined on open exposure? |
+| **Remaining at stops** | Protected profit minus gross stop-path downside |
+| **Campaign floor** | Sum of `netPnlAtStops` (realized campaign P&L + remaining modeled stop P&L) when every campaign is reconstructable and the stop book is exactly calculable |
+| **Account risk** | Severity of aggregate defined stop-path downside only |
+| **Position concentration** | Worst single-position defined stop-path downside vs single-position thresholds |
+| **Theme concentration** | Worst recognized correlated-theme defined stop-path downside vs theme thresholds |
 | **Risk posture** | Deterministic suggested action from the facts above |
 
-Protected profit and a positive modeled stop-book outcome **do not** erase account, position, or theme concentration severity. Gross downside remains gross.
+Protected profit, a positive remaining-at-stops result, and a still-profitable campaign floor **do not** erase account, position, or theme concentration severity. Defined stop-path downside remains gross. Realized campaign losses are historical accounting; they must not be added back into current live book downside.
+
+Live monitoring policy version `ce-perps-live-risk-v3` (2026-08-26) makes this split explicit. Percentage thresholds in this section are unchanged.
 
 ### Single-position thresholds (unchanged)
 
@@ -511,15 +514,26 @@ No special relaxed metals theme threshold in this version. Metals already receiv
 
 Material unclassified downside prevents claiming that theme concentration is fully known and blocks `RISK CAPACITY AVAILABLE`. Zero-risk / protected-profit unclassified artifacts do not poison coverage.
 
-### Modeled stop-book outcome
+### Campaign floor versus stop-path downside
 
 When every relevant live position is fully covered and stop outcomes are exactly calculable:
 
 ```text
-modeledStopBookPnl = sum(netPnlAtStops)
+riskDollars = sum(max(0, -maxPlannedRiskPnl))
 ```
 
-Otherwise show unavailable. Do not manufacture a floor from partial data. Fees, future funding, slippage, gaps, and execution differences remain excluded/unknown.
+That sum is current defined book downside at stops, measured from entry basis. It excludes realized campaign P&L. Mark-to-stop equity giveback is a separate diagnostic and must not be substituted for it.
+
+Campaign floor is separate historical accounting. It is available only when every open campaign is reconstructable **and** the stop book is exactly calculable:
+
+```text
+modeledStopBookPnl = sum(netPnlAtStops)
+netPnlAtStops = realizedCampaignPnl + remainingModeledStopPnl
+```
+
+Otherwise show campaign floor as unavailable. Do not manufacture a floor from partial data. Do not use campaign floor as live book downside. Fees, future funding, slippage, gaps, and execution differences remain excluded/unknown.
+
+Campaign floor is an accounting fact only. It must not receive a live-risk state, a campaign-risk threshold, or an action until a versioned resolution of OPQ-2 explicitly adopts one.
 
 ### Deterministic risk posture (not a market signal)
 
@@ -864,6 +878,7 @@ Changelog for this version:
 |---|---|
 | 2026-08-22 | Initial Canon. Encodes aggressive tactical compounding policy; leaves numeric risk/structure thresholds open. |
 | 2026-08-24 | Adopted live position/book/theme risk monitoring as `ce-perps-live-risk-v1` (§15A). Does not change historical `ce-perps-v1` review grading of still-open entry/campaign OPQs. |
+| 2026-08-26 | Live-risk `ce-perps-live-risk-v3`: book/position/theme severity uses max planned stop-path downside, measured from entry basis. Campaign floor remains realized + remaining stop P&L and is not live book downside. Threshold percentages unchanged. |
 
 ---
 
@@ -907,7 +922,7 @@ Do not resolve these by importing generic best practices. Each needs an explicit
 
 ### OPQ-3 — Maximum total book risk
 
-**Partial adoption (2026-08-24):** Live monitoring severity for aggregate defined downside uses §15A (`NORMAL ≤10%`, `ELEVATED ≤15%`, `HIGH ≤25%`, `CRITICAL >25%`) under `ce-perps-live-risk-v1`.
+**Partial adoption (2026-08-24):** Live monitoring severity for aggregate defined downside uses §15A (`NORMAL ≤10%`, `ELEVATED ≤15%`, `HIGH ≤25%`, `CRITICAL >25%`), originally under `ce-perps-live-risk-v1` and currently under `ce-perps-live-risk-v3`.
 **Still open:** Whether those same caps hard-block `ADD NOW` / entry sizing, and how campaign-level book risk interacts with live position risk.
 **Controls:** `HOLD / ADD BLOCKED` versus `ADD NOW` when several campaigns are live.  
 **Plausible remaining options:** (a) monitoring-only labels until entry engine exists; (b) hard veto at CRITICAL; (c) hard veto at HIGH.

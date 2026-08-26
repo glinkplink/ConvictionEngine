@@ -304,7 +304,9 @@ test("realized partial profit is included once with a pending add and eventual c
 
   assert.equal(risk.campaign.realizedPnl, 30);
   assert.equal(risk.expectedStopPnl, -170);
+  assert.equal(risk.maxPlannedRiskPnl, -170);
   assert.equal(risk.netPnlAtStops, -140);
+  assert.equal(risk.riskDollars, 170);
   assert.equal(risk.currentCampaignPnlAtMark, 100);
   assert.equal(risk.givebackFromMark, -240);
 });
@@ -515,9 +517,199 @@ test("net-at-stops excludes funding so a sign flip cannot change stop simulation
 });
 
 test("live risk policy version is explicit and aggregate high max is 25", () => {
-  assert.equal(CE_PERP_LIVE_RISK_POLICY_VERSION, "ce-perps-live-risk-v2");
+  assert.equal(CE_PERP_LIVE_RISK_POLICY_VERSION, "ce-perps-live-risk-v3");
   assert.equal(CE_PERP_RISK_POLICY.aggregate.highMaxPctOfAccount, 25);
   assert.equal(CE_PERP_RISK_POLICY.theme.highMaxPctOfAccount, 12);
+});
+
+test("realized campaign losses are excluded from current stop-path downside", () => {
+  const accountValue = 269.13;
+  const item = position({
+    id: "SILVER:master", displaySymbol: "SILVER", marketId: "SILVER", coin: "SILVER",
+    size: 1, entryPrice: 100, markPrice: 100.63, positionValue: 100.63, unrealizedPnl: 0.63,
+    historicalFills: [
+      fill("entry", "BUY", 2, 0, 0, "2026-08-21T15:00:00.000Z"),
+      fill("partial", "SELL", 1, 2, -9.48, "2026-08-25T02:12:00.000Z"),
+    ],
+    orders: [stop("core", 88.73, 1, "SELL", "SILVER", true)],
+  });
+  const risk = calculatePerpPositionRisk(item, accountValue);
+
+  assert.equal(risk.campaign.realizedPnl, -9.48);
+  assert.ok(Math.abs(risk.expectedStopPnl! - (-11.27)) < 1e-9);
+  assert.ok(Math.abs(risk.maxPlannedRiskPnl! - (-11.27)) < 1e-9);
+  assert.ok(Math.abs(risk.currentOpenRiskPnl! - (-11.27)) < 1e-9);
+  assert.equal(risk.pendingIncrementalRiskPnl, 0);
+  assert.ok(Math.abs(risk.netPnlAtStops! - (-20.75)) < 1e-9);
+  assert.ok(Math.abs(risk.currentCampaignPnlAtMark! - (-8.85)) < 1e-9);
+  assert.ok(Math.abs(risk.givebackFromMark! - (-11.90)) < 1e-9);
+  assert.ok(Math.abs(risk.riskDollars! - 11.27) < 1e-9);
+  assert.ok(risk.riskPctOfAccount! > 4.1 && risk.riskPctOfAccount! < 4.3);
+  assert.ok(Math.abs(risk.campaignFloorPctOfAccount! - (-7.71)) < 0.01);
+  assert.equal(classifyPerpRisk(risk, "Metals"), "HIGH");
+});
+
+test("realized campaign gains do not erase current stop-path downside", () => {
+  const item = position({
+    size: 1, entryPrice: 100, markPrice: 103, positionValue: 103, unrealizedPnl: 3,
+    historicalFills: [
+      fill("entry", "BUY", 2, 0, 0, "2026-08-21T15:00:00.000Z"),
+      fill("partial", "SELL", 1, 2, 15, "2026-08-25T02:12:00.000Z"),
+    ],
+    orders: [stop("core", 90, 1)],
+  });
+  const risk = calculatePerpPositionRisk(item, 1_000);
+
+  assert.equal(risk.campaign.realizedPnl, 15);
+  assert.equal(risk.maxPlannedRiskPnl, -10);
+  assert.equal(risk.currentOpenRiskPnl, -10);
+  assert.equal(risk.pendingIncrementalRiskPnl, 0);
+  assert.equal(risk.riskDollars, 10);
+  assert.equal(risk.netPnlAtStops, 5);
+  assert.equal(risk.currentCampaignPnlAtMark, 18);
+  assert.equal(risk.givebackFromMark, -13);
+  assert.equal(risk.outcome, "DOWNSIDE");
+  assert.equal(classifyPerpRisk(risk, "Crypto"), "NORMAL");
+});
+
+test("pending adds contribute incremental stop-path downside without changing realized campaign P&L", () => {
+  const historicalFills = [
+    fill("entry", "BUY", 12, 0, 0, "2026-08-24T10:00:00.000Z"),
+    fill("partial", "SELL", 2, 12, -5, "2026-08-24T11:00:00.000Z"),
+  ];
+  const shared = {
+    size: 10, entryPrice: 100, markPrice: 110, historicalFills,
+  };
+  const withAdd = calculatePerpPositionRisk(position({
+    ...shared,
+    orders: [entry("add", 90, 5), stop("core", 80, 100, "SELL", "SOL", true)],
+  }), 1_000);
+  const withoutAdd = calculatePerpPositionRisk(position({
+    ...shared,
+    orders: [stop("core", 80, 100, "SELL", "SOL", true)],
+  }), 1_000);
+
+  assert.equal(withAdd.campaign.realizedPnl, -5);
+  assert.equal(withoutAdd.campaign.realizedPnl, -5);
+  assert.equal(withoutAdd.currentOpenRiskPnl, -200);
+  assert.equal(withoutAdd.maxPlannedRiskPnl, -200);
+  assert.equal(withoutAdd.pendingIncrementalRiskPnl, 0);
+  assert.equal(withoutAdd.riskDollars, 200);
+  assert.equal(withoutAdd.netPnlAtStops, -205);
+  assert.equal(withAdd.currentOpenRiskPnl, -200);
+  assert.ok(Math.abs(withAdd.maxPlannedRiskPnl! - (-250)) < 1e-9);
+  assert.ok(Math.abs(withAdd.pendingIncrementalRiskPnl! - (-50)) < 1e-9);
+  assert.ok(Math.abs(withAdd.riskDollars! - 250) < 1e-9);
+  assert.ok(Math.abs(withAdd.netPnlAtStops! - (-255)) < 1e-9);
+});
+
+test("removing a pending add updates stop-path downside and leaves realized campaign P&L unchanged", () => {
+  const historicalFills = [
+    fill("entry", "BUY", 10, 0, 0, "2026-08-24T10:00:00.000Z"),
+    fill("partial", "SELL", 2, 10, -9.48, "2026-08-24T11:00:00.000Z"),
+  ];
+  const item = {
+    size: 8, entryPrice: 100, markPrice: 110, historicalFills,
+  };
+  const withAdd = calculatePerpPositionRisk(position({
+    ...item,
+    orders: [entry("add", 90, 4), stop("core", 80, 100, "SELL", "SOL", true)],
+  }), 1_000);
+  const canceled = calculatePerpPositionRisk(position({
+    ...item,
+    orders: [stop("core", 80, 100, "SELL", "SOL", true)],
+  }), 1_000);
+
+  assert.equal(withAdd.campaign.realizedPnl, canceled.campaign.realizedPnl);
+  assert.equal(canceled.pendingIncrementalRiskPnl, 0);
+  assert.ok(withAdd.riskDollars! > canceled.riskDollars!);
+  assert.equal(withAdd.campaign.realizedPnl, -9.48);
+});
+
+test("pending add whose stop overlaps the live position is incremental only", () => {
+  const risk = calculatePerpPositionRisk(position({
+    size: 10, entryPrice: 100, markPrice: 110,
+    orders: [entry("add", 90, 5), stop("core", 80, 100, "SELL", "SOL", true)],
+  }), 1_000);
+  assert.equal(risk.currentOpenRiskPnl, -200);
+  assert.ok(Math.abs(risk.pendingIncrementalRiskPnl! - (-50)) < 1e-9);
+  assert.ok(Math.abs(risk.maxPlannedRiskPnl! - (-250)) < 1e-9);
+  assert.ok(Math.abs(risk.riskDollars! - 250) < 1e-9);
+});
+
+test("portfolio risk sums max planned stop-path downside and ignores realized campaign losses", () => {
+  const realizedLoser = position({
+    id: "SOL:master", displaySymbol: "SOL", marketId: "SOL", coin: "SOL",
+    size: 1, entryPrice: 100, markPrice: 100, positionValue: 100, unrealizedPnl: 0,
+    historicalFills: [
+      fill("entry", "BUY", 2, 0, 0, "2026-08-24T10:00:00.000Z"),
+      fill("partial", "SELL", 1, 2, -50, "2026-08-24T11:00:00.000Z"),
+    ],
+    orders: [stop("sol-stop", 90, 1, "SELL", "SOL", true)],
+  });
+  const cleanLoser = position({
+    id: "ETH:master", displaySymbol: "ETH", marketId: "ETH", coin: "ETH",
+    size: 1, entryPrice: 100, markPrice: 100, positionValue: 100, unrealizedPnl: 0,
+    historicalFills: [fill("eth-entry", "BUY", 1, 0, 0, "2026-08-24T10:00:00.000Z")],
+    orders: [stop("eth-stop", 90, 1, "SELL", "ETH", true)],
+  });
+  const total = calculatePerpPortfolioRisk([realizedLoser, cleanLoser], 1_000);
+  assert.equal(calculatePerpPositionRisk(realizedLoser, 1_000).netPnlAtStops, -60);
+  assert.equal(total.riskDollars, 20);
+  assert.equal(total.modeledStopBookPnl, -70);
+  assert.equal(total.exact, true);
+});
+
+test("unreconstructable campaign P&L still yields stop-path downside when stops are fully modeled", () => {
+  const zec = position({
+    id: "ZEC", displaySymbol: "ZEC", marketId: "ZEC", coin: "ZEC",
+    size: 0.1, entryPrice: 765, markPrice: 770,
+    historicalFills: [fill("zec-partial", "SELL", 0.01, 0.11, 0, "2026-08-25T21:07:19.956Z")],
+    orders: [stop("zec-core", 684, 0, "SELL", "ZEC", true)],
+  });
+  const risk = calculatePerpPositionRisk(zec, 270);
+  assert.equal(reconstructCurrentPerpCampaign(zec).status, "UNAVAILABLE");
+  assert.equal(risk.netPnlAtStops, null);
+  assert.equal(risk.protection, "FULL");
+  assert.ok(risk.maxPlannedRiskPnl !== null);
+  assert.ok(risk.riskDollars !== null);
+  assert.equal(classifyPerpRisk(risk, "Crypto"), "HIGH");
+});
+
+test("giveback is independent of realized campaign P&L", () => {
+  const orders = [stop("core", 90, 1)];
+  const loss = calculatePerpPositionRisk(position({
+    size: 1, entryPrice: 100, markPrice: 103,
+    historicalFills: [
+      fill("entry", "BUY", 2, 0, 0, "2026-08-24T10:00:00.000Z"),
+      fill("partial", "SELL", 1, 2, -9.48, "2026-08-24T11:00:00.000Z"),
+    ],
+    orders,
+  }), 1_000);
+  const gain = calculatePerpPositionRisk(position({
+    size: 1, entryPrice: 100, markPrice: 103,
+    historicalFills: [
+      fill("entry", "BUY", 2, 0, 0, "2026-08-24T10:00:00.000Z"),
+      fill("partial", "SELL", 1, 2, 15, "2026-08-24T11:00:00.000Z"),
+    ],
+    orders,
+  }), 1_000);
+  assert.equal(loss.givebackFromMark, gain.givebackFromMark);
+  assert.equal(loss.givebackFromMark, -13);
+  assert.equal(loss.maxPlannedRiskPnl, gain.maxPlannedRiskPnl);
+});
+
+test("campaign floor does not create a live-risk state", () => {
+  const risk = calculatePerpPositionRisk(position({
+    size: 1, entryPrice: 100, markPrice: 100,
+    historicalFills: [
+      fill("entry", "BUY", 2, 0, 0, "2026-08-24T10:00:00.000Z"),
+      fill("partial", "SELL", 1, 2, -5, "2026-08-24T11:00:00.000Z"),
+    ],
+    orders: [stop("core", 90, 1)],
+  }), 1_000);
+  assert.equal(risk.netPnlAtStops, -15);
+  assert.equal(classifyPerpRisk(risk, "Crypto"), "NORMAL");
 });
 
 test("aggregate book-risk thresholds use inclusive upper bounds", () => {
@@ -696,7 +888,10 @@ test("full stops with unreconstructable campaign P&L do not accuse another fully
   assert.equal(calculatePerpPositionRisk(silver, 270).protection, "FULL");
   assert.equal(calculatePerpPositionRisk(zec, 270).protection, "FULL");
   assert.equal(reconstructCurrentPerpCampaign(zec).status, "UNAVAILABLE");
-  assert.equal(total.worstPositionRiskSymbol, "SILVER");
+  assert.equal(total.positionsWithProtectionGaps, 0);
+  assert.equal(total.exact, true);
+  assert.equal(total.modeledStopBookPnl, null);
+  assert.equal(total.worstPositionRiskSymbol, "ZEC");
   assert.notEqual(total.posture.action, "PROTECT NOW");
 });
 
@@ -876,7 +1071,7 @@ test("Perps table preserves Hyperliquid column order and separated risk labels",
   const dashboard = readFileSync(new URL("../components/Dashboard.tsx", import.meta.url), "utf8");
   const panel = readFileSync(new URL("../components/PerpRiskConcentration.tsx", import.meta.url), "utf8");
   const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
-  const headers = ["Market", "Size", "Position Value", "Entry Price", "Mark Price", "Liq. Price", "Margin", "Funding", "TP/SL", "Theme", "Risk"];
+  const headers = ["Market", "Size", "Position Value", "Entry Price", "Mark Price", "Liq. Price", "Margin", "Funding", "TP/SL", "Theme", "Risk", "Campaign"];
   let cursor = 0;
   for (const header of headers) {
     const next = dashboard.indexOf(header, cursor);
@@ -897,13 +1092,22 @@ test("Perps table preserves Hyperliquid column order and separated risk labels",
   assert.match(panel, /THEME_CRITICAL_LIMIT|highMaxPctOfAccount/);
   assert.match(panel, /Protected profit/);
   assert.match(panel, /Gross downside/);
-  assert.match(panel, /Campaign worst case/);
+  assert.match(panel, /Campaign floor/);
+  assert.match(panel, /Remaining at stops/);
   assert.match(panel, /Protected profit exceeds modeled downside/);
   assert.match(panel, /sentenceCaseHeadline/);
-  assert.match(panel, /Risk walks active stop triggers and resting adverse-path entries/);
-  assert.match(dashboard, /Profit Locked/);
-  assert.match(dashboard, /Realized \{signedMoney\(risk\.campaign\.realizedPnl!\)\} · Current\/open orders worst case/);
+  assert.match(panel, /max planned stop-path P&amp;L/);
+  assert.match(dashboard, /Profit locked/);
+  assert.match(dashboard, /Max planned/);
+  assert.match(dashboard, /PerpLiveRiskCell/);
+  assert.match(dashboard, /PerpCampaignCell/);
+  assert.match(dashboard, /Giveback:/);
+  assert.match(dashboard, /Floor:/);
+  assert.match(dashboard, /@ Mark:/);
   assert.match(panel, /AV = account value/);
+  assert.doesNotMatch(dashboard, /Campaign worst case/);
+  assert.doesNotMatch(panel, /Campaign worst case/);
+  assert.doesNotMatch(dashboard, /Current\/open orders worst case/);
   assert.doesNotMatch(panel, /TOP RISK DRIVER/);
   assert.doesNotMatch(dashboard, /Net downside/);
   assert.doesNotMatch(dashboard, /Overall risk/);
@@ -912,4 +1116,5 @@ test("Perps table preserves Hyperliquid column order and separated risk labels",
   assert.match(css, /\.hyperliquid-positions thead \.table-sort\{[^}]*justify-content:center/);
   assert.match(css, /\.hyperliquid-positions thead \.dual-table-sort\{[^}]*justify-content:center/);
   assert.match(css, /\.perp-risk-concentration/);
+  assert.match(css, /\.perp-metric-stack/);
 });
