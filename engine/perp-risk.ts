@@ -20,7 +20,7 @@ export const CE_PERP_RISK_POLICY = {
 
 /** One deterministic registry; normalized keys make namespaced HIP-3 symbols work unchanged. */
 const THEMES: Record<RecognizedPerpTheme, ReadonlySet<string>> = {
-  Crypto: new Set(["BTC", "ETH", "SOL", "BNB", "HYPE", "LIT", "JTO", "ENA", "ONDO", "XRP", "DOGE", "AVAX", "SUI", "LINK", "AAVE", "UNI", "ARB", "OP", "LTC", "BCH", "ZEC"]),
+  Crypto: new Set(["BTC", "ETH", "SOL", "BNB", "HYPE", "LIT", "JTO", "ENA", "ONDO", "XRP", "DOGE", "AVAX", "SUI", "LINK", "AAVE", "UNI", "ARB", "OP", "LTC", "BCH", "ZEC", "FARTCOIN"]),
   Memory: new Set(["MU", "DRAM", "SNDK", "WDC", "STX", "SKHYNIX", "SKHX", "000660"]),
   Metals: new Set(["GOLD", "XAU", "SILVER", "XAG", "PAXG", "XAUT"]),
   "AI / Compute": new Set(["NVDA", "AMD", "AVGO", "TSM", "ASML", "ARM", "SMCI", "CRWV", "ORCL", "MSFT", "GOOGL", "META"]),
@@ -56,6 +56,9 @@ export type PerpPositionRisk = {
   /** Current realized campaign P&L plus today’s open-position P&L at the mark. */
   currentCampaignPnlAtMark: number | null;
   givebackFromMark: number | null;
+  /** Gross mark-to-stop equity surrendered: `max(0, -givebackFromMark)`. */
+  givebackDollars: number | null;
+  givebackPctOfAccount: number | null;
   /** Defined book downside: `max(0, -maxPlannedRiskPnl)`. Excludes realized campaign P&L. */
   riskDollars: number | null;
   riskPctOfAccount: number | null;
@@ -72,6 +75,8 @@ export type PerpThemeConcentration = {
   positionCount: number;
   riskDollars: number | null;
   riskPctOfAccount: number | null;
+  givebackDollars: number | null;
+  givebackPctOfAccount: number | null;
   positionNotional: number;
   notionalPctOfAccount: number | null;
   state: PerpRiskState;
@@ -115,6 +120,9 @@ export type PerpRiskPosture = {
 export type PerpPortfolioRisk = {
   riskDollars: number | null;
   riskPctOfAccount: number | null;
+  givebackDollars: number | null;
+  givebackPctOfAccount: number | null;
+  givebackExact: boolean;
   lockedProfitDollars: number | null;
   modeledStopBookPnl: number | null;
   exact: boolean;
@@ -459,6 +467,8 @@ function unavailablePositionRisk(
     campaignFloorPctOfAccount: null,
     currentCampaignPnlAtMark: null,
     givebackFromMark: null,
+    givebackDollars: null,
+    givebackPctOfAccount: null,
     riskDollars: null,
     riskPctOfAccount: null,
     outcome: "UNAVAILABLE",
@@ -550,6 +560,9 @@ export function calculatePerpPositionRisk(position: HyperliquidPosition, account
     ? maxPlannedRiskPnl - currentOpenRiskPnl
     : null;
   const givebackFromMark = reachesTerminalOutcome ? expectedStopPnl - unrealizedPnl : null;
+  const givebackDollars = givebackFromMark === null ? null : Math.max(0, -givebackFromMark);
+  const givebackPctOfAccount = givebackDollars === 0 ? 0
+    : givebackDollars !== null && validNumber(accountValue) && accountValue > 0 ? (givebackDollars / accountValue) * 100 : null;
   const riskDollars = maxPlannedRiskPnl === null ? null : Math.max(0, -maxPlannedRiskPnl);
   const riskPctOfAccount = riskDollars === 0 ? 0
     : riskDollars !== null && validNumber(accountValue) && accountValue > 0 ? (riskDollars / accountValue) * 100 : null;
@@ -559,7 +572,7 @@ export function calculatePerpPositionRisk(position: HyperliquidPosition, account
     coveragePct, simulatedExposure: simulation.simulatedExposure, expectedStopPnl,
     currentOpenRiskPnl, pendingIncrementalRiskPnl, maxPlannedRiskPnl,
     currentAndOrdersWorstCasePnl: maxPlannedRiskPnl, netPnlAtStops, campaignFloorPctOfAccount, currentCampaignPnlAtMark,
-    givebackFromMark, riskDollars, riskPctOfAccount, protection,
+    givebackFromMark, givebackDollars, givebackPctOfAccount, riskDollars, riskPctOfAccount, protection,
     outcome: !reachesTerminalOutcome
       ? "UNAVAILABLE"
       : expectedStopPnl > 0 ? "PROTECTED_PROFIT" : expectedStopPnl < 0 ? "DOWNSIDE" : "FLAT",
@@ -602,6 +615,30 @@ function mostSevere(states: PerpRiskState[]): PerpRiskState {
 
 function pctOfAccount(dollars: number, accountValue: number | null | undefined): number | null {
   return validNumber(accountValue) && accountValue > 0 ? (dollars / accountValue) * 100 : null;
+}
+
+function grossGivebackDollars(givebackFromMark: number | null): number | null {
+  return givebackFromMark === null ? null : Math.max(0, -givebackFromMark);
+}
+
+/** Position badge pct: never substitute account-level downside for a symbol. */
+export function resolvePerpPosturePositionPct(
+  posture: PerpRiskPosture,
+  worstPositionRiskSymbol: string | null,
+  worstPositionRiskPctOfAccount: number | null,
+): number | null {
+  if (!posture.symbol) return null;
+  if (posture.symbol !== worstPositionRiskSymbol) return null;
+  return worstPositionRiskPctOfAccount;
+}
+
+/** Theme badge pct: use the matching theme aggregate, not account-level downside. */
+export function resolvePerpPostureThemePct(
+  theme: RecognizedPerpTheme | undefined,
+  themes: PerpThemeConcentration[],
+): number | null {
+  if (!theme) return null;
+  return themes.find((item) => item.theme === theme)?.riskPctOfAccount ?? null;
 }
 
 function hasMeaningfulProfitableExposure(
@@ -772,14 +809,19 @@ export function calculatePerpPortfolioRisk(
   const risks = positions.map((position) => calculatePerpPositionRisk(position, accountValues?.get(position.accountId) ?? accountValue));
   const defined = risks.filter((risk) => risk.protection === "FULL" || risk.protection === "PARTIAL");
   const exact = risks.every((risk) => risk.protection === "FULL" && !risk.hasUnavailableStopData && risk.maxPlannedRiskPnl !== null);
+  const givebackExact = risks.length === 0 || risks.every((risk) => risk.givebackFromMark !== null);
   const campaignExact = risks.every((risk) => risk.netPnlAtStops !== null);
   const riskDollars = exact ? defined.reduce((total, risk) => total + (risk.riskDollars ?? 0), 0) : null;
+  const givebackDollars = givebackExact
+    ? risks.reduce((total, risk) => total + (grossGivebackDollars(risk.givebackFromMark) ?? 0), 0)
+    : null;
   const lockedProfitDollars = defined.filter((risk) => risk.protection === "FULL" && risk.maxPlannedRiskPnl !== null)
     .reduce((total, risk) => total + Math.max(0, risk.maxPlannedRiskPnl ?? 0), 0);
   const modeledStopBookPnl = exact && campaignExact
     ? risks.reduce((total, risk) => total + (risk.netPnlAtStops ?? 0), 0)
     : null;
   const riskPctOfAccount = riskDollars !== null ? pctOfAccount(riskDollars, accountValue) : null;
+  const givebackPctOfAccount = givebackDollars !== null ? pctOfAccount(givebackDollars, accountValue) : null;
   const accountRiskState = classifyAggregatePerpRisk(riskPctOfAccount);
 
   const positionRows = positions.map((position, index) => {
@@ -805,6 +847,8 @@ export function calculatePerpPortfolioRisk(
     drivers: Array<{ symbol: string; riskDollars: number | null }>;
     riskDollars: number;
     riskComplete: boolean;
+    givebackDollars: number;
+    givebackComplete: boolean;
     positionNotional: number;
   }>();
   const unclassifiedDrivers: Array<{ symbol: string; riskDollars: number | null }> = [];
@@ -813,16 +857,21 @@ export function calculatePerpPortfolioRisk(
   for (const row of positionRows) {
     const notional = validNumber(row.position.positionValue) ? row.position.positionValue : 0;
     const driver = { symbol: row.position.displaySymbol, riskDollars: row.risk.riskDollars };
+    const positionGiveback = grossGivebackDollars(row.risk.givebackFromMark);
     if (!isRecognizedPerpTheme(row.theme)) {
       unclassifiedDrivers.push(driver);
       if (row.risk.riskDollars === null) unclassifiedRiskComplete = false;
       else unclassifiedRiskDollars += row.risk.riskDollars;
       continue;
     }
-    const bucket = themeBuckets.get(row.theme) ?? { drivers: [], riskDollars: 0, riskComplete: true, positionNotional: 0 };
+    const bucket = themeBuckets.get(row.theme) ?? {
+      drivers: [], riskDollars: 0, riskComplete: true, givebackDollars: 0, givebackComplete: true, positionNotional: 0,
+    };
     bucket.drivers.push(driver);
     if (row.risk.riskDollars === null) bucket.riskComplete = false;
     else bucket.riskDollars += row.risk.riskDollars;
+    if (positionGiveback === null) bucket.givebackComplete = false;
+    else bucket.givebackDollars += positionGiveback;
     bucket.positionNotional += notional;
     themeBuckets.set(row.theme, bucket);
   }
@@ -831,12 +880,16 @@ export function calculatePerpPortfolioRisk(
     .map(([theme, bucket]) => {
       const riskDollars = bucket.riskComplete ? bucket.riskDollars : null;
       const riskPct = riskDollars === null ? null : pctOfAccount(riskDollars, accountValue);
+      const themeGivebackDollars = bucket.givebackComplete ? bucket.givebackDollars : null;
+      const themeGivebackPct = themeGivebackDollars === null ? null : pctOfAccount(themeGivebackDollars, accountValue);
       const ranked = rankRiskDrivers(bucket.drivers);
       return {
         theme,
         positionCount: ranked.symbols.length,
         riskDollars,
         riskPctOfAccount: riskPct,
+        givebackDollars: themeGivebackDollars,
+        givebackPctOfAccount: themeGivebackPct,
         positionNotional: bucket.positionNotional,
         notionalPctOfAccount: pctOfAccount(bucket.positionNotional, accountValue),
         state: classifyThemePerpRisk(riskPct),
@@ -892,6 +945,9 @@ export function calculatePerpPortfolioRisk(
   return {
     riskDollars,
     riskPctOfAccount,
+    givebackDollars,
+    givebackPctOfAccount,
+    givebackExact,
     lockedProfitDollars,
     modeledStopBookPnl,
     exact,

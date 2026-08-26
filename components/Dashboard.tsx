@@ -288,6 +288,7 @@ function PerpLiveRiskCell({ risk, state }: { risk: PerpPositionRisk; state: Perp
   }
   const maxPlanned = risk.maxPlannedRiskPnl;
   const riskPct = risk.riskPctOfAccount;
+  const givebackPct = risk.givebackPctOfAccount;
   const pending = risk.pendingIncrementalRiskPnl;
   const showPending = pending !== null && Math.abs(pending) > 1e-9;
   const primary = maxPlanned === null
@@ -299,8 +300,8 @@ function PerpLiveRiskCell({ risk, state }: { risk: PerpPositionRisk; state: Perp
     <div className="perp-metric-stack">
       <span className={`pill pill-${riskTone(state)}`}>{state}</span>
       {primary}
-      {showPending && <small title={RISK_TITLES.current}>Open: {signedMoney(risk.currentOpenRiskPnl!)} · Pending adds: {signedMoney(pending!)}</small>}
-      {risk.givebackFromMark !== null && <small title={RISK_TITLES.giveback}>Giveback: {signedMoney(risk.givebackFromMark)}</small>}
+      {risk.givebackFromMark !== null && <small className="text-red" title={RISK_TITLES.giveback}>Giveback: {signedMoney(risk.givebackFromMark)}{givebackPct !== null ? ` · ${givebackPct.toFixed(2)}% AV` : ""}</small>}
+      {showPending && <small title={RISK_TITLES.maxPlanned}>Pending adds: {signedMoney(pending!)}</small>}
       {maxPlanned === null && <small title={risk.simulationLimitation ?? undefined}>Coverage: {risk.coveragePct!.toFixed(0)}%{risk.protection === "PARTIAL" ? " · PARTIAL" : ""}</small>}
     </div>
   </td>;
