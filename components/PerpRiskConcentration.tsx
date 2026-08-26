@@ -182,10 +182,10 @@ export function PerpRiskConcentration({ risk }: { risk: PerpPortfolioRisk }) {
         </div>
       </article>
 
-      <article>
+      <article className="perp-conc-protection">
         <div className="perp-conc-label">
           <span>STOP PROTECTION</span>
-          <span className={`pill pill-${protectionTone(risk.bookProtection)}`}><i className={`status-dot tone-${protectionTone(risk.bookProtection)}`} />{risk.bookProtection}</span>
+          <span className={`pill pill-${protectionTone(risk.bookProtection)}`}>{risk.bookProtection}</span>
         </div>
         <small className="perp-conc-protection-note">FULL = all live exposure has modeled stop coverage. It does not mean giveback or entry-basis downside is small.</small>
         <div className="perp-conc-formula">
@@ -195,19 +195,18 @@ export function PerpRiskConcentration({ risk }: { risk: PerpPortfolioRisk }) {
           <i>=</i>
           <div><span>Remaining at stops</span><strong className={protectionEdge == null ? undefined : protectionEdge >= 0 ? "text-green" : "text-red"}>{protectionEdge == null ? "unavailable" : signedMoney(protectionEdge)}</strong></div>
         </div>
-        <small className="perp-conc-formula-note">Based on remaining stop-path P&amp;L from entry basis.</small>
         {protectionEdge !== null && <p className={`perp-conc-protection-confirmation ${protectionEdge >= 0 ? "positive" : "negative"}`}>
           <i aria-hidden="true">{protectionEdge >= 0 ? "✓" : "!"}</i>
           {protectionEdge > 0 ? `Protected profit exceeds modeled downside by ${moneyPrecise(protectionEdge)}` : protectionEdge < 0 ? `Modeled downside exceeds protected profit by ${moneyPrecise(Math.abs(protectionEdge))}` : "Protected profit matches modeled downside"}
         </p>}
         <div className="perp-conc-campaign-floor">
-          <span title="Realized campaign P&L plus remaining modeled P&L at stops. Historical accounting only; not live downside.">Campaign floor</span>
+          <span title="Realized campaign P&L plus remaining modeled P&L at stops. Historical accounting only; not live downside.">CAMPAIGN FLOOR</span>
           <strong className={campaignFloor == null ? undefined : campaignFloor >= 0 ? "text-green" : "text-red"}>{campaignFloor == null ? "unavailable" : signedMoney(campaignFloor)}</strong>
         </div>
-        {campaignFloor === null && <small>Campaign floor is unavailable until every open position has reconstructable campaign P&amp;L and a fully modeled adverse path.</small>}
+        {campaignFloor === null && <small className="perp-conc-campaign-floor-note">Campaign floor is unavailable until every open position has reconstructable campaign P&amp;L and a fully modeled adverse path.</small>}
       </article>
 
-      <article>
+      <article className="perp-conc-action">
         <div className="perp-conc-label">
           <span>ACTION REQUIRED</span>
           <span className={`pill pill-${riskTone(risk.posture.state)}`}>{risk.posture.state}</span>
@@ -217,27 +216,27 @@ export function PerpRiskConcentration({ risk }: { risk: PerpPortfolioRisk }) {
         <div className="perp-conc-tags">
           {risk.posture.symbol && <span className="perp-conc-tag alert"><small>POSITION</small><b>{risk.posture.symbol} · {avPct(positionPct)}</b></span>}
           {actionTheme && <span className="perp-conc-tag alert"><small>THEME</small><b>{actionTheme.toUpperCase()} · {avPct(themePct)}</b></span>}
-          <span className={`perp-conc-tag ${risk.accountRiskState === "CRITICAL" ? "alert" : "ok"}`}><i className={`status-dot tone-${risk.accountRiskState === "CRITICAL" ? "red" : "green"}`} />{bookTag}</span>
+          <span className={`perp-conc-tag ${risk.accountRiskState === "CRITICAL" ? "alert" : "ok"}`}>{bookTag}</span>
         </div>
       </article>
     </div>
 
     <div className="perp-conc-themes">
       <div className="perp-conc-themes-heading"><span className="eyebrow">THEME RISK</span><small>Risk-to-stops <i>•</i> Giveback <i>•</i> Notional</small></div>
-      {themeRows.length === 0 ? <p className="perp-conc-empty">No open theme exposure.</p> : <div className="matrix-wrap"><table className="matrix perp-conc-table"><colgroup><col className="perp-conc-theme-column"/><col className="perp-conc-risk-column"/><col className="perp-conc-giveback-column"/><col className="perp-conc-notional-column"/><col className="perp-conc-status-column"/><col className="perp-conc-position-column"/></colgroup><thead><tr><th>THEME</th><th>RISK TO STOPS</th><th>GIVEBACK</th><th>NOTIONAL</th><th>STATUS</th><th>POSITION</th></tr></thead><tbody>
+      {themeRows.length === 0 ? <p className="perp-conc-empty">No open theme exposure.</p> : <div className="matrix-wrap"><table className="matrix perp-conc-table"><colgroup><col className="perp-conc-theme-column"/><col className="perp-conc-risk-column"/><col className="perp-conc-giveback-column"/><col className="perp-conc-notional-column"/><col className="perp-conc-status-column"/><col className="perp-conc-position-column"/></colgroup><thead><tr><th>THEME</th><th>RISK TO STOPS</th><th>GIVEBACK</th><th>NOTIONAL</th><th>ENTRY-RISK STATUS</th><th>POSITION</th></tr></thead><tbody>
         {themeRows.map((row) => {
           const fill = row.riskPct == null ? 0 : (row.riskPct / THEME_CRITICAL_LIMIT) * 100;
           return <tr key={row.key}>
             <td><span className="perp-conc-theme"><i className={`status-dot tone-${row.dot}`} />{row.name}</span></td>
-            <td><span className="perp-conc-risk-cell">
+            <td className="perp-conc-risk-td"><span className="perp-conc-risk-cell">
               <strong>{row.riskPct == null ? "—" : `${row.riskPct.toFixed(1)}% AV`}</strong>
               <PerpConcBar fillPct={fill} tone={row.dot} />
             </span>
             </td>
-            <td>{row.givebackPct == null ? "—" : `${row.givebackPct.toFixed(1)}% AV`}</td>
-            <td>{row.notionalPct == null ? "—" : `${row.notionalPct.toFixed(0)}%`}</td>
-            <td><span className={`pill pill-${row.statusTone}`}>{row.status}</span></td>
-            <td><DriverCell driver={row.driver} others={row.others} /></td>
+            <td className="perp-conc-giveback-td">{row.givebackPct == null ? "—" : `${row.givebackPct.toFixed(1)}% AV`}</td>
+            <td className="perp-conc-notional-td">{row.notionalPct == null ? "—" : `${row.notionalPct.toFixed(0)}%`}</td>
+            <td className="perp-conc-status-td"><span className={`pill pill-${row.statusTone}`}>{row.status}</span></td>
+            <td className="perp-conc-position-td"><DriverCell driver={row.driver} others={row.others} /></td>
           </tr>;
         })}
       </tbody></table></div>}
