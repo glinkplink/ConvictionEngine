@@ -1,7 +1,7 @@
 import type { HyperliquidFill, HyperliquidOrder, HyperliquidPosition } from "@/data/hyperliquid";
 
 /** Live-position / book risk policy version. Distinct from trading strategy version `ce-perps-v1`. */
-export const CE_PERP_LIVE_RISK_POLICY_VERSION = "ce-perps-live-risk-v2" as const;
+export const CE_PERP_LIVE_RISK_POLICY_VERSION = "ce-perps-live-risk-v3" as const;
 
 export type RecognizedPerpTheme = "Crypto" | "Memory" | "Metals" | "AI / Compute" | "Energy";
 export type PerpTheme = RecognizedPerpTheme | "UNCLASSIFIED";
@@ -41,12 +41,22 @@ export type PerpPositionRisk = {
   simulatedExposure: number | null;
   /** Future P&L after walking current exposure and resting adverse-path orders. */
   expectedStopPnl: number | null;
-  /** Clear audit label for `expectedStopPnl`, including pending-entry effects. */
+  /** Remaining P&L if the currently open position’s live stops execute. Excludes realized P&L and unfilled adds. */
+  currentOpenRiskPnl: number | null;
+  /** Additional remaining P&L created only by currently unfilled adverse-path adds. */
+  pendingIncrementalRiskPnl: number | null;
+  /** `currentOpenRiskPnl + pendingIncrementalRiskPnl`: terminal stop-path P&L, measured from entry. */
+  maxPlannedRiskPnl: number | null;
+  /** Alias of `maxPlannedRiskPnl` when the adverse path is terminal. */
   currentAndOrdersWorstCasePnl: number | null;
+  /** Campaign floor: realized campaign P&L plus remaining modeled P&L at stop execution. */
   netPnlAtStops: number | null;
+  /** Campaign floor as a percent of current account value. */
+  campaignFloorPctOfAccount: number | null;
   /** Current realized campaign P&L plus today’s open-position P&L at the mark. */
   currentCampaignPnlAtMark: number | null;
   givebackFromMark: number | null;
+  /** Defined book downside: `max(0, -maxPlannedRiskPnl)`. Excludes realized campaign P&L. */
   riskDollars: number | null;
   riskPctOfAccount: number | null;
   protection: PerpProtection;
@@ -433,6 +443,32 @@ function simulateAdverseCampaignPath(
   };
 }
 
+function unavailablePositionRisk(
+  campaign: CurrentPerpCampaign,
+  overrides: Partial<PerpPositionRisk> & Pick<PerpPositionRisk, "protection" | "simulationLimitation">,
+): PerpPositionRisk {
+  return {
+    coveragePct: null,
+    simulatedExposure: null,
+    expectedStopPnl: null,
+    currentOpenRiskPnl: null,
+    pendingIncrementalRiskPnl: null,
+    maxPlannedRiskPnl: null,
+    currentAndOrdersWorstCasePnl: null,
+    netPnlAtStops: null,
+    campaignFloorPctOfAccount: null,
+    currentCampaignPnlAtMark: null,
+    givebackFromMark: null,
+    riskDollars: null,
+    riskPctOfAccount: null,
+    outcome: "UNAVAILABLE",
+    campaign,
+    hasUnavailableStopData: false,
+    stopLegs: [],
+    ...overrides,
+  };
+}
+
 export function classifyPerpTheme(symbol: string): PerpTheme {
   const normalized = symbol.toUpperCase().trim().replace(/^.*:/, "").replace(/[^A-Z0-9]/g, "");
   return (Object.keys(THEMES) as RecognizedPerpTheme[])
@@ -460,12 +496,11 @@ export function calculatePerpPositionRisk(position: HyperliquidPosition, account
     : [];
 
   if (!stops.length && !hasUnsupportedOrder) {
-    return {
-      coveragePct: 0, simulatedExposure: null, expectedStopPnl: null, currentAndOrdersWorstCasePnl: null, netPnlAtStops: null,
-      currentCampaignPnlAtMark: null, givebackFromMark: null, riskDollars: null,
-      riskPctOfAccount: null, protection: "UNPROTECTED", outcome: "UNAVAILABLE", campaign,
-      simulationLimitation: "No active protective stop is available for the adverse campaign path.", hasUnavailableStopData: false, stopLegs: [],
-    };
+    return unavailablePositionRisk(campaign, {
+      coveragePct: 0,
+      protection: "UNPROTECTED",
+      simulationLimitation: "No active protective stop is available for the adverse campaign path.",
+    });
   }
   const canCalculate = validLivePosition && !hasUnavailableStopData && !hasUnsupportedStop && !hasUnavailableEntryData
     && !hasUnsupportedOrder && !hasStopOutsideAdversePath;
@@ -481,55 +516,55 @@ export function calculatePerpPositionRisk(position: HyperliquidPosition, account
           : hasUnavailableStopData
             ? "A protective stop lacks a valid trigger price or quantity."
             : "The live mark, entry price, or position size is unavailable.";
-    return {
-      coveragePct: null, simulatedExposure: null, expectedStopPnl: null, currentAndOrdersWorstCasePnl: null, netPnlAtStops: null,
-      currentCampaignPnlAtMark: null, givebackFromMark: null, riskDollars: null,
-      riskPctOfAccount: null, protection: "UNKNOWN", outcome: "UNAVAILABLE", campaign,
+    return unavailablePositionRisk(campaign, {
+      protection: "UNKNOWN",
       simulationLimitation,
       hasUnavailableStopData: hasUnavailableStopData || hasUnsupportedStop || hasUnavailableEntryData
         || hasUnsupportedOrder || hasStopOutsideAdversePath,
-      stopLegs: [],
-    };
+    });
   }
 
   const simulation = simulateAdverseCampaignPath(position, stops, entries);
   if (simulation.samePriceCollision) {
-    return {
-      coveragePct: null, simulatedExposure: null, expectedStopPnl: null, currentAndOrdersWorstCasePnl: null, netPnlAtStops: null,
-      currentCampaignPnlAtMark: null, givebackFromMark: null, riskDollars: null,
-      riskPctOfAccount: null, protection: "UNKNOWN", outcome: "UNAVAILABLE", campaign,
+    return unavailablePositionRisk(campaign, {
+      protection: "UNKNOWN",
       simulationLimitation: "A pending entry and protective stop execute at the same price, so their ordering and terminal outcome are unavailable.",
       hasUnavailableStopData: true,
-      stopLegs: [],
-    };
+    });
   }
+  const openSimulation = entries.length ? simulateAdverseCampaignPath(position, stops, []) : simulation;
   const coveragePct = simulation.coveragePct;
   const protection: PerpProtection = coveragePct >= CE_PERP_RISK_POLICY.coverage.fullPct ? "FULL" : coveragePct > 0 ? "PARTIAL" : "UNPROTECTED";
   const expectedStopPnl = simulation.expectedStopPnl;
   // Gross of fees and funding: future stop fees and funding through trigger time are unknowable.
   const netPnlAtStops = campaign.realizedPnl === null ? null : campaign.realizedPnl + expectedStopPnl;
   const direction = position.side === "LONG" ? 1 : -1;
-  const currentCampaignPnlAtMark = campaign.realizedPnl === null ? null
-    : campaign.realizedPnl + (direction * (position.markPrice! - position.entryPrice!) * position.size);
-  // A partial path is still useful as Defined P/L, but it is not a terminal
-  // campaign outcome and must never be presented as locked profit/giveback.
+  const unrealizedPnl = direction * (position.markPrice! - position.entryPrice!) * position.size;
+  const currentCampaignPnlAtMark = campaign.realizedPnl === null ? null : campaign.realizedPnl + unrealizedPnl;
   const terminalTolerance = Math.max(1e-9, position.size * 1e-8);
+  const openTerminal = openSimulation.remainingSize <= terminalTolerance;
   const reachesTerminalOutcome = simulation.remainingSize <= terminalTolerance;
-  const givebackFromMark = reachesTerminalOutcome && netPnlAtStops !== null && currentCampaignPnlAtMark !== null
-    ? netPnlAtStops - currentCampaignPnlAtMark
+  const currentOpenRiskPnl = openTerminal ? openSimulation.expectedStopPnl : null;
+  const maxPlannedRiskPnl = reachesTerminalOutcome ? expectedStopPnl : null;
+  const pendingIncrementalRiskPnl = currentOpenRiskPnl !== null && maxPlannedRiskPnl !== null
+    ? maxPlannedRiskPnl - currentOpenRiskPnl
     : null;
-  const riskDollars = !reachesTerminalOutcome || netPnlAtStops === null ? null : Math.max(0, -netPnlAtStops);
+  const givebackFromMark = reachesTerminalOutcome ? expectedStopPnl - unrealizedPnl : null;
+  const riskDollars = maxPlannedRiskPnl === null ? null : Math.max(0, -maxPlannedRiskPnl);
   const riskPctOfAccount = riskDollars === 0 ? 0
     : riskDollars !== null && validNumber(accountValue) && accountValue > 0 ? (riskDollars / accountValue) * 100 : null;
+  const campaignFloorPctOfAccount = netPnlAtStops === 0 ? 0
+    : netPnlAtStops !== null && validNumber(accountValue) && accountValue > 0 ? (netPnlAtStops / accountValue) * 100 : null;
   return {
     coveragePct, simulatedExposure: simulation.simulatedExposure, expectedStopPnl,
-    currentAndOrdersWorstCasePnl: reachesTerminalOutcome ? expectedStopPnl : null, netPnlAtStops, currentCampaignPnlAtMark,
+    currentOpenRiskPnl, pendingIncrementalRiskPnl, maxPlannedRiskPnl,
+    currentAndOrdersWorstCasePnl: maxPlannedRiskPnl, netPnlAtStops, campaignFloorPctOfAccount, currentCampaignPnlAtMark,
     givebackFromMark, riskDollars, riskPctOfAccount, protection,
-    outcome: !reachesTerminalOutcome || netPnlAtStops === null
+    outcome: !reachesTerminalOutcome
       ? "UNAVAILABLE"
-      : netPnlAtStops > 0 ? "PROTECTED_PROFIT" : netPnlAtStops < 0 ? "DOWNSIDE" : "FLAT",
+      : expectedStopPnl > 0 ? "PROTECTED_PROFIT" : expectedStopPnl < 0 ? "DOWNSIDE" : "FLAT",
     campaign,
-    simulationLimitation: reachesTerminalOutcome ? null : "Active orders leave exposure open after the adverse path; a full campaign worst-case outcome is unavailable.",
+    simulationLimitation: reachesTerminalOutcome ? null : "Active orders leave exposure open after the adverse path; a full terminal outcome is unavailable.",
     hasUnavailableStopData: false,
     stopLegs: simulation.stopLegs,
   };
@@ -546,7 +581,7 @@ function stateForPct(value: number | null, thresholds: { normalMaxPctOfAccount: 
 const SEVERITY: Record<PerpRiskState, number> = { NORMAL: 0, ELEVATED: 1, HIGH: 2, CRITICAL: 3 };
 
 export function classifyPerpRisk(risk: PerpPositionRisk, theme: PerpTheme): PerpRiskState {
-  if (risk.protection === "UNPROTECTED" || risk.protection === "UNKNOWN" || risk.netPnlAtStops === null) return "CRITICAL";
+  if (risk.protection === "UNPROTECTED" || risk.protection === "UNKNOWN") return "CRITICAL";
   const coverageState = risk.coveragePct! < CE_PERP_RISK_POLICY.coverage.materiallyIncompleteMaxPct ? "HIGH"
     : risk.coveragePct! < CE_PERP_RISK_POLICY.coverage.fullPct ? "ELEVATED" : "NORMAL";
   const thresholdState = stateForPct(risk.riskPctOfAccount, theme === "Metals" ? CE_PERP_RISK_POLICY.metals : CE_PERP_RISK_POLICY.standard);
@@ -572,11 +607,9 @@ function pctOfAccount(dollars: number, accountValue: number | null | undefined):
 function hasMeaningfulProfitableExposure(
   positions: HyperliquidPosition[],
   risks: PerpPositionRisk[],
-  modeledStopBookPnl: number | null,
 ): boolean {
-  if (modeledStopBookPnl !== null && modeledStopBookPnl > 0) return true;
   if (positions.some((position) => validNumber(position.unrealizedPnl) && position.unrealizedPnl > 0)) return true;
-  return risks.some((risk) => risk.netPnlAtStops !== null && risk.netPnlAtStops > 0);
+  return risks.some((risk) => risk.maxPlannedRiskPnl !== null && risk.maxPlannedRiskPnl > 0);
 }
 
 export function derivePerpRiskPosture(input: {
@@ -738,11 +771,12 @@ export function calculatePerpPortfolioRisk(
 ): PerpPortfolioRisk {
   const risks = positions.map((position) => calculatePerpPositionRisk(position, accountValues?.get(position.accountId) ?? accountValue));
   const defined = risks.filter((risk) => risk.protection === "FULL" || risk.protection === "PARTIAL");
-  const exact = risks.every((risk) => risk.protection === "FULL" && !risk.hasUnavailableStopData && risk.netPnlAtStops !== null);
-  const riskDollars = exact ? defined.reduce((total, risk) => total + Math.max(0, -(risk.netPnlAtStops ?? 0)), 0) : null;
-  const lockedProfitDollars = defined.filter((risk) => risk.protection === "FULL" && risk.netPnlAtStops !== null)
-    .reduce((total, risk) => total + Math.max(0, risk.netPnlAtStops ?? 0), 0);
-  const modeledStopBookPnl = exact
+  const exact = risks.every((risk) => risk.protection === "FULL" && !risk.hasUnavailableStopData && risk.maxPlannedRiskPnl !== null);
+  const campaignExact = risks.every((risk) => risk.netPnlAtStops !== null);
+  const riskDollars = exact ? defined.reduce((total, risk) => total + (risk.riskDollars ?? 0), 0) : null;
+  const lockedProfitDollars = defined.filter((risk) => risk.protection === "FULL" && risk.maxPlannedRiskPnl !== null)
+    .reduce((total, risk) => total + Math.max(0, risk.maxPlannedRiskPnl ?? 0), 0);
+  const modeledStopBookPnl = exact && campaignExact
     ? risks.reduce((total, risk) => total + (risk.netPnlAtStops ?? 0), 0)
     : null;
   const riskPctOfAccount = riskDollars !== null ? pctOfAccount(riskDollars, accountValue) : null;
@@ -852,7 +886,7 @@ export function calculatePerpPortfolioRisk(
     protectionGapSymbol,
     exact,
     themeCoverageExact,
-    hasProfitableExposure: hasMeaningfulProfitableExposure(positions, risks, modeledStopBookPnl),
+    hasProfitableExposure: hasMeaningfulProfitableExposure(positions, risks),
   });
 
   return {
@@ -900,7 +934,7 @@ export function sortPerpPositions(
   const numeric = (value: number | null) => value ?? (direction === "asc" ? Infinity : -Infinity);
   const compare = (left: HyperliquidPosition, right: HyperliquidPosition) => {
     if (key === "theme") return classifyPerpTheme(left.displaySymbol).localeCompare(classifyPerpTheme(right.displaySymbol));
-    if (key === "risk") return numeric(risks.get(left.id)?.netPnlAtStops ?? null) - numeric(risks.get(right.id)?.netPnlAtStops ?? null);
+    if (key === "risk") return numeric(risks.get(left.id)?.maxPlannedRiskPnl ?? null) - numeric(risks.get(right.id)?.maxPlannedRiskPnl ?? null);
     if (key === "pnl") return numeric(left.unrealizedPnl) - numeric(right.unrealizedPnl);
     if (key === "roe") return numeric(left.returnOnEquity) - numeric(right.returnOnEquity);
     return numeric(left.positionValue) - numeric(right.positionValue);

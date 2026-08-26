@@ -19,7 +19,7 @@ import { evaluateRetainedObservationStatus, effectiveExpiryAt } from "@/engine/e
 import type { HyperliquidApiResponse, HyperliquidPosition } from "@/data/hyperliquid";
 import { PerpRiskConcentration } from "@/components/PerpRiskConcentration";
 import { PerpsPerformanceSummary } from "@/components/PerpsPerformanceSummary";
-import { calculatePerpPortfolioRisk, calculatePerpPositionRisk, classifyPerpRisk, classifyPerpTheme, formatStopAllocation, sortPerpPositions, totalDisplayedNotional, type PerpRiskState, type PerpSortDirection, type PerpSortKey } from "@/engine/perp-risk";
+import { calculatePerpPortfolioRisk, calculatePerpPositionRisk, classifyPerpRisk, classifyPerpTheme, formatStopAllocation, sortPerpPositions, totalDisplayedNotional, type PerpPositionRisk, type PerpRiskState, type PerpSortDirection, type PerpSortKey } from "@/engine/perp-risk";
 
 import { FinraMonthlyReview } from "@/components/FinraMonthlyReview";
 import { normalizeManualEvidence, type ManualEvidenceEntry } from "@/manual-evidence/model";
@@ -43,6 +43,10 @@ const GLOSSARY = [
   { term: "Transition gate", name: "Required regime evidence", definition: "A precise condition that must be satisfied before the engine may promote the macro state." },
   { term: "Position state", name: "Exact instrument health", definition: "Whether this strike, expiry, entry, leverage, sizing, and invalidation can survive the thesis window." },
   { term: "SWVXX", name: "One-way cash reserve", definition: "One-way permanent cash reserve. Household floor percentage is not set in Canon v1.5. It grows from realized winning profits and is not recycled into ordinary bull-market trades." },
+  { term: "Current Risk", name: "Open-position stop-path P&L", definition: "Modeled P&L if the currently open position's live stops execute, measured from its entry. It excludes already-realized campaign P&L and unfilled adds." },
+  { term: "Max Planned Risk", name: "Open position plus pending adds", definition: "Current open stop-path P&L plus the incremental P&L from live pending adds at their limit prices. This is defined book downside, not realized campaign P&L." },
+  { term: "Giveback", name: "Giveback from mark", definition: "Account equity that would be surrendered from the current mark if modeled current and pending-order stop logic executes. Distinct from entry-to-stop risk." },
+  { term: "Campaign Floor", name: "Cumulative campaign P&L at stops", definition: "Realized campaign P&L plus remaining modeled P&L if open-position and pending-order stops execute. This is historical campaign accounting, not live book downside." },
 ] as const;
 
 const fmtTime = (iso?: string) => {
@@ -267,6 +271,56 @@ function signedMoney(value: number) {
   return `${value > 0 ? "+" : value < 0 ? "-" : ""}${moneyPrecise(Math.abs(value))}`;
 }
 
+const RISK_TITLES = {
+  current: "Modeled P&L if the currently open position's live stops execute, measured from its entry. Excludes realized campaign P&L and unfilled adds.",
+  maxPlanned: "Current open stop-path P&L plus the incremental P&L from live pending adds at their limit prices. Excludes realized campaign P&L.",
+  giveback: "Account equity that would be surrendered from the current mark if modeled current and pending-order stop logic executes.",
+  floor: "Realized campaign P&L plus remaining modeled P&L if open-position and pending-order stops execute. Not live book downside.",
+} as const;
+
+function PerpLiveRiskCell({ risk, state }: { risk: PerpPositionRisk; state: PerpRiskState }) {
+  const unavailableTitle = risk.campaign.limitation ?? risk.simulationLimitation ?? undefined;
+  if (risk.protection === "UNPROTECTED") {
+    return <td className="perp-risk-col"><div className="perp-metric-stack"><strong className="perp-risk-unprotected" title={risk.simulationLimitation ?? undefined}>UNPROTECTED</strong><small className={`text-${riskTone(state)}`}>{state}</small></div></td>;
+  }
+  if (risk.protection === "UNKNOWN") {
+    return <td className="perp-risk-col"><div className="perp-metric-stack"><strong className="perp-risk-unprotected" title={unavailableTitle}>STOP OUTCOME UNAVAILABLE</strong><small className={`text-${riskTone(state)}`}>{state}</small></div></td>;
+  }
+  const maxPlanned = risk.maxPlannedRiskPnl;
+  const riskPct = risk.riskPctOfAccount;
+  const pending = risk.pendingIncrementalRiskPnl;
+  const showPending = pending !== null && Math.abs(pending) > 1e-9;
+  const primary = maxPlanned === null
+    ? <strong title={risk.simulationLimitation ?? undefined}>Defined P/L: {risk.expectedStopPnl === null ? "unavailable" : signedMoney(risk.expectedStopPnl)}</strong>
+    : maxPlanned > 0
+      ? <strong className="text-green" title={RISK_TITLES.maxPlanned}>Profit locked: {signedMoney(maxPlanned)}</strong>
+      : <strong className={maxPlanned < 0 ? "text-red" : undefined} title={RISK_TITLES.maxPlanned}>Max planned: {signedMoney(maxPlanned)}{riskPct !== null ? ` · ${riskPct.toFixed(2)}% AV` : ""}</strong>;
+  return <td className="perp-risk-col">
+    <div className="perp-metric-stack">
+      <span className={`pill pill-${riskTone(state)}`}>{state}</span>
+      {primary}
+      {showPending && <small title={RISK_TITLES.current}>Open: {signedMoney(risk.currentOpenRiskPnl!)} · Pending adds: {signedMoney(pending!)}</small>}
+      {risk.givebackFromMark !== null && <small title={RISK_TITLES.giveback}>Giveback: {signedMoney(risk.givebackFromMark)}</small>}
+      {maxPlanned === null && <small title={risk.simulationLimitation ?? undefined}>Coverage: {risk.coveragePct!.toFixed(0)}%{risk.protection === "PARTIAL" ? " · PARTIAL" : ""}</small>}
+    </div>
+  </td>;
+}
+
+function PerpCampaignCell({ risk }: { risk: PerpPositionRisk }) {
+  const floor = risk.netPnlAtStops;
+  if (floor === null) {
+    return <td className="perp-campaign-col"><div className="perp-metric-stack"><strong title={risk.campaign.limitation ?? undefined}>Floor unavailable</strong><small title={risk.campaign.limitation ?? undefined}>Campaign P&amp;L could not be reconstructed</small></div></td>;
+  }
+  return <td className="perp-campaign-col">
+    <div className="perp-metric-stack">
+      <strong className={floor >= 0 ? "text-green" : "text-red"} title={RISK_TITLES.floor}>Floor: {signedMoney(floor)}{risk.campaignFloorPctOfAccount !== null ? ` · ${risk.campaignFloorPctOfAccount.toFixed(2)}% AV` : ""}</strong>
+      {risk.campaign.realizedPnl !== null && <small>Realized: {signedMoney(risk.campaign.realizedPnl)}</small>}
+      {risk.currentCampaignPnlAtMark !== null && <small>@ Mark: {signedMoney(risk.currentCampaignPnlAtMark)}</small>}
+      <small>Accounting only · not a risk state</small>
+    </div>
+  </td>;
+}
+
 function SortableHeader({ label, sortKey, activeKey, direction, onSort }: { label: string; sortKey: PerpSortKey; activeKey: PerpSortKey; direction: PerpSortDirection; onSort: (key: PerpSortKey) => void }) {
   const active = sortKey === activeKey;
   return <th aria-sort={active ? (direction === "asc" ? "ascending" : "descending") : "none"}><button type="button" className="table-sort" onClick={() => onSort(sortKey)}>{label}<span aria-hidden="true">{active ? direction === "asc" ? "↑" : "↓" : "↕"}</span></button></th>;
@@ -325,17 +379,11 @@ function PerpsView({ data, status, error, refreshing, onRefresh, onConnect, onOp
     <div className="section-heading"><div><span className="eyebrow">OPEN POSITIONS</span><h2>Actual market facts and existing risk management</h2></div><Pill>{snapshot.positions.length} open</Pill></div>
     {snapshot.positions.length === 0 ? <div className="empty-state"><span className="eyebrow">NO OPEN PERP POSITIONS</span><h2>Hyperliquid returned no non-zero positions</h2><p>Account balances and open orders remain read-only facts; this view never substitutes examples.</p></div> : <>
     <div className="matrix-wrap">
-      <table className="matrix hyperliquid-positions"><thead><tr><th>Market</th><th>Size</th><SortableHeader label="Position Value" sortKey="value" activeKey={sortKey} direction={sortDirection} onSort={sort}/><th>Entry Price</th><th>Mark Price</th><PnlSortableHeader activeKey={sortKey} direction={sortDirection} onSort={sort}/><th>Liq. Price</th><th>Margin</th><th>Funding</th><th>TP/SL</th><SortableHeader label="Theme" sortKey="theme" activeKey={sortKey} direction={sortDirection} onSort={sort}/><SortableHeader label="Risk" sortKey="risk" activeKey={sortKey} direction={sortDirection} onSort={sort}/></tr></thead><tbody>
+      <table className="matrix hyperliquid-positions"><thead><tr><th>Market</th><th>Size</th><SortableHeader label="Position Value" sortKey="value" activeKey={sortKey} direction={sortDirection} onSort={sort}/><th>Entry Price</th><th>Mark Price</th><PnlSortableHeader activeKey={sortKey} direction={sortDirection} onSort={sort}/><th>Liq. Price</th><th>Margin</th><th>Funding</th><th>TP/SL</th><SortableHeader label="Theme" sortKey="theme" activeKey={sortKey} direction={sortDirection} onSort={sort}/><SortableHeader label="Risk" sortKey="risk" activeKey={sortKey} direction={sortDirection} onSort={sort}/><th>Campaign</th></tr></thead><tbody>
         {positions.map((position) => {
           const risk = risks.get(position.id)!;
           const theme = classifyPerpTheme(position.displaySymbol);
           const state = classifyPerpRisk(risk, theme);
-          const accountValue = accountEquityById.get(position.accountId);
-          const netPct = risk.netPnlAtStops !== null && accountValue && accountValue > 0 ? (risk.netPnlAtStops / accountValue) * 100 : null;
-          const riskLabel = risk.protection === "FULL" && risk.netPnlAtStops !== null && risk.netPnlAtStops > 0
-            ? "Profit Locked"
-            : risk.protection === "FULL" ? "Campaign worst case" : "Defined P/L";
-          const unavailableTitle = risk.campaign.limitation ?? risk.simulationLimitation ?? undefined;
           return <tr key={position.id} className={`perp-risk-${state.toLowerCase()}`} tabIndex={0} onClick={() => setSelected(position)} onKeyDown={(event) => { if (event.key === "Enter") setSelected(position); }}>
             <td><strong>{position.displaySymbol}</strong><small>{position.marketId}</small></td>
             <td><Pill tone={position.side === "LONG" ? "green" : "red"}>{position.side}</Pill><small>{quantity(position.size)}</small></td>
@@ -348,7 +396,8 @@ function PerpsView({ data, status, error, refreshing, onRefresh, onConnect, onOp
             <td>{position.fundingSinceOpen === null ? "—" : signedMoney(position.fundingSinceOpen)}<small>since open{position.funding === null ? "" : ` · ${position.funding.toFixed(6)} rate`}</small></td>
             <td>{orderSummary(position)}<small>{formatStopAllocation(risk, position.size)}</small></td>
             <td>{theme}</td>
-            <td>{risk.protection === "UNPROTECTED" ? <strong className="perp-risk-unprotected" title={risk.simulationLimitation ?? undefined}>UNPROTECTED</strong> : risk.protection === "UNKNOWN" ? <strong className="perp-risk-unprotected" title={unavailableTitle}>STOP OUTCOME UNAVAILABLE</strong> : risk.netPnlAtStops === null ? <><strong>Campaign worst case: unavailable</strong><small title={unavailableTitle}>Campaign P&amp;L could not be reconstructed</small><small>Coverage: {risk.coveragePct!.toFixed(0)}%</small></> : <><strong className={risk.netPnlAtStops >= 0 ? "text-green" : "text-red"}>{riskLabel}: {signedMoney(risk.netPnlAtStops)}{risk.netPnlAtStops < 0 && netPct !== null ? ` · ${netPct.toFixed(2)}% AV` : ""}</strong>{risk.currentAndOrdersWorstCasePnl !== null ? <small>Realized {signedMoney(risk.campaign.realizedPnl!)} · Current/open orders worst case {signedMoney(risk.currentAndOrdersWorstCasePnl)}</small> : <small title={risk.simulationLimitation ?? undefined}>Defined stop-path P&amp;L excludes remaining exposure</small>}{risk.givebackFromMark !== null && <small>Giveback from mark: {signedMoney(risk.givebackFromMark)}</small>}<small title={risk.simulationLimitation ?? undefined}>Coverage: {risk.coveragePct!.toFixed(0)}%{risk.protection === "PARTIAL" ? " · PARTIAL" : ""}</small></>}<small className={`text-${riskTone(state)}`}>{risk.outcome === "PROTECTED_PROFIT" && risk.protection === "FULL" ? "PROFIT LOCKED" : state}</small></td>
+            <PerpLiveRiskCell risk={risk} state={state} />
+            <PerpCampaignCell risk={risk} />
           </tr>;
         })}
       </tbody></table>

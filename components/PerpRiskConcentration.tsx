@@ -69,7 +69,7 @@ export function PerpRiskConcentration({ risk }: { risk: PerpPortfolioRisk }) {
   const modelExact = risk.exact;
   const downside = modelExact ? risk.riskDollars : null;
   const downsidePct = modelExact ? risk.riskPctOfAccount : null;
-  const campaignWorstCase = risk.modeledStopBookPnl;
+  const campaignFloor = risk.modeledStopBookPnl;
   const protectedProfit = risk.lockedProfitDollars;
   const headline = sentenceCaseHeadline(
     formatPerpRiskActionHeadline(risk.posture),
@@ -130,7 +130,7 @@ export function PerpRiskConcentration({ risk }: { risk: PerpPortfolioRisk }) {
         <strong>{downside === null ? "unavailable" : moneyPrecise(downside)}</strong>
         {downsidePct !== null && <b className={downside ? "text-red" : undefined}>{downsidePct.toFixed(2)}% of account value</b>}
         <PerpConcBar fillPct={downsidePct ?? 0} tone="red" />
-        <small>Gross loss across all fully modeled campaigns</small>
+        <small>Gross stop-path downside at modeled stops, measured from entries and excluding realized campaign P&amp;L</small>
       </article>
 
       <article>
@@ -143,13 +143,17 @@ export function PerpRiskConcentration({ risk }: { risk: PerpPortfolioRisk }) {
           <i>—</i>
           <div><span>Gross downside</span><strong className={downside ? "text-red" : undefined}>{downside === null ? "unavailable" : moneyPrecise(downside)}</strong></div>
           <i>=</i>
-          <div><span>Campaign worst case</span><strong className={campaignWorstCase == null ? undefined : campaignWorstCase >= 0 ? "text-green" : "text-red"}>{campaignWorstCase == null ? "unavailable" : signedMoney(campaignWorstCase)}</strong></div>
+          <div><span>Remaining at stops</span><strong className={protectionEdge == null ? undefined : protectionEdge >= 0 ? "text-green" : "text-red"}>{protectionEdge == null ? "unavailable" : signedMoney(protectionEdge)}</strong></div>
         </div>
-        {protectionEdge !== null && campaignWorstCase !== null && <p className={`perp-conc-protection-confirmation ${protectionEdge >= 0 ? "positive" : "negative"}`}>
+        {protectionEdge !== null && <p className={`perp-conc-protection-confirmation ${protectionEdge >= 0 ? "positive" : "negative"}`}>
           <i aria-hidden="true">{protectionEdge >= 0 ? "✓" : "!"}</i>
           {protectionEdge > 0 ? `Protected profit exceeds modeled downside by ${moneyPrecise(protectionEdge)}` : protectionEdge < 0 ? `Modeled downside exceeds protected profit by ${moneyPrecise(Math.abs(protectionEdge))}` : "Protected profit matches modeled downside"}
         </p>}
-        {campaignWorstCase === null && <small>Campaign outcome is unavailable until every open position has a fully modeled adverse path.</small>}
+        <div className="perp-conc-campaign-floor">
+          <span title="Realized campaign P&L plus remaining modeled stop P&L. Not live book downside.">Campaign floor</span>
+          <strong className={campaignFloor == null ? undefined : campaignFloor >= 0 ? "text-green" : "text-red"}>{campaignFloor == null ? "unavailable" : signedMoney(campaignFloor)}</strong>
+        </div>
+        {campaignFloor === null && <small>Campaign floor is unavailable until every open position has reconstructable campaign P&amp;L and a fully modeled adverse path.</small>}
       </article>
 
       <article>
@@ -186,6 +190,6 @@ export function PerpRiskConcentration({ risk }: { risk: PerpPortfolioRisk }) {
         })}
       </tbody></table></div>}
     </div>
-    <small className="perp-conc-note"><i aria-hidden="true">i</i> Risk walks active stop triggers and resting adverse-path entries. Fees, funding and slippage are excluded. AV = account value.</small>
+    <small className="perp-conc-note"><i aria-hidden="true">i</i> Account downside uses max planned stop-path P&amp;L at stops, measured from entries. Campaign floor is separate historical accounting. Fees, funding and slippage are excluded. AV = account value.</small>
   </section>;
 }
