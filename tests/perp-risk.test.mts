@@ -1366,7 +1366,7 @@ test("Perps open positions use a four-tier card layout and keep separated risk l
   const positions = readFileSync(new URL("../components/PerpOpenPositions.tsx", import.meta.url), "utf8");
   const panel = readFileSync(new URL("../components/PerpRiskConcentration.tsx", import.meta.url), "utf8");
   const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
-  const stripBlocks = ["Market", "Position value", "Unrealized P&L", "Margin", "Entry → mark", "Liquidation", "Funding since open", "TP path", "Stop protection", "Position risk", "Campaign floor"];
+  const stripBlocks = ["Position value", "Unrealized P&L", "Margin", "Entry → mark", "Liquidation", "Funding since open", "TP Plan", "Stop Plan", "Position risk", "Campaign floor"];
   for (const block of stripBlocks) {
     assert.ok(positions.includes(block), `${block} must appear in the Open Positions strip`);
   }
@@ -1446,7 +1446,7 @@ test("Perps open positions use a four-tier card layout and keep separated risk l
   assert.match(css, /\.perp-strip-hero/);
   assert.match(css, /\.perp-strip-band/);
   assert.match(css, /\.perp-strip-paths/);
-  assert.match(css, /\.perp-path-box/);
+  assert.match(css, /\.perp-plan-panel/);
   assert.match(css, /\.perp-skeletal-rail/);
   assert.match(css, /grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
   assert.match(css, /grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
