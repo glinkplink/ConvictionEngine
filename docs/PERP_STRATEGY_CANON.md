@@ -6,7 +6,7 @@
 **Scope:** Deterministic recommendation, replay, trade review, and strategy testing  
 **This file is policy, not implementation.**
 
-This document is the source of truth for Conviction Engine perp trading behavior. Future engines, replay, trade review, and tests must be traceable to a strategy version. Historical recommendations and reviews retain the version that produced them.
+This document is the source of truth for Conviction Engine perp trading behavior. Engines, replay, trade review, and tests must be traceable to a strategy version. Historical recommendations and reviews retain the version that produced them.
 
 Do not call this system Krieger. This is Conviction Engine.
 
@@ -29,7 +29,7 @@ This Canon does not authorize:
 - using Hyperliquid JSON, React, SQL, or API routes as policy;
 - replacing IRA/strategic conviction vocabulary with perp actions, or vice versa.
 
-No recommendation/replay architecture exists in the current application. This file defines the policy that architecture must later implement.
+The current application includes a deterministic strategy evaluator, Decision Journal, historical replay, and Trade Review. Those implementations remain subordinate to this policy and must not fill open policy questions by inference.
 
 ---
 
@@ -799,7 +799,7 @@ Correlation/concentration limits are **OPEN POLICY QUESTIONS**. The veto mechani
 
 ## 24. Recommendations must be actionable
 
-The eventual deterministic engine must never output vague advice such as:
+Any deterministic recommendation engine must never output vague advice such as:
 
 ```text
 watch closely
@@ -845,7 +845,7 @@ The 1W/1D/4H weights are directional-permission weights, not a confidence percen
 
 ## 26. Process over outcome
 
-A future Trade Review system depends on this rule.
+Trade Review depends on this rule.
 
 - A strategy-compliant losing trade is **not** automatically a mistake.
 - A strategy-violating profitable trade is **not** automatically good process.
@@ -861,7 +861,7 @@ Review evaluates the decision against the strategy version in force at recommend
 
 Replay must use the original `ce-perps-v*` rules, not the latest Canon retroactively, unless an explicit research mode says otherwise.
 
-No recommendation/replay store exists yet. When one is built, it must retain: strategy version, inputs, action, named levels, risk figures, and subsequent fills/outcomes as separate fields. Outcome does not overwrite process.
+The current Decision Journal, replay, and Trade Review stores retain versioned decisions, inputs, events, reviews, and outcomes as separate persisted objects. Outcome does not overwrite process. See `docs/PERP_DECISION_JOURNAL.md`, `docs/HISTORICAL_PERP_REPLAY.md`, and `docs/TRADE_REVIEW_ENGINE.md` for implementation contracts.
 
 ---
 
@@ -881,6 +881,7 @@ Changelog for this version:
 | 2026-08-24 | Adopted live position/book/theme risk monitoring as `ce-perps-live-risk-v1` (§15A). Does not change historical `ce-perps-v1` review grading of still-open entry/campaign OPQs. |
 | 2026-08-26 | Live-risk `ce-perps-live-risk-v3`: book/position/theme severity uses max planned stop-path downside, measured from entry basis. Campaign floor remains realized + remaining stop P&L and is not live book downside. Threshold percentages unchanged. |
 | 2026-08-26 | Live-risk `ce-perps-live-risk-v4`: recalibrates single-position labels for the aggressive mandate (`LOW` / `NORMAL` / `ASSERTIVE` / `ELEVATED` / `HIGH` / `EXTREME`). Aggregate and theme thresholds unchanged. Giveback and correlation remain separate. |
+| 2026-08-27 | Clarified current Decision Journal, replay, Trade Review, and analysis implementation status. No trading behavior or open policy question changed. |
 
 ---
 
@@ -896,13 +897,13 @@ WHAT invalidates a decision
 
 It does not define React views, SQL schemas, API routes, TypeScript types, or Hyperliquid payload shapes.
 
-Known implementation facts that constrain later work but are not trading rules:
+Current implementation facts that constrain later work but are not trading rules:
 
 - Hyperliquid integration is read-only; no order, cancel, leverage, or TP/SL control exists.
-- Current Perps UI renders account facts only and explicitly is not a Theme / Asset / Position / Action recommendation.
-- Candle intervals needed by this hierarchy already exist on the adapter (`15m`–`1w`).
+- Current Perps UI renders read-only account facts, deterministic live-risk diagnostics, hypothetical TP-path analysis, and optional local LLM analysis. It does not expose execution controls or convert those facts into IRA-style Theme / Asset / Position / Action conclusions.
+- Candle intervals needed by this hierarchy already exist on the adapter (`15m`–`1w`) and support analysis packets and historical replay.
 - Conviction view currently excludes Hyperliquid positions until Theme/Asset/Position/Action facts are separately maintained.
-- No replay, trade-review, or recommendation engine exists.
+- `engine/perp-strategy.ts` is the shared deterministic evaluator for live Decision Journal records and historical replay. Trade Review persists evidence-limited process assessments; open policy remains explicit rather than inferred.
 
 ---
 
