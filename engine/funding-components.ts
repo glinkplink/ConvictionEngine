@@ -21,6 +21,7 @@ export type FundingFredPayload = {
 export type FundingRepoOperation = {
   operationDate: string;
   operationType: string;
+  operationMethod: string;
   totalAmountBillions: number;
   sourceUrl: string;
 };

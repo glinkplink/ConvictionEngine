@@ -77,7 +77,7 @@ Live checks run 2026-08-27 ~14:17 UTC from cloud agent (`scripts/audit-live-chec
 **URL:** `https://markets.newyorkfed.org/api/rp/all/all/results/lastTwoWeeks.json`
 **Signal:** 3 (`srf_facility` component, SRF stress fact)
 **Live:** HTTP 200, **31 operations** in JSON.
-**Bug (fixed):** Parser initially read `totalAmt` (undefined). **Accepted-only rule:** use `totalAmtAccepted` or legacy `totalAmt`; `totalAmtSubmitted` is not facility usage and is dropped when no accepted amount is present.
+**SRF identification (live schema):** `operationType` "Repo" + `operationMethod` "Full Allotment"; legacy `Standing Repo Facility` type string also matches. `Reverse Repo` (ON RRP) never counts as SRF. Amounts use accepted only (`totalAmtAccepted ?? totalAmt`).
 **SRF in last two weeks:** 0 operations matching "Standing Repo Facility" (normal calm period).
 
 ### 2.3 Yahoo daily (`collectors/market.ts`)
@@ -192,8 +192,8 @@ No additional economic series (CPI/NFP/etc.) recommended — not in Canon v1.5 s
 | Stablecoin gate | `stablecoin.test.mts` |
 | Snapshot copy-forward | `snapshot.test.mts` |
 | Persistence + POST refresh | `persistence.test.mts` |
-| **NY Fed repo parsing** | **None (gap — add with fix)** |
-| **Market ticker freshness labeling** | **None (gap — add with fix)** |
+| NY Fed repo parsing / SRF identification | `nyfed-repo.test.mts` |
+| Market ticker freshness labeling | `market-freshness.test.mts`, `macro-p4-refresh.test.mts` |
 
 ---
 

@@ -4,9 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { GET, POST } from "../app/api/snapshots/route.ts";
+import { isNyFedSrfOperation } from "../collectors/nyfed.ts";
 import { resetAppStateStore } from "../db/app-state-store.ts";
 import { closeSqliteConnection } from "../db/sqlite-connection.ts";
 import { resetSnapshotStore } from "../db/snapshots-store.ts";
+import type { FundingRepoOperation } from "../engine/funding-components.ts";
 
 const originalPersistence = process.env.CE_PERSISTENCE;
 const originalDbPath = process.env.CE_DB_PATH;
@@ -45,20 +47,23 @@ test("P4-1 manual POST /api/snapshots refresh uses source-available observations
         latest: {
           snapshot_at: string;
           market: Record<string, { freshness: string }>;
-          signals: Array<{ signal_id: number; freshness: string; funding_components?: Array<{ id: string; payload: { kind: string; operations?: unknown[] } }> }>;
+          signals: Array<{ signal_id: number; freshness: string; funding_components?: Array<{ id: string; payload: { kind: string; operations?: FundingRepoOperation[] } }> }>;
           refresh_report?: { attempts: Array<{ collector: string; status: string }> };
         };
       };
 
       const latest = body.latest;
+      const attempts = latest.refresh_report?.attempts ?? [];
       assert.ok(latest.snapshot_at);
-      assert.ok(latest.refresh_report?.attempts?.length);
+      assert.ok(attempts.length);
 
       const yen = latest.signals.find((signal) => signal.signal_id === 2);
       assert.ok(yen);
       assert.notEqual(yen.freshness, "LIVE");
 
-      if (latest.market.VIX) {
+      const vixAttempt = attempts.find((attempt) => /FRED VIXCLS adapter/i.test(attempt.collector));
+      if (vixAttempt?.status === "SUCCEEDED") {
+        assert.ok(latest.market.VIX, "FRED VIXCLS success must populate market.VIX");
         assert.notEqual(latest.market.VIX.freshness, "LIVE");
         assert.ok(["CURRENT", "STALE", "UNKNOWN"].includes(latest.market.VIX.freshness));
       }
@@ -72,14 +77,25 @@ test("P4-1 manual POST /api/snapshots refresh uses source-available observations
 
       const funding = latest.signals.find((signal) => signal.signal_id === 3);
       const facility = funding?.funding_components?.find((component) => component.id === "srf_facility");
-      if (facility?.payload.kind === "NYFED_REPO") {
-        const operations = facility.payload.operations ?? [];
-        assert.ok(Array.isArray(operations));
-      }
-
-      const nyFedAttempt = latest.refresh_report?.attempts.find((attempt) => /NY Fed repo/i.test(attempt.collector));
+      const nyFedAttempt = attempts.find((attempt) => /NY Fed repo/i.test(attempt.collector));
       if (nyFedAttempt?.status === "SUCCEEDED") {
-        assert.ok(facility?.payload.kind === "NYFED_REPO");
+        assert.equal(facility?.payload.kind, "NYFED_REPO");
+        const operations = facility?.payload.operations ?? [];
+        assert.ok(operations.length > 0);
+        for (const operation of operations) {
+          if (/reverse repo/i.test(operation.operationType)) {
+            assert.equal(isNyFedSrfOperation(operation), false);
+          }
+        }
+        const repoFullAllotment = operations.filter((operation) =>
+          /^repo$/i.test(operation.operationType)
+          && /full allotment/i.test(operation.operationMethod ?? ""),
+        );
+        assert.ok(repoFullAllotment.length > 0, "live NY Fed feed should retain Repo + Full Allotment operations");
+        assert.ok(
+          repoFullAllotment.some((operation) => isNyFedSrfOperation(operation)),
+          "Repo + Full Allotment must be identifiable as SRF",
+        );
       }
     } finally {
       cleanupTempDb(dbPath);

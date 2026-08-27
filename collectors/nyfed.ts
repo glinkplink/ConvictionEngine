@@ -1,6 +1,7 @@
 export type NyFedRepoOperation = {
   operationDate: string;
   operationType: string;
+  operationMethod: string;
   totalAmountBillions: number;
   sourceUrl: string;
 };
@@ -30,6 +31,13 @@ function operationAmountBillions(operation: {
 
 const REPO_RESULTS_URL = "https://markets.newyorkfed.org/api/rp/all/all/results/lastTwoWeeks.json";
 
+export function isNyFedSrfOperation(operation: Pick<NyFedRepoOperation, "operationType" | "operationMethod">): boolean {
+  if (/reverse repo/i.test(operation.operationType)) return false;
+  if (/standing repo facility/i.test(operation.operationType)) return true;
+  return /^repo$/i.test(operation.operationType.trim())
+    && /full allotment/i.test(operation.operationMethod ?? "");
+}
+
 export async function fetchRecentRepoOperations(): Promise<NyFedRepoOperation[]> {
   const response = await fetch(REPO_RESULTS_URL);
   if (!response.ok) throw new Error("NY Fed repo operations unavailable");
@@ -44,6 +52,7 @@ export async function fetchRecentRepoOperations(): Promise<NyFedRepoOperation[]>
     return [{
       operationDate,
       operationType: operation.operationType ?? "Unknown",
+      operationMethod: operation.operationMethod ?? "",
       totalAmountBillions,
       sourceUrl: REPO_RESULTS_URL,
     }];
@@ -51,7 +60,7 @@ export async function fetchRecentRepoOperations(): Promise<NyFedRepoOperation[]>
 }
 
 export function recentSrfStress(operations: NyFedRepoOperation[], thresholdBillions = 5) {
-  const srf = operations.filter((operation) => /standing repo facility/i.test(operation.operationType));
+  const srf = operations.filter(isNyFedSrfOperation);
   const qualifying = srf.filter((operation) => operation.totalAmountBillions >= thresholdBillions);
   return {
     qualifying,
