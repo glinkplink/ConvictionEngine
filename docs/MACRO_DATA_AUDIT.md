@@ -78,23 +78,20 @@ Live checks run 2026-08-27 ~14:17 UTC from cloud agent (`scripts/audit-live-chec
 **Signal:** 3 (`srf_facility` component, SRF stress fact)
 **Live:** HTTP 200, **31 operations** in JSON.
 **SRF identification (live schema):** `operationType` "Repo" + `operationMethod` "Full Allotment"; legacy `Standing Repo Facility` type string also matches. `Reverse Repo` (ON RRP) never counts as SRF. Amounts use accepted only (`totalAmtAccepted ?? totalAmt`).
-**Daily SRF aggregation:** NY Fed may publish multiple qualifying SRF operations on one business day. Accepted usage is summed by `operationDate` across all qualifying SRF ops that day; submitted amounts never substitute for accepted.
-**Facility threshold:** Canon facility fact is active when the latest completed daily accepted SRF total is at/above $5B. Signal 3 escalation persistence is owned by `evaluateFundingGate()`, not the NY Fed collector.
+**Thesis Canon (funding yellow, quoted):** “nonroutine SRF ≥$5B or primary credit/swaps/FIMA +$10B WoW; documented dealer/prime haircut or gross reduction. Exclude calendar technicals unless they persist.”
+**Collector behavior (implementation, not Canon):** NY Fed may publish multiple qualifying SRF operations on one business day; accepted usage is summed by `operationDate`. The `srf_facility` fact votes on the latest **completed US business session** as of `checkedAt` (America/New_York calendar date; missing day = $0 accepted). Signal 3 escalation persistence remains `evaluateFundingGate()`, not the NY Fed collector.
 
 ### 2.3 Yahoo daily (`collectors/market.ts`)
 
 **URL:** `query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range={range}`
-**Signals:** 4 (QQQ, SOXX), 5 (SPY, RSP); VIX attempted for display only.
+**Signals:** 4 (QQQ, SOXX), 5 (SPY, RSP). No Yahoo `^VIX` job; `market.VIX` comes from FRED VIXCLS via `collectors/fast-funding.ts`.
 
-| Symbol | Latest obs (live) | Points | Session status | Route labels |
-|--------|-------------------|--------|----------------|--------------|
-| QQQ | 2026-08-26, 711.37 | 251 | VALID | **LIVE** (should be CURRENT) |
-| SOXX | 2026-08-26, 515.40 | 251 | VALID | **LIVE** |
-| SPY | 2026-08-26, 766.08 | 251 | VALID | **LIVE** |
-| RSP | 2026-08-26, 222.11 | 251 | VALID | **LIVE** |
-| `^VIX` | — | 24 raw closes | — | **FAIL** (`volume` null on index bars) |
+| Symbol | Route labels (current code) |
+|--------|-----------------------------|
+| QQQ, SOXX, SPY, RSP | `CURRENT` / `STALE` / `UNKNOWN` via `dailyMarketTickerFreshness()` |
+| VIX (`market.VIX`) | FRED VIXCLS daily close — `CURRENT` / `STALE` / `UNKNOWN`, not `LIVE` |
 
-Signals 4/5 use `marketSessionExpiresAt` on the **signal**; `snapshot.market.*` does not.
+Signals 4/5 use `marketSessionExpiresAt` on the **signal**; `snapshot.market.*` uses session-aware freshness for completed daily bars.
 
 ### 2.4 Coinbase BTC (`collectors/crypto.ts`)
 

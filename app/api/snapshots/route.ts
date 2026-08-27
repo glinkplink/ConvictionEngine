@@ -64,7 +64,7 @@ async function collect(previous: Snapshot): Promise<Snapshot> {
     const collectorCheckedAt = result.status === "fulfilled" ? result.value.checkedAt : new Date().toISOString();
     if (result.status === "fulfilled") {
       market.set(key, result.value);
-      const prefix = key === "VIX" || key === "USDJPY" ? "" : "$";
+      const prefix = "$";
       next.market[key] = {
         price: `${prefix}${result.value.latest.toLocaleString("en-US", { maximumFractionDigits: 2 })}`,
         day_pct: percentChange(result.value),

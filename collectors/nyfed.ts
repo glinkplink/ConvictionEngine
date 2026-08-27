@@ -1,3 +1,8 @@
+import {
+  instantToEasternCalendarDate,
+  latestCompletedUsBusinessSessionDate,
+} from "../engine/evidence.ts";
+
 export type NyFedRepoOperation = {
   operationDate: string;
   operationType: string;
@@ -90,12 +95,8 @@ function operationReleasedAt(operation: {
   return null;
 }
 
-function checkedAtCalendarDate(checkedAt: string) {
-  return checkedAt.slice(0, 10);
-}
-
 function isFutureOperationDate(operationDate: string, checkedAt: string) {
-  return operationDate > checkedAtCalendarDate(checkedAt);
+  return operationDate > instantToEasternCalendarDate(checkedAt);
 }
 
 const REPO_RESULTS_URL = "https://markets.newyorkfed.org/api/rp/all/all/results/lastTwoWeeks.json";
@@ -149,18 +150,27 @@ function dailySrfAggregates(operations: NyFedRepoOperation[]): SrfDailyAggregate
 
 export type SrfStressResult = {
   dailyAggregates: SrfDailyAggregate[];
-  latest: SrfDailyAggregate | null;
+  asOfDate: string;
+  latest: SrfDailyAggregate;
   observed: boolean;
 };
 
-export function recentSrfStress(operations: NyFedRepoOperation[], thresholdBillions = 5): SrfStressResult {
+export function recentSrfStress(
+  operations: NyFedRepoOperation[],
+  checkedAt: string,
+  thresholdBillions = 5,
+): SrfStressResult {
   const dailyAggregates = dailySrfAggregates(operations);
-  const latest = dailyAggregates.at(-1) ?? null;
-  const observed = latest !== null && latest.totalAmountBillions >= thresholdBillions;
-  return { dailyAggregates, latest, observed };
+  const asOfDate = latestCompletedUsBusinessSessionDate(checkedAt);
+  const latest = dailyAggregates.find((row) => row.date === asOfDate)
+    ?? { date: asOfDate, totalAmountBillions: 0 };
+  const observed = latest.totalAmountBillions >= thresholdBillions;
+  return { dailyAggregates, asOfDate, latest, observed };
 }
 
 export function formatSrfStressDetail(stress: SrfStressResult): string {
-  if (!stress.latest) return "No SRF accepted usage in the last two weeks";
+  if (stress.latest.totalAmountBillions === 0) {
+    return `No SRF accepted usage on ${stress.asOfDate}`;
+  }
   return `SRF ${stress.latest.totalAmountBillions.toFixed(1)}B accepted on ${stress.latest.date}`;
 }

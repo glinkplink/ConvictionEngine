@@ -163,6 +163,47 @@ function nextUsBusinessSessionDate(date: Date) {
   return next;
 }
 
+function previousUsBusinessSessionDate(date: Date) {
+  const prior = new Date(dateAtUtc(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  prior.setUTCDate(prior.getUTCDate() - 1);
+  while (prior.getUTCDay() === 0 || prior.getUTCDay() === 6 || isUsFederalHoliday(prior)) {
+    prior.setUTCDate(prior.getUTCDate() - 1);
+  }
+  return prior;
+}
+
+function parseIsoDateOnlyUtc(isoDate: string) {
+  const [year, month, day] = isoDate.split("-").map(Number);
+  return new Date(dateAtUtc(year, month - 1, day));
+}
+
+function formatIsoDateOnlyUtc(date: Date) {
+  return [
+    date.getUTCFullYear(),
+    String(date.getUTCMonth() + 1).padStart(2, "0"),
+    String(date.getUTCDate()).padStart(2, "0"),
+  ].join("-");
+}
+
+export function instantToEasternCalendarDate(isoInstant: string) {
+  const instant = new Date(isoInstant);
+  const offset = easternOffsetHours(instant);
+  return formatIsoDateOnlyUtc(new Date(instant.getTime() - offset * 3_600_000));
+}
+
+export function latestCompletedUsBusinessSessionDate(checkedAt: string) {
+  const etCalendar = instantToEasternCalendarDate(checkedAt);
+  let session = parseIsoDateOnlyUtc(etCalendar);
+  if (session.getUTCDay() === 0 || session.getUTCDay() === 6 || isUsFederalHoliday(session)) {
+    return formatIsoDateOnlyUtc(previousUsBusinessSessionDate(session));
+  }
+  const closeEt = easternTimeAt(session, MARKET_SESSION_CLOSE_HOUR_ET);
+  if (new Date(checkedAt).getTime() < closeEt.getTime()) {
+    return formatIsoDateOnlyUtc(previousUsBusinessSessionDate(session));
+  }
+  return formatIsoDateOnlyUtc(session);
+}
+
 function observedFixedHoliday(year: number, month: number, day: number) {
   const holiday = new Date(dateAtUtc(year, month, day));
   if (holiday.getUTCDay() === 6) holiday.setUTCDate(holiday.getUTCDate() - 1);

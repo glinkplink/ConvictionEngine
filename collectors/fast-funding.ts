@@ -139,7 +139,7 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
   signal.cadence = SIGNAL_3_CADENCE;
   const fundingResults = await Promise.allSettled([
     ...FUNDING_SERIES.map((item) => dependencies.fetchFredSeries(item.series)),
-    dependencies.fetchRecentRepoOperations(),
+    dependencies.fetchRecentRepoOperations(refreshCheckedAt),
   ]);
   const retained = new Map<FundingComponentId, FundingComponentObservation>(
     (signal.funding_components ?? []).map((component) => [component.id, component]),
@@ -247,7 +247,7 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
     next.what_changed.push({ kind: "neutral", text: "Funding evidence is incomplete; the gate is waiting for data rather than inferring calm." });
     updatedSignals.add(3);
   } else {
-    const srf = recentSrfStress(srfPayload.operations);
+    const srf = recentSrfStress(srfPayload.operations, refreshCheckedAt);
     const observedAt = components
       .filter((component) => component.payload.kind === "FRED_SERIES")
       .map((component) => component.observed_at)

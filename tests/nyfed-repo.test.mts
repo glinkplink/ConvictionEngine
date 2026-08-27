@@ -10,6 +10,8 @@ import {
 } from "../collectors/nyfed.ts";
 import { evaluateFundingGate } from "../engine/fast-funding.ts";
 
+const AFTER_CLOSE_ET = "T20:00:00.000Z";
+
 function liveOperation(overrides: Partial<NyFedRepoOperation> & Pick<NyFedRepoOperation, "operationDate">): NyFedRepoOperation {
   return {
     operationType: "Repo",
@@ -19,6 +21,10 @@ function liveOperation(overrides: Partial<NyFedRepoOperation> & Pick<NyFedRepoOp
     sourceUrl: "https://markets.newyorkfed.org/api/rp/all/all/results/lastTwoWeeks.json",
     ...overrides,
   };
+}
+
+function checkedOn(date: string) {
+  return `${date}${AFTER_CLOSE_ET}`;
 }
 
 test("parseNyFedLastUpdated interprets NY Fed timestamps in America/New_York", () => {
@@ -40,7 +46,7 @@ test("same-day SRF results are retained when checked after lastUpdated", async (
   }), { status: 200 });
 
   try {
-    const operations = await fetchRecentRepoOperations("2026-08-27T20:00:00.000Z");
+    const operations = await fetchRecentRepoOperations(checkedOn("2026-08-27"));
     assert.equal(operations.length, 1);
     assert.equal(operations[0]?.operationDate, "2026-08-27");
     assert.equal(operations[0]?.releasedAt, "2026-08-27T12:30:31.000Z");
@@ -85,20 +91,51 @@ test("future operation dates are rejected when release metadata is missing", asy
   }), { status: 200 });
 
   try {
-    const operations = await fetchRecentRepoOperations("2026-08-27T20:00:00.000Z");
+    const operations = await fetchRecentRepoOperations(checkedOn("2026-08-27"));
     assert.equal(operations.length, 0);
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
+test("same Eastern operation date is retained after UTC midnight on the prior ET day", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    repo: {
+      operations: [{
+        operationDate: "2026-08-27",
+        operationType: "Repo",
+        operationMethod: "Full Allotment",
+        totalAmtAccepted: 6_000_000_000,
+        lastUpdated: "2026-08-27 20:30:00",
+      }],
+    },
+  }), { status: 200 });
+
+  try {
+    const operations = await fetchRecentRepoOperations("2026-08-28T00:30:00.000Z");
+    assert.equal(operations.length, 1);
+    assert.equal(operations[0]?.operationDate, "2026-08-27");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("stale SRF usage does not persist when the as-of US session has no accepted usage", () => {
+  const operations = [
+    liveOperation({ operationDate: "2026-08-13", totalAmountBillions: 6 }),
+  ];
+  assert.equal(recentSrfStress(operations, checkedOn("2026-08-27")).observed, false);
+  assert.equal(recentSrfStress(operations, checkedOn("2026-08-13")).observed, true);
+});
+
 test("one day with $6B total accepted SRF usage activates the facility fact", () => {
   const operations = [
     liveOperation({ operationDate: "2026-08-27", totalAmountBillions: 6 }),
   ];
-  const stress = recentSrfStress(operations);
+  const stress = recentSrfStress(operations, checkedOn("2026-08-27"));
   assert.equal(stress.observed, true);
-  assert.equal(stress.latest?.totalAmountBillions, 6);
+  assert.equal(stress.latest.totalAmountBillions, 6);
   assert.match(formatSrfStressDetail(stress), /SRF 6\.0B accepted on 2026-08-27/);
 });
 
@@ -107,9 +144,9 @@ test("two same-day SRF ops of $3B each aggregate to $6B and activate the fact", 
     liveOperation({ operationDate: "2026-08-27", totalAmountBillions: 3 }),
     liveOperation({ operationDate: "2026-08-27", totalAmountBillions: 3 }),
   ];
-  const stress = recentSrfStress(operations);
+  const stress = recentSrfStress(operations, checkedOn("2026-08-27"));
   assert.equal(stress.observed, true);
-  assert.equal(stress.latest?.totalAmountBillions, 6);
+  assert.equal(stress.latest.totalAmountBillions, 6);
   assert.match(formatSrfStressDetail(stress), /SRF 6\.0B accepted on 2026-08-27/);
 });
 
@@ -117,9 +154,9 @@ test("a single $3B accepted operation does not activate the facility fact", () =
   const operations = [
     liveOperation({ operationDate: "2026-08-27", totalAmountBillions: 3 }),
   ];
-  const stress = recentSrfStress(operations);
+  const stress = recentSrfStress(operations, checkedOn("2026-08-27"));
   assert.equal(stress.observed, false);
-  assert.equal(stress.latest?.totalAmountBillions, 3);
+  assert.equal(stress.latest.totalAmountBillions, 3);
 });
 
 test("Reverse Repo never counts toward SRF stress", () => {
@@ -132,7 +169,7 @@ test("Reverse Repo never counts toward SRF stress", () => {
     }),
   ];
   assert.equal(isNyFedSrfOperation(operations[0]!), false);
-  assert.equal(recentSrfStress(operations).observed, false);
+  assert.equal(recentSrfStress(operations, checkedOn("2026-08-27")).observed, false);
 });
 
 test("zero accepted with positive submitted is amount zero and not SRF usage", async () => {
@@ -151,11 +188,11 @@ test("zero accepted with positive submitted is amount zero and not SRF usage", a
   }), { status: 200 });
 
   try {
-    const operations = await fetchRecentRepoOperations("2026-08-20T20:00:00.000Z");
+    const operations = await fetchRecentRepoOperations(checkedOn("2026-08-20"));
     assert.equal(operations.length, 1);
     assert.equal(operations[0]?.totalAmountBillions, 0);
     assert.equal(isNyFedSrfOperation(operations[0]!), true);
-    assert.equal(recentSrfStress(operations).observed, false);
+    assert.equal(recentSrfStress(operations, checkedOn("2026-08-20")).observed, false);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -185,11 +222,11 @@ test("submitted-only operations are dropped and never count as SRF usage", async
   }), { status: 200 });
 
   try {
-    const operations = await fetchRecentRepoOperations("2026-08-19T20:00:00.000Z");
+    const operations = await fetchRecentRepoOperations(checkedOn("2026-08-19"));
     assert.equal(operations.length, 1);
     assert.equal(operations[0]?.operationDate, "2026-08-18");
     assert.equal(operations[0]?.totalAmountBillions, 6);
-    const stress = recentSrfStress(operations);
+    const stress = recentSrfStress(operations, checkedOn("2026-08-18"));
     assert.equal(stress.observed, true);
   } finally {
     globalThis.fetch = originalFetch;
@@ -220,7 +257,7 @@ test("NY Fed repo parser retains accepted amounts and operationMethod from the l
   }), { status: 200 });
 
   try {
-    const operations = await fetchRecentRepoOperations("2026-08-20T20:00:00.000Z");
+    const operations = await fetchRecentRepoOperations(checkedOn("2026-08-20"));
     assert.equal(operations.length, 2);
     assert.deepEqual(
       operations.map((operation) => [
@@ -234,7 +271,7 @@ test("NY Fed repo parser retains accepted amounts and operationMethod from the l
         ["2026-08-19", "Reverse Repo", "Fixed Rate", 50],
       ],
     );
-    assert.equal(recentSrfStress(operations).observed, false);
+    assert.equal(recentSrfStress(operations, checkedOn("2026-08-20")).observed, false);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -263,7 +300,7 @@ test("NY Fed repo parser drops operations without a usable accepted amount", asy
   }), { status: 200 });
 
   try {
-    const operations = await fetchRecentRepoOperations("2026-08-27T20:00:00.000Z");
+    const operations = await fetchRecentRepoOperations(checkedOn("2026-08-27"));
     assert.equal(operations.length, 1);
     assert.equal(operations[0]?.operationDate, "2026-08-19");
     assert.equal(operations[0]?.totalAmountBillions, 1);
@@ -276,7 +313,7 @@ test("Signal 3 escalation uses evaluateFundingGate persistence, not prior-day SR
   const operations = [
     liveOperation({ operationDate: "2026-01-06", totalAmountBillions: 6 }),
   ];
-  const stress = recentSrfStress(operations);
+  const stress = recentSrfStress(operations, "2026-01-06T22:00:00.000Z");
   assert.equal(stress.observed, true);
 
   const rows = Array.from({ length: 5 }, (_, index) => ({
