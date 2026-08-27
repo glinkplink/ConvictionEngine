@@ -126,6 +126,27 @@ test("explicit Stop Market classifies as stop loss", () => {
   assert.equal(classifyOrderForPosition(item.orders[0], item), "STOP_LOSS");
 });
 
+test("explicit Stop Limit classifies as stop loss without pre-seeding STOP_LOSS kind", () => {
+  const item = position({
+    orders: [order({
+      id: "stop-limit", kind: "TRIGGER", side: "SELL", limitPrice: 2290, triggerPrice: 2300, size: 1,
+      isTrigger: true, orderType: "Stop Limit", triggerCondition: "Stop Limit",
+    })],
+  });
+  assert.equal(classifyOrderForPosition(item.orders[0], item), "STOP_LOSS");
+});
+
+test("Limit plus isPositionTpsl without explicit TP/SL stays unclassified", () => {
+  const item = position({
+    orders: [order({
+      id: "ambiguous", kind: "POSITION_TPSL", side: "SELL", limitPrice: 2300, size: 1, isPositionTpsl: true,
+      orderType: "Limit", triggerCondition: "N/A",
+    })],
+  });
+  assert.equal(classifyOrderForPosition(item.orders[0], item), "POSITION_TPSL");
+  assert.notEqual(classifyOrderForPosition(item.orders[0], item), "STOP_LOSS");
+});
+
 test("plain non-trigger favorable reduce-only limit still classifies as take profit", () => {
   const item = position({
     orders: [order({ id: "tp", kind: "REDUCE_ONLY", side: "SELL", limitPrice: 2558, size: 0.25 })],

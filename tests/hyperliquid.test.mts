@@ -242,6 +242,28 @@ test("does not attach one account's stops to the same symbol on another account"
   assert.equal(subSol.orders.some((order) => order.id === "1"), false);
 });
 
+test("normalizes explicit Stop Limit orders as STOP_LOSS at ingest", async () => {
+  const orders = structuredClone(fixture.orders);
+  orders["master:standard"] = [
+    ...orders["master:standard"],
+    {
+      coin: "SOL", isPositionTpsl: false, isTrigger: true, limitPx: "89", oid: 100, orderType: "Stop Limit",
+      origSz: "2", reduceOnly: true, side: "A", sz: "2", timestamp: 1735689600000,
+      triggerCondition: "Stop Limit", triggerPx: "90",
+    },
+  ];
+  const fetchWithStopLimit = async (input: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.type === "frontendOpenOrders") return new Response(JSON.stringify(orders[stateKey(body.user, body.dex)]));
+    return fixtureFetch()(input, init);
+  };
+  const snapshot = await new HyperliquidClient(fetchWithStopLimit).getAccountSnapshot(fixture.master);
+  const sol = snapshot.positions.find((position) => position.marketId === "SOL")!;
+  const stopLimit = sol.orders.find((order) => order.id === "100");
+  assert.equal(stopLimit?.kind, "STOP_LOSS");
+  assert.equal(stopLimit?.orderType, "Stop Limit");
+});
+
 test("maps already-signed cumFunding.sinceOpen to Hyperliquid UI trader-P&L sign", async () => {
   const states = structuredClone(fixture.states);
   // API positive = trader paid funding; API negative = trader received funding.

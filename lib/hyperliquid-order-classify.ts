@@ -44,7 +44,8 @@ function hasExplicitTpOrSlSemantics(order: HyperliquidOrder): boolean {
   const explicitType = explicitOrderType(order);
   return explicitType.includes("take profit")
     || explicitType.includes("stop loss")
-    || explicitType.includes("stop market");
+    || explicitType.includes("stop market")
+    || explicitType.includes("stop limit");
 }
 
 export function isAmbiguousPositionExitOrder(
@@ -75,7 +76,7 @@ export function classifyOrderForPosition(
 
   const explicitType = explicitOrderType(order);
   if (explicitType.includes("take profit")) return "TAKE_PROFIT";
-  if (explicitType.includes("stop loss") || explicitType.includes("stop market")) return "STOP_LOSS";
+  if (explicitType.includes("stop loss") || explicitType.includes("stop market") || explicitType.includes("stop limit")) return "STOP_LOSS";
 
   if (!order.reduceOnly) {
     if (order.side === expectedEntrySide(position) && (order.kind === "LIMIT" || !order.isTrigger)) {

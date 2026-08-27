@@ -372,6 +372,19 @@ test("stop-limit orders fail closed because an adverse-path fill price is not gu
   assert.match(risk.simulationLimitation!, /stop-limit/i);
 });
 
+test("ingested Stop Limit without pre-seeded STOP_LOSS kind classifies as stop loss but stays UNKNOWN", () => {
+  const stopLimit = {
+    id: "stop-limit-ingest", marketId: "SOL", coin: "SOL", kind: "TRIGGER" as const, side: "SELL" as const,
+    limitPrice: 89, triggerPrice: 90, triggerCondition: "Stop Limit", orderType: "Stop Limit",
+    size: 2, originalSize: 2, reduceOnly: true, isTrigger: true, isPositionTpsl: false, timestamp: null,
+  };
+  const risk = calculatePerpPositionRisk(position({ orders: [stopLimit] }), 1_000);
+  assert.equal(risk.protection, "UNKNOWN");
+  assert.notEqual(risk.protection, "UNPROTECTED");
+  assert.equal(risk.netPnlAtStops, null);
+  assert.match(risk.simulationLimitation!, /stop-limit/i);
+});
+
 test("short campaigns mirror pending-add, weighted-entry, and stop-path accounting", () => {
   const risk = calculatePerpPositionRisk(position({
     side: "SHORT", size: 10, entryPrice: 100, markPrice: 90,

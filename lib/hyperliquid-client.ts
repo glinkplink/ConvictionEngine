@@ -109,7 +109,7 @@ function side(value: unknown): "BUY" | "SELL" | "UNKNOWN" {
 function orderKind(order: RecordValue): HyperliquidOrderKind {
   const explicitType = `${String(order.orderType ?? "")} ${String(order.triggerCondition ?? "")}`.toLowerCase();
   if (explicitType.includes("take profit")) return "TAKE_PROFIT";
-  if (explicitType.includes("stop loss") || explicitType.includes("stop market")) return "STOP_LOSS";
+  if (explicitType.includes("stop loss") || explicitType.includes("stop market") || explicitType.includes("stop limit")) return "STOP_LOSS";
   if (!boolean(order.isTrigger)) return boolean(order.reduceOnly) ? "REDUCE_ONLY" : "LIMIT";
   if (boolean(order.isPositionTpsl)) return "POSITION_TPSL";
   return "TRIGGER";
