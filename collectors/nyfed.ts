@@ -1,6 +1,6 @@
 import {
   instantToEasternCalendarDate,
-  latestCompletedUsBusinessSessionDate,
+  latestKnowableSrfBusinessSessionDate,
 } from "../engine/evidence.ts";
 
 export type NyFedRepoOperation = {
@@ -148,11 +148,14 @@ function dailySrfAggregates(operations: NyFedRepoOperation[]): SrfDailyAggregate
     .map(([date, totalAmountBillions]) => ({ date, totalAmountBillions }));
 }
 
+export type SrfStressCoverage = "complete" | "incomplete";
+
 export type SrfStressResult = {
   dailyAggregates: SrfDailyAggregate[];
   asOfDate: string;
-  latest: SrfDailyAggregate;
-  observed: boolean;
+  coverage: SrfStressCoverage;
+  sessionAggregate: SrfDailyAggregate | null;
+  observed: boolean | null;
 };
 
 export function recentSrfStress(
@@ -161,16 +164,26 @@ export function recentSrfStress(
   thresholdBillions = 5,
 ): SrfStressResult {
   const dailyAggregates = dailySrfAggregates(operations);
-  const asOfDate = latestCompletedUsBusinessSessionDate(checkedAt);
-  const latest = dailyAggregates.find((row) => row.date === asOfDate)
-    ?? { date: asOfDate, totalAmountBillions: 0 };
-  const observed = latest.totalAmountBillions >= thresholdBillions;
-  return { dailyAggregates, asOfDate, latest, observed };
+  const asOfDate = latestKnowableSrfBusinessSessionDate(checkedAt);
+  const sessionAggregate = dailyAggregates.find((row) => row.date === asOfDate) ?? null;
+  if (!sessionAggregate) {
+    return { dailyAggregates, asOfDate, coverage: "incomplete", sessionAggregate: null, observed: null };
+  }
+  return {
+    dailyAggregates,
+    asOfDate,
+    coverage: "complete",
+    sessionAggregate,
+    observed: sessionAggregate.totalAmountBillions >= thresholdBillions,
+  };
 }
 
 export function formatSrfStressDetail(stress: SrfStressResult): string {
-  if (stress.latest.totalAmountBillions === 0) {
+  if (stress.coverage === "incomplete") {
+    return `SRF as-of ${stress.asOfDate} incomplete — no published row for knowable session`;
+  }
+  if (stress.sessionAggregate!.totalAmountBillions === 0) {
     return `No SRF accepted usage on ${stress.asOfDate}`;
   }
-  return `SRF ${stress.latest.totalAmountBillions.toFixed(1)}B accepted on ${stress.latest.date}`;
+  return `SRF ${stress.sessionAggregate!.totalAmountBillions.toFixed(1)}B accepted on ${stress.sessionAggregate!.date}`;
 }

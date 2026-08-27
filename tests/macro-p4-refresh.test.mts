@@ -98,9 +98,10 @@ test("P4-1 POST /api/snapshots refresh uses mocked providers with correct freshn
         "Repo + Full Allotment must be identifiable as SRF",
       );
 
-      const stress = recentSrfStress(operations, "2026-08-26T20:00:00.000Z");
+      const stress = recentSrfStress(operations, "2026-08-26T14:00:00.000Z");
+      assert.equal(stress.coverage, "complete");
       assert.equal(stress.observed, true);
-      assert.equal(stress.latest?.totalAmountBillions, 6);
+      assert.equal(stress.sessionAggregate?.totalAmountBillions, 6);
       assert.match(formatSrfStressDetail(stress), /SRF 6\.0B accepted on 2026-08-26/);
     } finally {
       cleanupTempDb(dbPath);

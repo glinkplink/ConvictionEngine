@@ -134,6 +134,9 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
   }
 
   const signal = next.signals.find((item) => item.signal_id === 3)!;
+  const priorFundingStatus = signal.status;
+  const priorFundingVote = signal.state_vote;
+  const priorFundingExplanation = signal.explanation;
   // Persisted snapshots retain their original cadence. Normalize Signal 3 on
   // refresh so existing rows adopt the Canon's daily funding cadence.
   signal.cadence = SIGNAL_3_CADENCE;
@@ -179,7 +182,8 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
   });
 
   const repoResult = fundingResults[FUNDING_SERIES.length];
-  if (repoResult.status === "rejected") {
+  const repoFetchSucceeded = repoResult.status === "fulfilled";
+  if (!repoFetchSucceeded) {
     record(attempts, "NY Fed repo/SRF adapter", [3], "FAILED", "Prior verified facility component preserved; failed attempt recorded separately.", refreshCheckedAt);
   } else {
     const repoCandidate: FundingComponentObservation = {
@@ -246,6 +250,32 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
     };
     next.what_changed.push({ kind: "neutral", text: "Funding evidence is incomplete; the gate is waiting for data rather than inferring calm." });
     updatedSignals.add(3);
+  } else if (!repoFetchSucceeded) {
+    const observedAt = components
+      .filter((component) => component.payload.kind === "FRED_SERIES")
+      .map((component) => component.observed_at)
+      .sort()
+      .at(-1)!;
+    const checkedAt = aggregationCheckedAt;
+    const spreadBp = (sofr.value - iorb.value) * 100;
+    signal.current_value = `SOFR ${sofr.value.toFixed(2)}% · TGCR ${tgcr.value.toFixed(2)}% · IORB ${iorb.value.toFixed(2)}% · ${spreadBp >= 0 ? "+" : ""}${spreadBp.toFixed(0)} bp SOFR–IORB · NY Fed SRF check failed`;
+    signal.source = "FRED SOFR/SOFR25/SOFR99/TGCRRATE/IORB + NY Fed repo/SRF";
+    signal.freshness = "UNKNOWN";
+    signal.coverage = aggregation.coverage;
+    signal.status = priorFundingStatus;
+    signal.state_vote = priorFundingVote;
+    signal.explanation = "NY Fed facility check failed; prior verified facility component and funding posture preserved.";
+    signal.evidence_path = "PARTIAL";
+    signal.retrieved_at = checkedAt;
+    signal.checked_at = checkedAt;
+    stamp(signal, observedAt, checkedAt, retained.get("sofr")!.source_url, "PARTIAL");
+    next.b2.fast[1] = {
+      condition: "Actual funding stress",
+      state: priorFundingStatus.toUpperCase().includes("YELLOW") || priorFundingStatus.toUpperCase().includes("RED") ? "SATISFIED" : "STALE",
+      nearest: "NY Fed facility check failed; prior verified component preserved.",
+    };
+    next.what_changed.push({ kind: "neutral", text: "NY Fed SRF check failed; prior facility component and funding posture preserved." });
+    updatedSignals.add(3);
   } else {
     const srf = recentSrfStress(srfPayload.operations, refreshCheckedAt);
     const observedAt = components
@@ -254,6 +284,25 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
       .sort()
       .at(-1)!;
     const checkedAt = components.map((component) => component.checked_at).sort().at(-1)!;
+    const spreadBp = (sofr.value - iorb.value) * 100;
+    if (srf.coverage === "incomplete") {
+      signal.current_value = `SOFR ${sofr.value.toFixed(2)}% · TGCR ${tgcr.value.toFixed(2)}% · IORB ${iorb.value.toFixed(2)}% · ${spreadBp >= 0 ? "+" : ""}${spreadBp.toFixed(0)} bp SOFR–IORB · ${formatSrfStressDetail(srf)}`;
+      signal.source = "FRED SOFR/SOFR25/SOFR99/TGCRRATE/IORB + NY Fed repo/SRF";
+      signal.freshness = "UNKNOWN";
+      signal.coverage = aggregation.coverage;
+      signal.status = priorFundingStatus;
+      signal.state_vote = priorFundingVote;
+      signal.explanation = priorFundingExplanation || `SRF as-of ${srf.asOfDate} incomplete; prior funding posture preserved.`;
+      signal.evidence_path = aggregation.coverage === "FULL" ? "AUTOMATED" : "PARTIAL";
+      stamp(signal, observedAt, checkedAt, retained.get("sofr")!.source_url, signal.evidence_path);
+      next.b2.fast[1] = {
+        condition: "Actual funding stress",
+        state: priorFundingStatus.toUpperCase().includes("YELLOW") || priorFundingStatus.toUpperCase().includes("RED") ? "SATISFIED" : "MISSING",
+        nearest: formatSrfStressDetail(srf),
+      };
+      next.what_changed.push({ kind: "neutral", text: `SRF as-of ${srf.asOfDate} is incomplete; prior funding posture preserved.` });
+      updatedSignals.add(3);
+    } else {
     const evaluation = evaluateFundingGate({
       sofr: sofr.history,
       tgcr: tgcr.history,
@@ -263,10 +312,9 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
       observedAt,
       checkedAt,
       cadence: signal.cadence,
-      srfStress: srf.observed,
+      srfStress: srf.observed!,
       srfDetail: formatSrfStressDetail(srf),
     });
-    const spreadBp = (sofr.value - iorb.value) * 100;
     const activeFacts = evaluation.facts.filter((fact) => fact.active).map((fact) => fact.label).join("; ");
     signal.current_value = `SOFR ${sofr.value.toFixed(2)}% · TGCR ${tgcr.value.toFixed(2)}% · IORB ${iorb.value.toFixed(2)}% · ${spreadBp >= 0 ? "+" : ""}${spreadBp.toFixed(0)} bp SOFR–IORB · ${evaluation.activeFactCount} repo fact(s)`;
     signal.source = "FRED SOFR/SOFR25/SOFR99/TGCRRATE/IORB + NY Fed repo/SRF";
@@ -300,6 +348,7 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
         : "Funding components refreshed; full Canon coverage still blocks green certification.",
     });
     updatedSignals.add(3);
+    }
   }
 
   return { attempts, updatedSignals };

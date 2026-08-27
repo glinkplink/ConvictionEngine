@@ -3,7 +3,7 @@ import test from "node:test";
 import { FRED_TGCR_SERIES, refreshFastFundingSignals } from "../collectors/fast-funding.ts";
 import { fetchFredSeries, type FredSeries } from "../collectors/fred.ts";
 import { SIGNAL_3_CADENCE, seedSnapshot } from "../data/canonical.ts";
-import { assertUpdatedEvidenceTimelines, evaluateH10ObservationStatus, h10Timing, isFutureObservation, observationInstant, rejectFutureObservations } from "../engine/evidence.ts";
+import { assertUpdatedEvidenceTimelines, evaluateH10ObservationStatus, h10Timing, isFutureObservation, latestKnowableSrfBusinessSessionDate, observationInstant, rejectFutureObservations } from "../engine/evidence.ts";
 import { copyForwardSnapshot } from "../engine/snapshot.ts";
 import {
   evaluateFundingGate,
@@ -434,6 +434,7 @@ test("funding coverage distinguishes complete, deferred, and unusable required c
 
 function fundingCollectorDependencies(now: string, failedSeries?: string, checkedAt = now, rateDate = now.slice(0, 10)) {
   const previousDate = new Date(new Date(rateDate + "T00:00:00.000Z").getTime() - 86_400_000).toISOString().slice(0, 10);
+  const asOfDate = latestKnowableSrfBusinessSessionDate(now);
   const rates: Record<string, number> = {
     SOFR: 3.64,
     SOFR25: 3.60,
@@ -456,7 +457,14 @@ function fundingCollectorDependencies(now: string, failedSeries?: string, checke
         { date: rateDate, value: rates[series] ?? 3.65 },
       ], checkedAt);
     },
-    fetchRecentRepoOperations: async () => [],
+    fetchRecentRepoOperations: async () => [{
+      operationDate: asOfDate,
+      operationType: "Repo",
+      operationMethod: "Full Allotment",
+      totalAmountBillions: 0,
+      releasedAt: `${asOfDate}T12:30:31.000Z`,
+      sourceUrl: "https://markets.newyorkfed.org/api/rp/all/all/results/lastTwoWeeks.json",
+    }],
   };
 }
 
@@ -554,4 +562,53 @@ test("Signal 3 incomplete refresh restamps a poisoned parent check without inven
   assert.equal(signal.checked_at, now);
   assert.equal(signal.retrieved_at, now);
   assert.doesNotThrow(() => assertUpdatedEvidenceTimelines(next, refreshed.updatedSignals));
+});
+
+test("Signal 3 NY Fed fetch failure preserves prior facility posture without re-scoring old ops", async () => {
+  const now = "2026-08-24T21:00:00.000Z";
+  const repoOps = [{
+    operationDate: "2026-08-24",
+    operationType: "Repo",
+    operationMethod: "Full Allotment",
+    totalAmountBillions: 6,
+    releasedAt: "2026-08-24T12:30:31.000Z",
+    sourceUrl: "https://markets.newyorkfed.org/api/rp/all/all/results/lastTwoWeeks.json",
+  }];
+  const rateHistory = [
+    { date: "2026-08-24", value: 3.92 },
+  ];
+  const dexHistory = Array.from({ length: 20 }, (_, index) => ({
+    date: new Date(Date.UTC(2026, 7, 6 + index)).toISOString().slice(0, 10),
+    value: 150 - index * 0.1,
+  }));
+  const makeDeps = (failRepo: boolean) => ({
+    now: () => now,
+    fetchFredSeries: async (series: string) => {
+      if (series === "DEXJPUS") return fredSeries(series, dexHistory, now);
+      if (series === "VIXCLS") return fredSeries(series, [{ date: "2026-08-24", value: 18 }], now);
+      const rates: Record<string, number> = {
+        SOFR: 3.92,
+        SOFR25: 3.38,
+        SOFR99: 4.00,
+        TGCRRATE: 3.90,
+        IORB: 3.65,
+      };
+      return fredSeries(series, rateHistory.map((row) => ({ date: row.date, value: rates[series] ?? row.value })), now);
+    },
+    fetchRecentRepoOperations: failRepo
+      ? async () => { throw new Error("NY Fed repo operations unavailable"); }
+      : async () => repoOps,
+  });
+
+  const first = copyForwardSnapshot(structuredClone(seedSnapshot), now);
+  await refreshFastFundingSignals(first, makeDeps(false));
+  const firstSignal = first.signals.find((item) => item.signal_id === 3)!;
+  assert.equal(firstSignal.status, "YELLOW");
+
+  const second = copyForwardSnapshot(first, now);
+  await refreshFastFundingSignals(second, makeDeps(true));
+  const secondSignal = second.signals.find((item) => item.signal_id === 3)!;
+  assert.equal(secondSignal.status, "YELLOW");
+  assert.equal(secondSignal.freshness, "UNKNOWN");
+  assert.match(secondSignal.explanation, /NY Fed facility check failed/i);
 });

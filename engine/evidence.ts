@@ -204,6 +204,22 @@ export function latestCompletedUsBusinessSessionDate(checkedAt: string) {
   return formatIsoDateOnlyUtc(session);
 }
 
+const SRF_KNOWABLE_HOUR_ET = 8;
+const SRF_KNOWABLE_MINUTE_ET = 30;
+
+export function latestKnowableSrfBusinessSessionDate(checkedAt: string) {
+  const etCalendar = instantToEasternCalendarDate(checkedAt);
+  const session = parseIsoDateOnlyUtc(etCalendar);
+  if (session.getUTCDay() === 0 || session.getUTCDay() === 6 || isUsFederalHoliday(session)) {
+    return formatIsoDateOnlyUtc(previousUsBusinessSessionDate(session));
+  }
+  const knowableEt = easternTimeAt(session, SRF_KNOWABLE_HOUR_ET, SRF_KNOWABLE_MINUTE_ET);
+  if (new Date(checkedAt).getTime() < knowableEt.getTime()) {
+    return formatIsoDateOnlyUtc(previousUsBusinessSessionDate(session));
+  }
+  return formatIsoDateOnlyUtc(session);
+}
+
 function observedFixedHoliday(year: number, month: number, day: number) {
   const holiday = new Date(dateAtUtc(year, month, day));
   if (holiday.getUTCDay() === 6) holiday.setUTCDate(holiday.getUTCDate() - 1);

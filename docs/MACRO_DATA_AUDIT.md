@@ -79,7 +79,7 @@ Live checks run 2026-08-27 ~14:17 UTC from cloud agent (`scripts/audit-live-chec
 **Live:** HTTP 200, **31 operations** in JSON.
 **SRF identification (live schema):** `operationType` "Repo" + `operationMethod` "Full Allotment"; legacy `Standing Repo Facility` type string also matches. `Reverse Repo` (ON RRP) never counts as SRF. Amounts use accepted only (`totalAmtAccepted ?? totalAmt`).
 **Thesis Canon (funding yellow, quoted):** “nonroutine SRF ≥$5B or primary credit/swaps/FIMA +$10B WoW; documented dealer/prime haircut or gross reduction. Exclude calendar technicals unless they persist.”
-**Collector behavior (implementation, not Canon):** NY Fed may publish multiple qualifying SRF operations on one business day; accepted usage is summed by `operationDate`. The `srf_facility` fact votes on the latest **completed US business session** as of `checkedAt` (America/New_York calendar date; missing day = $0 accepted). Signal 3 escalation persistence remains `evaluateFundingGate()`, not the NY Fed collector.
+**Collector behavior (implementation, not Canon):** NY Fed may publish multiple qualifying SRF operations on one business day; accepted usage is summed by `operationDate`. The `srf_facility` fact votes on the latest knowable US business session as of `checkedAt` (~08:30 ET); present as-of rows vote SUM vs $5B, absent rows are incomplete/NA (not synthetic $0). Signal 3 escalation persistence remains `evaluateFundingGate()`, not the NY Fed collector.
 
 ### 2.3 Yahoo daily (`collectors/market.ts`)
 
