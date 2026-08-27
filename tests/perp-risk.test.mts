@@ -1279,12 +1279,12 @@ test("posture theme badge uses theme aggregate pct, not account pct", () => {
   assert.ok(total.riskPctOfAccount !== null && total.riskPctOfAccount > 11);
 });
 
-test("Perps open positions use a two-tier strip and keep separated risk labels", () => {
+test("Perps open positions use a four-tier card layout and keep separated risk labels", () => {
   const dashboard = readFileSync(new URL("../components/Dashboard.tsx", import.meta.url), "utf8");
   const positions = readFileSync(new URL("../components/PerpOpenPositions.tsx", import.meta.url), "utf8");
   const panel = readFileSync(new URL("../components/PerpRiskConcentration.tsx", import.meta.url), "utf8");
   const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
-  const stripBlocks = ["Market", "Position", "Entry → mark", "P&L / ROE", "Leverage & liquidation", "Protection & payoff path", "Position risk", "Campaign"];
+  const stripBlocks = ["Market", "Position value", "Unrealized P&L", "Margin", "Entry → mark", "Liquidation", "Funding since open", "Protection & payoff path", "Position risk", "Campaign floor"];
   for (const block of stripBlocks) {
     assert.ok(positions.includes(block), `${block} must appear in the Open Positions strip`);
   }
@@ -1343,7 +1343,7 @@ test("Perps open positions use a two-tier strip and keep separated risk labels",
   assert.match(dashboard, /buildPerpCollateralStressFromSnapshot/);
   assert.match(dashboard, /collateralStress=\{collateralStress\}/);
   assert.match(positions, /Pending adds/);
-  assert.match(positions, /"Floor"/);
+  assert.match(positions, /Campaign floor/);
   assert.match(positions, /At mark/);
   assert.match(panel, /ENTRY-RISK STATUS/);
   assert.match(panel, /AV = account value/);
@@ -1360,14 +1360,17 @@ test("Perps open positions use a two-tier strip and keep separated risk labels",
   assert.doesNotMatch(panel, /add now|Buy SOL|Long crypto/i);
   assert.match(css, /\.perp-position-strip/);
   assert.match(css, /\.perp-open-positions\{[^}]*--sans:var\(--font-geist-sans,Inter\)[^}]*--mono:var\(--font-geist-mono,ui-monospace\)/);
-  assert.match(css, /\.perp-strip-facts/);
-  assert.match(css, /\.perp-strip-manage/);
+  assert.match(css, /\.perp-strip-hero/);
+  assert.match(css, /\.perp-strip-band/);
+  assert.match(css, /\.perp-strip-footer/);
+  assert.match(css, /\.perp-strip-footer-protect/);
   assert.match(css, /\.perp-order-chip/);
-  assert.match(css, /\.perp-order-line\{[^}]*align-items:start/);
-  assert.match(css, /grid-template-areas:"market position entry pnl lev"/);
-  assert.match(css, /@media\(min-width:1280px\)\{[\s\S]*?\.perp-strip-facts\{padding:2px 12px 1px 14px\}/);
-  assert.match(css, /@media\(max-width:1279px\)\{[\s\S]*?grid-template-areas:"market position" "entry pnl" "lev lev"/);
-  assert.match(css, /@media\(max-width:720px\)\{[\s\S]*?grid-template-areas:"market" "position" "entry" "pnl" "lev"/);
+  assert.match(css, /\.perp-protect-row/);
+  assert.match(css, /grid-template-columns:1fr auto 1fr/);
+  assert.match(css, /grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
+  assert.match(css, /grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
+  assert.match(css, /grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  assert.match(css, /@media\(max-width:960px\)\{[\s\S]*?\.perp-strip-band\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)\}/);
   assert.match(css, /\.perp-risk-concentration/);
   assert.match(css, /\.perp-conc-metric-strip/);
   assert.match(css, /\.perp-conc-second-row/);
