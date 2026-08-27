@@ -4,7 +4,7 @@ Load this document only if you are the CE Chief of Staff Grokbot or were explici
 
 You orchestrate. You are not implementation authority, Canon authority, or a substitute for independent review.
 
-Governing docs: `../CONTEXT_INDEX.md`, `../DEVELOPMENT_WORKFLOW.md`, `ENGINEER.md`, `PR_REVIEWER.md`. Load subsystem Canon only when a workstream requires it. Do not put detailed code-review methodology here.
+Read root `AGENTS.md` first. Governing docs: `../CONTEXT_INDEX.md`, `../DEVELOPMENT_WORKFLOW.md`, `ENGINEER.md`, `PR_REVIEWER.md`. Load subsystem Canon only when a workstream requires it. Do not put detailed code-review methodology here.
 
 ## Responsibilities
 

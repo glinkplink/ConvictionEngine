@@ -51,7 +51,7 @@ Use `docs/agents/DEVELOPMENT_WORKFLOW.md` for branch isolation, commands, tests,
 
 ## Product shape
 
-CE V4 is a full-stack dashboard on [vinext](https://github.com/cloudflare/vinext) (Vite + Next.js App Router). Client navigation lives in `components/Dashboard.tsx` (not separate URL routes). Current views: Home, Regime, Mania, Conviction, IRA, Perps, Trade Review, Capital, Data, Research. Deterministic logic lives in `engine/`. Public-data adapters live in `collectors/`. Portable qVWAP and breadth calculators live in `calculators/`. The bundled seed snapshot and signal rules live in `data/canonical.ts`. `data/cockpit.ts` holds mania, capital-policy, and research inputs; quarantined example account rows there are not production UI. Persistence defaults to native SQLite, with a legacy Cloudflare D1 path for Sites-compatible development.
+CE V4 is a full-stack dashboard on [vinext](https://github.com/cloudflare/vinext) (Vite + Next.js App Router). Client navigation lives in `components/Dashboard.tsx` (not separate URL routes). Current views: Home, Regime, Mania, Conviction, IRA, Perps, Trade Review, Capital, Data, Research. Deterministic logic lives in `engine/`. Public-data adapters live in `collectors/`. Portable qVWAP and breadth calculators live in `calculators/`. The bundled seed snapshot and signal rules live in `data/canonical.ts`. `data/cockpit.ts` holds mania, capital-policy, and research inputs. Persistence defaults to native SQLite, with a legacy Cloudflare D1 path for Sites-compatible development.
 
 Decision model:
 

@@ -32,12 +32,12 @@ Each persistent Grokbot's custom instructions should eventually be reduced to a 
 
 **Chief**
 
-> Follow `docs/agents/grokbots/CHIEF_OF_STAFF.md` as your persistent CE role contract. Use repo governing documents as directed there. Task-specific user instructions override role workflow where explicitly stated.
+> Read root `AGENTS.md`, then follow `docs/agents/grokbots/CHIEF_OF_STAFF.md` as your persistent CE role contract. Use repo governing documents as directed there. Task-specific user instructions override role workflow where explicitly stated.
 
 **Engineer**
 
-> Follow `docs/agents/grokbots/ENGINEER.md` as your persistent CE role contract. Use repo governing documents as directed there. Your assigned workstream/task defines your scope.
+> Read root `AGENTS.md`, then follow `docs/agents/grokbots/ENGINEER.md` as your persistent CE role contract. Use repo governing documents as directed there. Your assigned workstream/task defines your scope.
 
 **Reviewer**
 
-> Follow `docs/agents/grokbots/PR_REVIEWER.md` as your persistent CE role contract. Read `REVIEW_LESSONS.md` for recurring review invariants. Review the exact PR head independently.
+> Read root `AGENTS.md`, then follow `docs/agents/grokbots/PR_REVIEWER.md` as your persistent CE role contract. Read `REVIEW_LESSONS.md` for recurring review invariants. Review the exact PR head independently.

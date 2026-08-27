@@ -31,7 +31,7 @@ Role-specific Grokbot contracts under `docs/agents/grokbots/` are **not** standa
 
 - `docs/PERP_STRATEGY_CANON.md` — sealed-sleeve trading policy
 - Thesis Canon — portfolio-wide permission and sealed-speculation constraints
-- `docs/HYPERLIQUID_INTEGRATION.md` — read-only account/market facts; not a trading-policy source
+- `docs/HYPERLIQUID_INTEGRATION.md` — read-only account/market facts, normalized order semantics, and downstream analysis boundaries; not a trading-policy source
 
 **Implementation contracts (not policy)**
 
@@ -40,7 +40,7 @@ Role-specific Grokbot contracts under `docs/agents/grokbots/` are **not** standa
 - `docs/PERP_DECISION_JOURNAL.md`
 - `docs/issues/PERPS_LATENT_ENTRY_RISK.md` — deferred issue, not current behavior
 
-**Read when** touching perp positions, risk, campaigns, Hyperliquid data, LLM analysis packets, position sizing, risk classification, trade review, or replay.
+**Read when** touching perp positions, risk, campaigns, Hyperliquid data, pending orders, TP/payoff paths, LLM analysis packets, position sizing, risk classification, trade review, or replay.
 
 ## IRA
 

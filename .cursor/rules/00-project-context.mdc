@@ -1,8 +1,0 @@
----
-description: Canonical project context entry point for Conviction Engine
-alwaysApply: true
----
-
-Before performing any project task, read and follow the root `/AGENTS.md`. `AGENTS.md` is the universal bootstrap for how coding agents work on Conviction Engine.
-
-Do not duplicate the Canon, governing documents, or full project instructions in Cursor rule files. Thesis/state/signal/evidence/decision semantics come from the current Thesis Canon, not from this rule.

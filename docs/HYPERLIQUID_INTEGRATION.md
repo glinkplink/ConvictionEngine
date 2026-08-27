@@ -29,7 +29,7 @@ All live reads are HTTPS `POST` requests to Hyperliquid's official
   position-TP/SL orders;
 - `userFills` and `portfolio` for limited recent context and available account
   P/L periods;
-- `candleSnapshot` for a future deterministic action engine; and
+- `candleSnapshot` for current analysis packets and causal historical replay; and
 - typed `l2Book` and `recentTrades` methods for future market-microstructure
   ingestion.
 
@@ -76,15 +76,40 @@ entry, mark, value, unrealized P/L, return on equity, leverage/margin mode,
 liquidation price, funding, open interest, previous-day price, daily notional
 volume, and fact-derived risk display metrics.
 
-Open order labels rely on Hyperliquid's explicit `isTrigger`,
-`triggerCondition`, and `isPositionTpsl` fields. The adapter does not guess a
-stop merely from price direction. Fill association fails closed when a
-non-namespaced symbol is ambiguous across DEXes.
+Open order normalization preserves Hyperliquid's explicit `isTrigger`,
+`triggerCondition`, `isPositionTpsl`, order type, side, market, reduce-only flag,
+price, and quantity. Position-aware classification first honors an explicit TP
+or SL kind/type. A matching reduce-only exit on the profit side of entry may be
+classified as a take profit because Hyperliquid can label those orders only as
+reduce-only or position-TP/SL. A stop is never inferred from price direction
+alone: it still requires a trigger/position-TP/SL shape after market and exit
+side match. Orders that cannot be classified safely retain their normalized
+kind. Fill association fails closed when a non-namespaced symbol is ambiguous
+across DEXes.
 
-These data are account facts only. They do not invent CE Theme, Asset,
-Position-state, or Action conclusions. A later deterministic engine can attach
-those judgments to the stable account/DEX/market identity without changing the
-position model.
+The HTTP integration supplies account and market facts only; it is not a
+trading-policy source. Downstream deterministic engines use those normalized
+facts for live-risk diagnostics, Decision Journal records, replay, and review,
+without converting the adapter itself into a Theme, Asset, Position-state, or
+Action authority.
+
+## Read-only risk and payoff analysis
+
+The Perps surface computes deterministic diagnostics from the normalized
+snapshot without sending orders:
+
+- active stops and pending adverse-path entries feed stop-path risk;
+- recent fills support bounded current-campaign reconstruction and Trade Review;
+- active take-profit orders are sorted along the favorable path and shown with
+  quantity, percent-of-open-position, and cumulative residual size;
+- projected realized P/L and campaign floor after a TP fill are explicitly
+  hypothetical scenarios.
+
+Pending take profits do not alter the live campaign floor until a fill occurs.
+If TP quantities exceed the current open position, the UI exposes a data-quality
+warning rather than treating the overlapping or stale quantities as executable
+coverage. Missing campaign history or an unmodelable residual stop path leaves
+the projected floor unavailable.
 
 ## Refresh, cache, and status
 
@@ -134,7 +159,8 @@ append-only collector can retain their history without changing
 - The current page queries open orders for DEX/account pairs with non-zero
   positions, because the page is an open-position risk surface rather than an
   order-entry blotter.
-- Fills are useful recent context, not a rebuilt accounting or tax-lot engine.
+- Recent fills support bounded campaign reconstruction and Trade Review, but do
+  not provide complete lifetime history or a tax-lot accounting engine.
 - No trade recommendation, position sizing, or CE action state is generated
   from this integration. Unified-account collateral stress (UAR) is computed
   separately for display; see below.
