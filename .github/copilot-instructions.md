@@ -1,1 +1,1 @@
-Read and follow the root `AGENTS.md` before performing any project work. `AGENTS.md` is the canonical project-context entry point. If duplicated guidance conflicts, `AGENTS.md` wins.
+Read and follow the root `AGENTS.md` before performing any project work. `AGENTS.md` is the universal bootstrap for how coding agents work on Conviction Engine. Thesis/state/signal/evidence/decision semantics come from the current Thesis Canon, not from this file.

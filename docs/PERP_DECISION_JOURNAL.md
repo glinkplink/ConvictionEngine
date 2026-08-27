@@ -1,6 +1,6 @@
 # Perp Decision Journal
 
-The Decision Journal is an append-only record of deterministic CE decisions. It is the evidence source for future contemporaneous review.
+The Decision Journal is an append-only record of deterministic CE decisions. It is the evidence source for contemporaneous review.
 
 ## Identity and validity
 

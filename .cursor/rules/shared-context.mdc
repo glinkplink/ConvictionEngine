@@ -3,4 +3,4 @@ description: Shared repo context pointer
 alwaysApply: true
 ---
 
-@AGENTS.md
+Read and follow the root `/AGENTS.md`. It is the universal bootstrap for how coding agents work on Conviction Engine.
