@@ -1,4 +1,5 @@
 import type { HyperliquidFill, HyperliquidOrder, HyperliquidPosition } from "@/data/hyperliquid";
+import { classifyOrderForPosition, formatOrderChipPrice, sortTakeProfitOrders, takeProfitCoverage, takeProfitOrders, takeProfitSharePct } from "@/lib/hyperliquid-order-classify";
 
 /** Live-position / book risk policy version. Distinct from trading strategy version `ce-perps-v1`. */
 export const CE_PERP_LIVE_RISK_POLICY_VERSION = "ce-perps-live-risk-v4" as const;
@@ -366,7 +367,10 @@ function expectedEntrySide(position: HyperliquidPosition): HyperliquidOrder["sid
 
 function stopOrders(position: HyperliquidPosition): HyperliquidOrder[] {
   return position.orders.filter((order) =>
-    order.kind === "STOP_LOSS" && order.reduceOnly && order.side === expectedExitSide(position) && order.marketId === position.marketId,
+    classifyOrderForPosition(order, position) === "STOP_LOSS"
+    && order.reduceOnly
+    && order.side === expectedExitSide(position)
+    && order.marketId === position.marketId,
   );
 }
 
@@ -634,6 +638,153 @@ export function calculatePerpPositionRisk(position: HyperliquidPosition, account
     simulationLimitation: reachesTerminalOutcome ? null : "Active orders leave exposure open after the adverse path; a full terminal outcome is unavailable.",
     hasUnavailableStopData: false,
     stopLegs: simulation.stopLegs,
+  };
+}
+
+export type PerpTakeProfitPathStep = {
+  orderId: string;
+  price: number;
+  /** Resting order quantity reported by Hyperliquid. */
+  quantity: number;
+  /** Quantity this cumulative scenario can actually close after earlier TPs. */
+  effectiveFillQuantity: number;
+  percentOfOpenPosition: number | null;
+  reduceOnly: boolean;
+  orderType: string | null;
+  distanceFromMarkPct: number | null;
+  estimatedRealizedPnlIfFilled: number;
+  residualPositionQuantityAfter: number;
+  projectedRealizedCampaignPnlAfterFill: number | null;
+  /** Hypothetical only — not live Campaign Floor until the TP fill occurs. */
+  projectedCampaignFloorAfterFill: number | null;
+  scenarioLabel: "hypothetical";
+};
+
+export type PerpTakeProfitPathSummary = {
+  steps: PerpTakeProfitPathStep[];
+  totalQuantityCovered: number;
+  totalCoveragePct: number | null;
+  runnerQuantityIfAllFill: number | null;
+  coverageExceedsPosition: boolean;
+  hasNoTakeProfitPlan: boolean;
+  coverageDataQualityWarning: string | null;
+};
+
+function distanceFromMarkPct(position: HyperliquidPosition, price: number): number | null {
+  if (!validNumber(position.markPrice) || position.markPrice === 0) return null;
+  return ((price - position.markPrice) / position.markPrice) * 100;
+}
+
+function takeProfitOrderQuantity(order: HyperliquidOrder, openSize: number): number | null {
+  if (!(openSize > 0)) return null;
+  if (!validNumber(order.size) || order.size <= 0) return null;
+  return order.size;
+}
+
+function projectedStopPathPnl(position: HyperliquidPosition): number | null {
+  if (!(position.size > 0) || !validNumber(position.markPrice) || !validNumber(position.entryPrice)) return null;
+  const stops = stopOrders(position);
+  const allEntries = activeLimitEntries(position);
+  const hasUnavailableStopData = stops.some((order) => !validNumber(order.triggerPrice) || order.triggerPrice <= 0
+    || (!order.isPositionTpsl && (!validNumber(order.size) || order.size <= 0)));
+  const hasUnavailableEntryData = allEntries.some((order) => !validNumber(order.limitPrice) || order.limitPrice <= 0
+    || !validNumber(order.size) || order.size <= 0);
+  const hasUnsupportedOrder = hasUnsupportedAdversePathOrder(position);
+  const hasStopOutsideAdversePath = stops.some((order) => !isOnAdversePath(position, order.triggerPrice!));
+  if (!stops.length || hasUnavailableStopData || hasUnsupportedStopExecution(stops) || hasUnavailableEntryData
+    || hasUnsupportedOrder || hasStopOutsideAdversePath) return null;
+
+  const entries = allEntries.filter((order) => validNumber(order.limitPrice) && isOnAdversePath(position, order.limitPrice));
+  const simulation = simulateAdverseCampaignPath(position, stops, entries);
+  return simulation.samePriceCollision ? null : simulation.expectedStopPnl;
+}
+
+/**
+ * Builds a cumulative TP payoff path for analysis. Pending TPs do not affect live
+ * campaign floor; projectedCampaignFloorAfterFill is labeled hypothetical.
+ */
+export function buildTakeProfitPathAnalysis(position: HyperliquidPosition): PerpTakeProfitPathSummary {
+  const sorted = sortTakeProfitOrders(position, takeProfitOrders(position));
+  const coverage = takeProfitCoverage(position, sorted);
+  const campaign = reconstructCurrentPerpCampaign(position);
+  const direction = position.side === "LONG" ? 1 : -1;
+  const entry = position.entryPrice;
+  const hasNoTakeProfitPlan = sorted.length === 0;
+
+  if (hasNoTakeProfitPlan) {
+    return {
+      steps: [],
+      totalQuantityCovered: 0,
+      totalCoveragePct: null,
+      runnerQuantityIfAllFill: validNumber(position.size) ? position.size : null,
+      coverageExceedsPosition: false,
+      hasNoTakeProfitPlan: true,
+      coverageDataQualityWarning: null,
+    };
+  }
+
+  let cumulativeQuantity = 0;
+  let cumulativeTpPnl = 0;
+  const steps: PerpTakeProfitPathStep[] = [];
+
+  for (const order of sorted) {
+    const price = formatOrderChipPrice(order);
+    if (!validNumber(price) || !validNumber(entry)) continue;
+    const remainingOpen = Math.max(0, position.size - cumulativeQuantity);
+    const quantity = takeProfitOrderQuantity(order, position.size);
+    if (quantity === null || quantity <= 0) continue;
+
+    const effectiveFillQuantity = Math.min(quantity, remainingOpen);
+    cumulativeQuantity += effectiveFillQuantity;
+    const tpPnl = direction * (price - entry) * effectiveFillQuantity;
+    cumulativeTpPnl += tpPnl;
+    const residualPositionQuantityAfter = Math.max(0, position.size - cumulativeQuantity);
+    const residualPosition: HyperliquidPosition = { ...position, size: residualPositionQuantityAfter };
+    const canProjectFloor = campaign.status === "AVAILABLE"
+      && campaign.realizedPnl !== null
+      && validNumber(position.markPrice)
+      && validNumber(position.entryPrice)
+      && residualPositionQuantityAfter >= 0;
+    let projectedCampaignFloorAfterFill: number | null = null;
+    let projectedRealizedCampaignPnlAfterFill: number | null = null;
+    if (canProjectFloor) {
+      projectedRealizedCampaignPnlAfterFill = campaign.realizedPnl! + cumulativeTpPnl;
+      if (residualPositionQuantityAfter <= Math.max(1e-9, position.size * 1e-8)) {
+        projectedCampaignFloorAfterFill = projectedRealizedCampaignPnlAfterFill;
+      } else {
+        const stopPathPnl = projectedStopPathPnl(residualPosition);
+        if (stopPathPnl !== null) projectedCampaignFloorAfterFill = projectedRealizedCampaignPnlAfterFill + stopPathPnl;
+      }
+    }
+
+    steps.push({
+      orderId: order.id,
+      price,
+      quantity,
+      effectiveFillQuantity,
+      percentOfOpenPosition: takeProfitSharePct(order, position.size),
+      reduceOnly: order.reduceOnly,
+      orderType: order.orderType,
+      distanceFromMarkPct: distanceFromMarkPct(position, price),
+      estimatedRealizedPnlIfFilled: tpPnl,
+      residualPositionQuantityAfter,
+      projectedRealizedCampaignPnlAfterFill,
+      projectedCampaignFloorAfterFill,
+      scenarioLabel: "hypothetical",
+    });
+  }
+
+  const runnerQuantityIfAllFill = Math.max(0, position.size - cumulativeQuantity);
+  return {
+    steps,
+    totalQuantityCovered: coverage.totalQuantity,
+    totalCoveragePct: coverage.coveragePct,
+    runnerQuantityIfAllFill,
+    coverageExceedsPosition: coverage.exceedsPosition,
+    hasNoTakeProfitPlan: false,
+    coverageDataQualityWarning: coverage.exceedsPosition
+      ? "Active take-profit quantities exceed the current open position size; displayed TP percentages may not reflect executable coverage."
+      : null,
   };
 }
 

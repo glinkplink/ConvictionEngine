@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { HyperliquidOrder, HyperliquidPosition } from "../data/hyperliquid.ts";
+import {
+  classifyOrderForPosition,
+  sortTakeProfitOrders,
+  takeProfitCoverage,
+  takeProfitOrders,
+  formatOrderChipPrice,
+} from "../lib/hyperliquid-order-classify.ts";
+
+function position(overrides: Partial<HyperliquidPosition> = {}): HyperliquidPosition {
+  return {
+    id: "ETH:master", accountId: "master", accountAddress: "0x1", accountName: null, dex: "",
+    marketId: "ETH", coin: "ETH", displaySymbol: "ETH", side: "LONG", size: 1, entryPrice: 2400, markPrice: 2558,
+    positionValue: 2558, unrealizedPnl: 158, returnOnEquity: 0.1, leverage: 5, marginMode: "cross", marginUsed: 500,
+    liquidationPrice: 2000, fundingSinceOpen: null, fundingAllTime: null, funding: null, openInterest: null,
+    previousDayPrice: null, dayNotionalVolume: null, distanceToLiquidationPct: null, notionalToAccountValuePct: null,
+    unrealizedPnlToAccountValuePct: null, orders: [], recentFills: [], historicalFills: [],
+    ...overrides,
+  };
+}
+
+function order(overrides: Partial<HyperliquidOrder>): HyperliquidOrder {
+  return {
+    id: "tp-1", marketId: "ETH", coin: "ETH", kind: "REDUCE_ONLY", side: "SELL", limitPrice: 2558, triggerPrice: null,
+    triggerCondition: "N/A", orderType: "Limit", size: 0.099, originalSize: 0.099, reduceOnly: true, isTrigger: false,
+    isPositionTpsl: false, timestamp: null,
+    ...overrides,
+  };
+}
+
+test("reduce-only profit-side limits classify as take profits", () => {
+  const item = position({
+    orders: [
+      order({ id: "tp-1", limitPrice: 2558, size: 0.099 }),
+      order({ id: "tp-2", limitPrice: 2615, size: 0.148 }),
+      order({ id: "tp-3", limitPrice: 2750, size: 0.197 }),
+    ],
+  });
+  const tps = takeProfitOrders(item);
+  assert.equal(tps.length, 3);
+  assert.deepEqual(tps.map((entry) => entry.id), ["tp-1", "tp-2", "tp-3"]);
+});
+
+test("entry ladders and non-reduce-only limits are not classified as take profits", () => {
+  const item = position({
+    orders: [
+      order({ id: "entry", kind: "LIMIT", side: "BUY", reduceOnly: false, limitPrice: 2300, size: 0.5 }),
+      order({ id: "sell-limit", kind: "LIMIT", side: "SELL", reduceOnly: false, limitPrice: 2700, size: 0.2 }),
+    ],
+  });
+  assert.equal(takeProfitOrders(item).length, 0);
+  assert.equal(classifyOrderForPosition(item.orders[0], item), "LIMIT");
+});
+
+test("short profit-side reduce-only buys classify as take profits and sort highest first", () => {
+  const item = position({
+    side: "SHORT",
+    entryPrice: 3000,
+    markPrice: 3200,
+    orders: [
+      order({ id: "tp-low", kind: "POSITION_TPSL", side: "BUY", limitPrice: 2800, size: 0.1, isPositionTpsl: true }),
+      order({ id: "tp-high", kind: "REDUCE_ONLY", side: "BUY", limitPrice: 2900, size: 0.05 }),
+    ],
+  });
+  const sorted = sortTakeProfitOrders(item, takeProfitOrders(item));
+  assert.deepEqual(sorted.map((entry) => entry.id), ["tp-high", "tp-low"]);
+  assert.ok(Math.abs((takeProfitCoverage(item, sorted).coveragePct ?? 0) - 15) < 1e-9);
+});
+
+test("adverse-side position TP/SL classifies as stop loss", () => {
+  const item = position({
+    orders: [order({ id: "stop", kind: "POSITION_TPSL", side: "SELL", limitPrice: 2300, size: 1, isPositionTpsl: true })],
+  });
+  assert.equal(classifyOrderForPosition(item.orders[0], item), "STOP_LOSS");
+});
+
+test("order chip price ignores zero trigger placeholders and uses limit price", () => {
+  const item = order({ limitPrice: 2555, triggerPrice: 0 });
+  assert.equal(formatOrderChipPrice(item), 2555);
+});
+
+test("take profit coverage warns when cumulative quantity exceeds open size", () => {
+  const item = position({
+    size: 1,
+    orders: [
+      order({ id: "tp-1", size: 0.6 }),
+      order({ id: "tp-2", size: 0.6 }),
+    ],
+  });
+  const coverage = takeProfitCoverage(item, takeProfitOrders(item));
+  assert.equal(coverage.exceedsPosition, true);
+  assert.ok((coverage.coveragePct ?? 0) > 100);
+});
