@@ -250,6 +250,12 @@
 .perp-num{font-variant-numeric:tabular-nums}
 .perp-strip-label{display:block;margin-bottom:2px;color:var(--dim);font:650 10px/1.15 var(--sans);letter-spacing:.06em;text-transform:uppercase}
 .perp-strip-hero{display:flex;align-items:center;gap:14px;padding:8px 14px;min-height:72px;border-bottom:1px solid var(--line-2);background:var(--surface);flex-wrap:wrap}
+.perp-strip-hero.perp-risk-low{background:var(--green-soft)}
+.perp-strip-hero.perp-risk-normal{background:var(--cyan-soft)}
+.perp-strip-hero.perp-risk-assertive{background:var(--gold-soft)}
+.perp-strip-hero.perp-risk-elevated{background:var(--orange-soft)}
+.perp-strip-hero.perp-risk-high{background:var(--red-soft)}
+.perp-strip-hero.perp-risk-extreme,.perp-strip-hero.perp-risk-critical{background:var(--crimson-soft)}
 .perp-strip-hero-left{display:flex;flex-direction:column;gap:4px;flex-shrink:0;min-width:0}
 .perp-strip-badge-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 .perp-strip-hero-market-row{display:flex;align-items:flex-end;gap:18px}
@@ -258,12 +264,6 @@
 .perp-strip-hero-value strong{display:block;color:var(--text);font:750 22px/1.05 var(--mono)}
 .perp-strip-hero-market small{display:block;margin-top:2px;color:var(--muted);font-size:12px;line-height:1.2}
 .perp-strip-hero-risk{flex:1;min-width:140px;display:flex;flex-direction:column;align-items:center;align-self:center;text-align:center;padding:6px 10px;border-radius:8px}
-.perp-risk-glow-low{background:rgba(79,222,176,.06)}
-.perp-risk-glow-normal{background:rgba(98,204,227,.06)}
-.perp-risk-glow-assertive{background:rgba(241,184,93,.07)}
-.perp-risk-glow-elevated{background:rgba(251,146,60,.08)}
-.perp-risk-glow-high{background:rgba(255,123,132,.07)}
-.perp-risk-glow-extreme,.perp-risk-glow-critical{background:rgba(220,38,38,.08)}
 .perp-strip-hero-end{display:flex;align-items:center;gap:16px;flex-shrink:0;margin-left:auto;flex-wrap:wrap}
 .perp-theme-badge{display:inline-flex;align-items:center;padding:2px 6px;border:1px solid rgba(98,204,227,.34);border-radius:999px;background:var(--cyan-soft);color:var(--cyan);font:650 11px/1 var(--sans)}
 .perp-side-badge{display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border:1px solid;border-radius:999px;font:650 11px/1 var(--sans)}

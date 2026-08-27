@@ -32,13 +32,3 @@ export function tpPanelStyle(state: PerpTpPathState | null | undefined): PlanPan
 export function stopPanelStyle(state: PerpStopProtectionState | null | undefined): PlanPanelTokens {
   return state ? STOP_PANEL_STYLES[state] ?? NEUTRAL_PANEL : NEUTRAL_PANEL;
 }
-
-export const POSITION_RISK_GLOW: Record<string, string> = {
-  low: "perp-risk-glow-low",
-  normal: "perp-risk-glow-normal",
-  assertive: "perp-risk-glow-assertive",
-  elevated: "perp-risk-glow-elevated",
-  high: "perp-risk-glow-high",
-  extreme: "perp-risk-glow-extreme",
-  critical: "perp-risk-glow-critical",
-};

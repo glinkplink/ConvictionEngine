@@ -16,7 +16,7 @@ import {
   type PerpStopPathDisplayStep,
   type PerpTpPathDisplayStep,
 } from "@/engine/perp-risk";
-import { POSITION_RISK_GLOW, stopPanelStyle, tpPanelStyle } from "@/components/perp-plan-state-styles";
+import { stopPanelStyle, tpPanelStyle } from "@/components/perp-plan-state-styles";
 
 const moneyPrecise = (value: number | null | undefined) => value === null || value === undefined || !Number.isFinite(value) ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(value);
 const priceWhole = (value: number | null | undefined) => value === null || value === undefined || !Number.isFinite(value) ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(value);
@@ -208,12 +208,11 @@ function tpNodesFromSteps(steps: PerpTpPathDisplayStep[]): SkeletalNode[] {
 function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { position: HyperliquidPosition; risk: PerpPositionRisk; onSelect: (position: HyperliquidPosition) => void; onAnalyze: (position: HyperliquidPosition) => void }) {
   const theme = classifyPerpTheme(position.displaySymbol);
   const positionRisk = risk.riskPctOfAccount === null ? null : classifyPerpPositionRisk(risk.riskPctOfAccount);
-  const rowRiskClass = positionRisk
-    ? `perp-risk-${positionRisk.level.toLowerCase()}`
-    : (risk.protection === "UNPROTECTED" || risk.protection === "UNKNOWN") ? "perp-risk-critical" : "";
-  const riskGlowClass = positionRisk
-    ? POSITION_RISK_GLOW[positionRisk.level.toLowerCase()] ?? ""
-    : (risk.protection === "UNPROTECTED" || risk.protection === "UNKNOWN") ? POSITION_RISK_GLOW.critical : "";
+  const rowRiskClass = risk.protection === "UNPROTECTED" || risk.protection === "UNKNOWN"
+    ? "perp-risk-critical"
+    : positionRisk
+      ? `perp-risk-${positionRisk.level.toLowerCase()}`
+      : "";
   const stopDisplay = buildStopProtectionPathDisplay(position, risk);
   const tpDisplay = buildTpPathDisplay(position);
   const stopState = classifyPerpStopProtectionState(risk, risk.stopLegs.length);
@@ -244,7 +243,7 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
       }
     }}
   >
-    <div className="perp-strip-hero">
+    <div className={`perp-strip-hero ${rowRiskClass}`.trim()}>
       <div className="perp-strip-hero-left">
         <div className="perp-strip-badge-row">
           <span className="perp-theme-badge">{theme === "UNCLASSIFIED" ? "Unclassified" : theme}</span>
@@ -262,7 +261,7 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
         </div>
       </div>
 
-      <section className={`perp-strip-hero-risk ${riskGlowClass}`.trim()} aria-label="Position risk">
+      <section className="perp-strip-hero-risk" aria-label="Position risk">
         <StripLabel>Position risk</StripLabel>
         <div className="perp-risk-pill-wrap">
           {risk.protection === "UNPROTECTED" || risk.protection === "UNKNOWN"
