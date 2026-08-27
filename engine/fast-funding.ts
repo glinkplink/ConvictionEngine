@@ -175,7 +175,7 @@ export function evaluateFundingGate(input: {
   observedAt: string;
   checkedAt: string;
   cadence: string;
-  srfStress: boolean;
+  srfStress: boolean | null;
   srfDetail: string;
   dealerPrimeFact?: boolean;
   dealerPrimeDetail?: string;
@@ -198,8 +198,8 @@ export function evaluateFundingGate(input: {
   const srfFact: FundingFact = {
     id: "srf_facility",
     label: "Standing Repo Facility use",
-    active: input.srfStress,
-    available: true,
+    active: input.srfStress === true,
+    available: input.srfStress !== null,
     detail: input.srfDetail,
   };
   const dealerFact: FundingFact = {

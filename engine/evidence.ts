@@ -207,15 +207,24 @@ export function latestCompletedUsBusinessSessionDate(checkedAt: string) {
 const SRF_KNOWABLE_HOUR_ET = 8;
 const SRF_KNOWABLE_MINUTE_ET = 30;
 
+function previousDeskOperatingSessionDate(date: Date) {
+  const prior = new Date(dateAtUtc(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  prior.setUTCDate(prior.getUTCDate() - 1);
+  while (prior.getUTCDay() === 0 || prior.getUTCDay() === 6 || isUsMarketHoliday(prior)) {
+    prior.setUTCDate(prior.getUTCDate() - 1);
+  }
+  return prior;
+}
+
 export function latestKnowableSrfBusinessSessionDate(checkedAt: string) {
   const etCalendar = instantToEasternCalendarDate(checkedAt);
   const session = parseIsoDateOnlyUtc(etCalendar);
-  if (session.getUTCDay() === 0 || session.getUTCDay() === 6 || isUsFederalHoliday(session)) {
-    return formatIsoDateOnlyUtc(previousUsBusinessSessionDate(session));
+  if (session.getUTCDay() === 0 || session.getUTCDay() === 6 || isUsMarketHoliday(session)) {
+    return formatIsoDateOnlyUtc(previousDeskOperatingSessionDate(session));
   }
   const knowableEt = easternTimeAt(session, SRF_KNOWABLE_HOUR_ET, SRF_KNOWABLE_MINUTE_ET);
   if (new Date(checkedAt).getTime() < knowableEt.getTime()) {
-    return formatIsoDateOnlyUtc(previousUsBusinessSessionDate(session));
+    return formatIsoDateOnlyUtc(previousDeskOperatingSessionDate(session));
   }
   return formatIsoDateOnlyUtc(session);
 }

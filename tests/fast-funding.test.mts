@@ -296,6 +296,59 @@ test("SOFR/IORB spread alone cannot clear the funding gate", () => {
   assert.equal(sofrIorbOnlyWouldClear(calm.facts.filter((fact) => fact.active)), true);
 });
 
+test("unknown SRF does not block yellow when two other repo facts are active", () => {
+  const yellow = fundingInput({
+    sofr: [
+      { date: "2026-01-05", value: 3.64 },
+      { date: "2026-01-06", value: 3.90 },
+      { date: "2026-01-07", value: 3.91 },
+    ],
+    tgcr: [
+      { date: "2026-01-05", value: 3.63 },
+      { date: "2026-01-06", value: 3.62 },
+      { date: "2026-01-07", value: 3.61 },
+    ],
+    sofr25: [
+      { date: "2026-01-05", value: 3.38 },
+      { date: "2026-01-06", value: 3.38 },
+      { date: "2026-01-07", value: 3.38 },
+    ],
+    sofr99: [
+      { date: "2026-01-05", value: 3.42 },
+      { date: "2026-01-06", value: 3.95 },
+      { date: "2026-01-07", value: 3.98 },
+    ],
+    iorb: [
+      { date: "2026-01-05", value: 3.65 },
+      { date: "2026-01-06", value: 3.65 },
+      { date: "2026-01-07", value: 3.65 },
+    ],
+    observedAt: "2026-01-07T20:00:00.000Z",
+    checkedAt: "2026-01-08T12:00:00.000Z",
+    srfStress: null,
+    srfDetail: "NY Fed facility check unavailable",
+  });
+  const srfFact = yellow.facts.find((fact) => fact.id === "srf_facility")!;
+  assert.equal(srfFact.active, false);
+  assert.equal(srfFact.available, false);
+  assert.equal(yellow.yellow, true);
+  assert.equal(yellow.red, false);
+});
+
+test("unknown SRF with fewer than two other active facts does not invent yellow", () => {
+  const calm = fundingInput({
+    sofr: [{ date: "2026-01-06", value: 3.64 }],
+    tgcr: [{ date: "2026-01-06", value: 3.63 }],
+    sofr25: [{ date: "2026-01-06", value: 3.60 }],
+    sofr99: [{ date: "2026-01-06", value: 3.68 }],
+    iorb: [{ date: "2026-01-06", value: 3.65 }],
+    srfStress: null,
+    srfDetail: "SRF as-of 2026-01-07 incomplete",
+  });
+  assert.equal(calm.yellow, false);
+  assert.equal(calm.facts.find((fact) => fact.id === "srf_facility")?.available, false);
+});
+
 test("funding yellow requires two qualifying facts", () => {
   const yellow = fundingInput({
     sofr: [
@@ -564,7 +617,76 @@ test("Signal 3 incomplete refresh restamps a poisoned parent check without inven
   assert.doesNotThrow(() => assertUpdatedEvidenceTimelines(next, refreshed.updatedSignals));
 });
 
-test("Signal 3 NY Fed fetch failure preserves prior facility posture without re-scoring old ops", async () => {
+function stressedFundingFredDeps(now: string, repo: "fail" | "empty" | Array<{
+  operationDate: string;
+  operationType: string;
+  operationMethod: string;
+  totalAmountBillions: number;
+  releasedAt: string;
+  sourceUrl: string;
+}>) {
+  const rateDates = ["2026-08-24", "2026-08-25", "2026-08-26"];
+  const seriesRates: Record<string, number[]> = {
+    SOFR: [3.64, 3.90, 3.92],
+    SOFR25: [3.60, 3.38, 3.38],
+    SOFR99: [3.68, 3.95, 4.00],
+    TGCRRATE: [3.63, 3.88, 3.90],
+    IORB: [3.65, 3.65, 3.65],
+  };
+  const dexHistory = Array.from({ length: 20 }, (_, index) => ({
+    date: new Date(Date.UTC(2026, 7, 6 + index)).toISOString().slice(0, 10),
+    value: 150 - index * 0.1,
+  }));
+  return {
+    now: () => now,
+    fetchFredSeries: async (series: string) => {
+      if (series === "DEXJPUS") return fredSeries(series, dexHistory, now);
+      if (series === "VIXCLS") return fredSeries(series, [{ date: "2026-08-26", value: 18 }], now);
+      const history = rateDates.map((date, index) => ({
+        date,
+        value: seriesRates[series]?.[index] ?? 3.65,
+      }));
+      return fredSeries(series, history, now);
+    },
+    fetchRecentRepoOperations: repo === "fail"
+      ? async () => { throw new Error("NY Fed repo operations unavailable"); }
+      : async () => (repo === "empty" ? [] : repo),
+  };
+}
+
+test("Signal 3 escalates to yellow from FRED facts when NY Fed fetch fails", async () => {
+  const now = "2026-08-26T21:00:00.000Z";
+  const next = copyForwardSnapshot(structuredClone(seedSnapshot), now);
+  const signal = next.signals.find((item) => item.signal_id === 3)!;
+  assert.match(signal.status, /NO YELLOW|PARTIAL/i);
+
+  await refreshFastFundingSignals(next, stressedFundingFredDeps(now, "fail"));
+  const refreshed = next.signals.find((item) => item.signal_id === 3)!;
+  assert.equal(refreshed.status, "YELLOW");
+  assert.equal(refreshed.freshness, "UNKNOWN");
+  assert.match(refreshed.explanation, /Two or more repo stress facts are active/i);
+});
+
+test("Signal 3 escalates to yellow from FRED facts when SRF as-of row is incomplete", async () => {
+  const now = "2026-08-26T21:00:00.000Z";
+  const next = copyForwardSnapshot(structuredClone(seedSnapshot), now);
+  await refreshFastFundingSignals(next, stressedFundingFredDeps(now, "empty"));
+  const signal = next.signals.find((item) => item.signal_id === 3)!;
+  assert.equal(signal.status, "YELLOW");
+  assert.equal(signal.freshness, "UNKNOWN");
+  assert.match(signal.explanation, /Two or more repo stress facts are active/i);
+});
+
+test("Signal 3 does not invent yellow when SRF is unknown and fewer than two other facts are active", async () => {
+  const now = "2026-08-26T21:00:00.000Z";
+  const next = copyForwardSnapshot(structuredClone(seedSnapshot), now);
+  await refreshFastFundingSignals(next, fundingCollectorDependencies(now, undefined, now, "2026-08-26"));
+  const calm = next.signals.find((item) => item.signal_id === 3)!;
+  assert.match(calm.status, /NO YELLOW|PARTIAL/i);
+  assert.notEqual(calm.status, "YELLOW");
+});
+
+test("Signal 3 NY Fed fetch failure re-evaluates gate without re-scoring preserved facility ops", async () => {
   const now = "2026-08-24T21:00:00.000Z";
   const repoOps = [{
     operationDate: "2026-08-24",
@@ -610,5 +732,6 @@ test("Signal 3 NY Fed fetch failure preserves prior facility posture without re-
   const secondSignal = second.signals.find((item) => item.signal_id === 3)!;
   assert.equal(secondSignal.status, "YELLOW");
   assert.equal(secondSignal.freshness, "UNKNOWN");
-  assert.match(secondSignal.explanation, /NY Fed facility check failed/i);
+  assert.match(secondSignal.explanation, /Two or more repo stress facts are active/i);
+  assert.doesNotMatch(secondSignal.explanation, /prior.*preserved/i);
 });

@@ -9,6 +9,7 @@ import {
   type NyFedRepoOperation,
 } from "../collectors/nyfed.ts";
 import { evaluateFundingGate } from "../engine/fast-funding.ts";
+import { latestKnowableSrfBusinessSessionDate } from "../engine/evidence.ts";
 
 function liveOperation(overrides: Partial<NyFedRepoOperation> & Pick<NyFedRepoOperation, "operationDate">): NyFedRepoOperation {
   return {
@@ -118,6 +119,33 @@ test("same Eastern operation date is retained after UTC midnight on the prior ET
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("Good Friday April 3 2026 is not a knowable Desk SRF session day", () => {
+  assert.equal(latestKnowableSrfBusinessSessionDate(atEtSummer("2026-04-03", 10)), "2026-04-02");
+});
+
+test("weekend after Good Friday April 3 uses April 2 Desk session when no April 3 row exists", () => {
+  const operations = [liveOperation({ operationDate: "2026-04-02", totalAmountBillions: 6 })];
+  const stress = recentSrfStress(operations, atEtSummer("2026-04-04", 10));
+  assert.equal(stress.asOfDate, "2026-04-02");
+  assert.equal(stress.coverage, "complete");
+  assert.equal(stress.observed, true);
+});
+
+test("early Monday after Good Friday April 3 uses April 2 Desk session", () => {
+  const operations = [liveOperation({ operationDate: "2026-04-02", totalAmountBillions: 6 })];
+  const stress = recentSrfStress(operations, atEtSummer("2026-04-06", 7));
+  assert.equal(stress.asOfDate, "2026-04-02");
+  assert.equal(stress.coverage, "complete");
+});
+
+test("observed Independence Day Friday July 3 2026 is not a knowable Desk SRF session day", () => {
+  assert.equal(latestKnowableSrfBusinessSessionDate(atEtSummer("2026-07-03", 10)), "2026-07-02");
+  const operations = [liveOperation({ operationDate: "2026-07-02", totalAmountBillions: 6 })];
+  const stress = recentSrfStress(operations, atEtSummer("2026-07-03", 10));
+  assert.equal(stress.asOfDate, "2026-07-02");
+  assert.equal(stress.coverage, "complete");
 });
 
 test("Monday 10:00 ET after published >=$5B SRF activates on Monday as-of", () => {
