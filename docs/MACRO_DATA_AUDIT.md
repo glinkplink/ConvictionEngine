@@ -1,8 +1,8 @@
 # Macro / economic / market-context data audit
 
-**Branch:** `feature/macro-data-pipeline`  
-**Audit date:** 2026-08-27 (UTC)  
-**Scope:** Collectors, evidence freshness, snapshot refresh orchestration, canonical seed schema, engine gates, DATA/REGIME consumers (data layer only).  
+**Branch:** `feature/macro-data-pipeline`
+**Audit date:** 2026-08-27 (UTC)
+**Scope:** Collectors, evidence freshness, snapshot refresh orchestration, canonical seed schema, engine gates, DATA/REGIME consumers (data layer only).
 **Out of scope:** PERPS/IRA, Regime UI redesign, schedulers, paid APIs, DTCC/TRACE/issuer-credit expansion (checklist items are reference only).
 
 This audit is independent of `docs/REGIME_EVIDENCE_REFRESH_CHECKLIST.md`. Checklist items appear below only where the code audit confirms them.
@@ -53,8 +53,8 @@ Live checks run 2026-08-27 ~14:17 UTC from cloud agent (`scripts/audit-live-chec
 
 ### 2.1 FRED (`collectors/fred.ts`)
 
-**Method:** `fredgraph.csv?id={series}` (no API key).  
-**Transform:** `rejectFutureObservations`, `observationInstant(date)` → `T20:00:00.000Z`.  
+**Method:** `fredgraph.csv?id={series}` (no API key).
+**Transform:** `rejectFutureObservations`, `observationInstant(date)` → `T20:00:00.000Z`.
 **Failure:** throws; refresh preserves prior observation.
 
 | Series ID | Signal(s) | Latest obs (live) | History | Cadence | Consumer |
@@ -74,15 +74,15 @@ Live checks run 2026-08-27 ~14:17 UTC from cloud agent (`scripts/audit-live-chec
 
 ### 2.2 NY Fed repo (`collectors/nyfed.ts`)
 
-**URL:** `https://markets.newyorkfed.org/api/rp/all/all/results/lastTwoWeeks.json`  
-**Signal:** 3 (`srf_facility` component, SRF stress fact)  
-**Live:** HTTP 200, **31 operations** in JSON.  
-**Bug:** Parser filters on `operation.totalAmt` (undefined in current API). All operations dropped → **0 ingested**. Fields present: `totalAmtAccepted`, `totalAmtSubmitted` (e.g. 1,000,000 each on sample overnight repo).  
+**URL:** `https://markets.newyorkfed.org/api/rp/all/all/results/lastTwoWeeks.json`
+**Signal:** 3 (`srf_facility` component, SRF stress fact)
+**Live:** HTTP 200, **31 operations** in JSON.
+**Bug:** Parser filters on `operation.totalAmt` (undefined in current API). All operations dropped → **0 ingested**. Fields present: `totalAmtAccepted`, `totalAmtSubmitted` (e.g. 1,000,000 each on sample overnight repo).
 **SRF in last two weeks:** 0 operations matching "Standing Repo Facility" (normal calm period).
 
 ### 2.3 Yahoo daily (`collectors/market.ts`)
 
-**URL:** `query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range={range}`  
+**URL:** `query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range={range}`
 **Signals:** 4 (QQQ, SOXX), 5 (SPY, RSP); VIX attempted for display only.
 
 | Symbol | Latest obs (live) | Points | Session status | Route labels |
@@ -97,9 +97,9 @@ Signals 4/5 use `marketSessionExpiresAt` on the **signal**; `snapshot.market.*` 
 
 ### 2.4 Coinbase BTC (`collectors/crypto.ts`)
 
-**URL:** `api.coinbase.com/v2/prices/BTC-USD/spot`  
-**Signal:** 12 (spot only; ETF/derivatives partial)  
-**Live:** HTTP 200, $79,554.79, `observedAt` = request time.  
+**URL:** `api.coinbase.com/v2/prices/BTC-USD/spot`
+**Signal:** 12 (spot only; ETF/derivatives partial)
+**Live:** HTTP 200, $79,554.79, `observedAt` = request time.
 **Status:** Works. Correctly `LIVE` / partial coverage.
 
 ### 2.5 Stablecoin (`collectors/stablecoin.ts`)
