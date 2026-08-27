@@ -323,6 +323,11 @@ export function freshnessFromObservationStatus(status: ObservationStatus): "LIVE
   return "UNKNOWN";
 }
 
+/** Completed daily market bars use session boundaries, not intraday LIVE semantics. */
+export function dailyMarketTickerFreshness(observedAt: string, checkedAt: string): "CURRENT" | "STALE" | "UNKNOWN" {
+  return freshnessFromObservationStatus(evaluateMarketSessionObservationStatus(observedAt, checkedAt));
+}
+
 export type RetainedObservation = {
   signal_id?: number;
   observed_at?: string;

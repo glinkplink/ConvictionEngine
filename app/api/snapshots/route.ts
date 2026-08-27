@@ -9,7 +9,7 @@ import { collectorRegistry } from "@/collectors/registry";
 import { canonicalRules, seedSnapshot, type Signal, type Snapshot } from "@/data/canonical";
 import { getAppStateStore } from "@/db/app-state-store";
 import { getSnapshotStore } from "@/db/snapshots-store";
-import { effectiveExpiryAt, expiresAt, marketSessionExpiresAt, assertUpdatedEvidenceTimelines, type CollectorAttempt, type ManualEvidenceReport } from "@/engine/evidence";
+import { dailyMarketTickerFreshness, effectiveExpiryAt, expiresAt, marketSessionExpiresAt, assertUpdatedEvidenceTimelines, type CollectorAttempt, type ManualEvidenceReport } from "@/engine/evidence";
 import { applyCanonicalTransition } from "@/engine/macro";
 import { mergeVerifiedManualEvidence } from "@/engine/manual-evidence-merge";
 import { copyForwardSnapshot, rebuildSnapshotDerivedFields } from "@/engine/snapshot";
@@ -55,9 +55,9 @@ async function collect(previous: Snapshot): Promise<Snapshot> {
   const record = (collector: string, signalIds: number[], status: CollectorAttempt["status"], detail: string, checked_at: string) => attempts.push({ collector, signal_ids: signalIds, status, checked_at, detail });
 
   const marketJobs = [
-    ["QQQ", "1y", [4]], ["SOXX", "1y", [4]], ["SPY", "1y", [5]], ["RSP", "1y", [5]], ["VIX", "1mo", []],
+    ["QQQ", "1y", [4]], ["SOXX", "1y", [4]], ["SPY", "1y", [5]], ["RSP", "1y", [5]],
   ] as const;
-  const marketResults = await Promise.allSettled(marketJobs.map(([symbol, range]) => fetchYahooDaily(symbol === "VIX" ? "^VIX" : symbol, range)));
+  const marketResults = await Promise.allSettled(marketJobs.map(([symbol, range]) => fetchYahooDaily(symbol, range)));
   const market = new Map<string, MarketSeries>();
   marketResults.forEach((result, index) => {
     const [key,, signalIds] = marketJobs[index];
@@ -65,7 +65,11 @@ async function collect(previous: Snapshot): Promise<Snapshot> {
     if (result.status === "fulfilled") {
       market.set(key, result.value);
       const prefix = key === "VIX" || key === "USDJPY" ? "" : "$";
-      next.market[key] = { price: `${prefix}${result.value.latest.toLocaleString("en-US", { maximumFractionDigits: 2 })}`, day_pct: percentChange(result.value), freshness: "LIVE" };
+      next.market[key] = {
+        price: `${prefix}${result.value.latest.toLocaleString("en-US", { maximumFractionDigits: 2 })}`,
+        day_pct: percentChange(result.value),
+        freshness: dailyMarketTickerFreshness(result.value.observedAt, result.value.checkedAt),
+      };
       record(`${key} public-market adapter`, [...signalIds], "SUCCEEDED", `Checked ${result.value.observedAt.slice(0, 10)} daily observation.`, collectorCheckedAt);
     } else record(`${key} public-market adapter`, [...signalIds], "FAILED", "Prior verified observation preserved; no timestamp changed.", collectorCheckedAt);
   });
