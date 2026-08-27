@@ -1328,6 +1328,7 @@ test("Perps open positions use a four-tier card layout and keep separated risk l
   assert.match(positions, /event\.key === "Enter" \|\| event\.key === " "/);
   assert.match(positions, /No take-profit orders entered/);
   assert.match(positions, /No stop orders entered/);
+  assert.match(positions, /orderClassificationDataQualityWarning/);
   assert.match(positions, /formatStopAllocation/);
   assert.match(dashboard, /Modeled stop allocation/);
   assert.match(panel, /Risk &amp; Concentration/);

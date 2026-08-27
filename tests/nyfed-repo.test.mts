@@ -148,6 +148,14 @@ test("observed Independence Day Friday July 3 2026 is not a knowable Desk SRF se
   assert.equal(stress.coverage, "complete");
 });
 
+test("Columbus Day October 12 2026 is not a knowable Desk SRF session day", () => {
+  assert.equal(latestKnowableSrfBusinessSessionDate(atEtSummer("2026-10-12", 10)), "2026-10-09");
+});
+
+test("Veterans Day November 11 2026 is not a knowable Desk SRF session day", () => {
+  assert.equal(latestKnowableSrfBusinessSessionDate(atEtSummer("2026-11-11", 10)), "2026-11-10");
+});
+
 test("Monday 10:00 ET after published >=$5B SRF activates on Monday as-of", () => {
   const operations = [liveOperation({ operationDate: "2026-08-24", totalAmountBillions: 6 })];
   const stress = recentSrfStress(operations, atEtSummer("2026-08-24", 10));

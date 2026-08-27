@@ -291,7 +291,14 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
       <PositionRiskFooter risk={risk} rowRiskClass={rowRiskClass} />
       <section className="perp-strip-footer-protect" aria-label="Protection and payoff path" title={formatStopAllocation(risk, position.size)}>
         <StripLabel>{"Protection & payoff path"}</StripLabel>
-        <ProtectRow label="Stops" orders={stops} empty="No stop orders entered" tone="stop" positionSize={position.size} />
+        <ProtectRow
+          label="Stops"
+          orders={stops}
+          empty="No stop orders entered"
+          tone="stop"
+          positionSize={position.size}
+          warning={risk.orderClassificationDataQualityWarning}
+        />
         <ProtectRow
           label="TPs"
           orders={takeProfits}
