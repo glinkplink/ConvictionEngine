@@ -24,7 +24,7 @@ function operationAmountBillions(operation: {
   totalAmtAccepted?: number;
   totalAmtSubmitted?: number;
 }) {
-  const raw = operation.totalAmtAccepted ?? operation.totalAmtSubmitted ?? operation.totalAmt;
+  const raw = operation.totalAmtAccepted ?? operation.totalAmt;
   return Number.isFinite(raw) ? raw! / 1_000_000_000 : Number.NaN;
 }
 
