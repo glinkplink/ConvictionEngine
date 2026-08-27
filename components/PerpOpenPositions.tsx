@@ -288,7 +288,7 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
         <StripLabel>{"Protection & payoff path"}</StripLabel>
         <ProtectRow label="Stops" orders={stops} empty="No stop orders entered" tone="stop" positionSize={position.size} />
         <ProtectRow label="TPs" orders={takeProfits} empty="No take-profit orders entered" tone="tp" positionSize={position.size} />
-        <button className="perp-analysis-button" type="button" onClick={(event) => { event.stopPropagation(); onAnalyze(position); }}>Analysis Packet</button>
+        <button className="perp-analysis-button" type="button" onClick={(event) => { event.stopPropagation(); onAnalyze(position); }}>LLM Analysis</button>
       </section>
     </div>
   </article>;
