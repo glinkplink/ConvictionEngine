@@ -797,6 +797,103 @@ export function buildTakeProfitPathAnalysis(position: HyperliquidPosition): Perp
   };
 }
 
+export type PerpStopProtectionState = "UNPROTECTED" | "PARTIAL" | "PROTECTED" | "PROFIT LOCKED";
+export type PerpTpPathState = "NO PLAN" | "THIN" | "OVER-HARVESTED" | "BALANCED" | "RUNNER-FRIENDLY";
+
+export type PerpStopPathDisplayStep = {
+  label: string;
+  price: number;
+  stoppedPct: number;
+  campaignPnl: number | null;
+  isFloor: boolean;
+};
+
+export type PerpTpPathDisplayStep = {
+  label: string;
+  price: number;
+  soldPct: number | null;
+  campaignPnl: number | null;
+  runnerPct: number | null;
+};
+
+/** Stop-protection card state from sequential adverse-path coverage and campaign floor. */
+export function classifyPerpStopProtectionState(risk: PerpPositionRisk, stopCount: number): PerpStopProtectionState {
+  if (stopCount === 0 || risk.protection === "UNPROTECTED") return "UNPROTECTED";
+  const coverage = risk.coveragePct;
+  if (coverage === null || risk.protection === "UNKNOWN") return "UNPROTECTED";
+  if (coverage < CE_PERP_RISK_POLICY.coverage.materiallyIncompleteMaxPct) return "UNPROTECTED";
+  if (coverage < CE_PERP_RISK_POLICY.coverage.fullPct) return "PARTIAL";
+  const floor = risk.netPnlAtStops;
+  if (floor !== null && floor > 0) return "PROFIT LOCKED";
+  return "PROTECTED";
+}
+
+/** TP-path card state from sequential planned reduction and runner remainder. */
+export function classifyPerpTpPathState(position: HyperliquidPosition, path: PerpTakeProfitPathSummary): PerpTpPathState {
+  if (path.hasNoTakeProfitPlan || !(position.size > 0)) return "NO PLAN";
+  const runnerQuantity = path.runnerQuantityIfAllFill;
+  if (runnerQuantity === null) return "NO PLAN";
+  const runnerPct = (runnerQuantity / position.size) * 100;
+  const plannedReductionPct = ((position.size - runnerQuantity) / position.size) * 100;
+  if (plannedReductionPct < 20) return "THIN";
+  if (runnerPct < 30) return "OVER-HARVESTED";
+  if (runnerPct < 50) return "BALANCED";
+  if (plannedReductionPct >= 20 && runnerPct >= 50) return "RUNNER-FRIENDLY";
+  return "NO PLAN";
+}
+
+export function buildStopProtectionPathDisplay(
+  position: HyperliquidPosition,
+  risk: PerpPositionRisk,
+): { steps: PerpStopPathDisplayStep[] } {
+  if (!risk.stopLegs.length) return { steps: [] };
+  const realized = risk.campaign.realizedPnl;
+  let cumulativeStopPnl = 0;
+  let remainingSize = position.size;
+  const terminalTolerance = Math.max(1e-9, position.size * 1e-8);
+  const steps: PerpStopPathDisplayStep[] = [];
+
+  risk.stopLegs.forEach((leg, index) => {
+    const stoppedPct = remainingSize > 0 ? (leg.quantity / remainingSize) * 100 : 0;
+    cumulativeStopPnl += leg.expectedPnl;
+    remainingSize = Math.max(0, remainingSize - leg.quantity);
+    const campaignPnl = realized === null ? null : realized + cumulativeStopPnl;
+    const isTerminal = remainingSize <= terminalTolerance;
+    const isFloor = isTerminal
+      && risk.netPnlAtStops !== null
+      && campaignPnl !== null
+      && Math.abs(campaignPnl - risk.netPnlAtStops) < Math.max(1e-6, Math.abs(risk.netPnlAtStops) * 1e-8);
+    steps.push({
+      label: `SL${index + 1}`,
+      price: leg.triggerPrice,
+      stoppedPct,
+      campaignPnl,
+      isFloor,
+    });
+  });
+
+  return { steps };
+}
+
+export function buildTpPathDisplay(position: HyperliquidPosition): {
+  steps: PerpTpPathDisplayStep[];
+  runnerPct: number | null;
+  summary: PerpTakeProfitPathSummary;
+} {
+  const summary = buildTakeProfitPathAnalysis(position);
+  const steps: PerpTpPathDisplayStep[] = summary.steps.map((step, index) => ({
+    label: `TP${index + 1}`,
+    price: step.price,
+    soldPct: step.percentOfOpenPosition,
+    campaignPnl: step.projectedRealizedCampaignPnlAfterFill,
+    runnerPct: position.size > 0 ? (step.residualPositionQuantityAfter / position.size) * 100 : null,
+  }));
+  const runnerPct = summary.runnerQuantityIfAllFill !== null && position.size > 0
+    ? (summary.runnerQuantityIfAllFill / position.size) * 100
+    : null;
+  return { steps, runnerPct, summary };
+}
+
 function stateForPct(value: number | null, thresholds: { normalMaxPctOfAccount: number; elevatedMaxPctOfAccount: number; highMaxPctOfAccount: number }): PerpRiskState {
   if (value === null || !Number.isFinite(value)) return "CRITICAL";
   if (value <= thresholds.normalMaxPctOfAccount) return "NORMAL";
