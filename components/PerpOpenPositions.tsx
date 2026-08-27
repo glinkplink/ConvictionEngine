@@ -14,10 +14,9 @@ import {
   type PerpSortDirection,
   type PerpSortKey,
   type PerpStopPathDisplayStep,
-  type PerpStopProtectionState,
   type PerpTpPathDisplayStep,
-  type PerpTpPathState,
 } from "@/engine/perp-risk";
+import { stopPanelStyle, tpPanelStyle } from "@/components/perp-plan-state-styles";
 
 const moneyPrecise = (value: number | null | undefined) => value === null || value === undefined || !Number.isFinite(value) ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(value);
 const priceWhole = (value: number | null | undefined) => value === null || value === undefined || !Number.isFinite(value) ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(value);
@@ -52,36 +51,6 @@ const SORT_OPTIONS: Array<{ key: PerpSortKey; label: string }> = [
   { key: "risk", label: "Risk" },
 ];
 
-const STOP_STATE_PILL: Record<PerpStopProtectionState, string> = {
-  UNPROTECTED: "pill-red",
-  PARTIAL: "pill-orange",
-  PROTECTED: "pill-cyan",
-  "PROFIT LOCKED": "pill-green",
-};
-
-const STOP_STATE_BOX: Record<PerpStopProtectionState, string> = {
-  UNPROTECTED: "is-stop-unprotected",
-  PARTIAL: "is-stop-partial",
-  PROTECTED: "is-stop-protected",
-  "PROFIT LOCKED": "is-stop-profit-locked",
-};
-
-const TP_STATE_PILL: Record<PerpTpPathState, string> = {
-  "NO PLAN": "pill-red",
-  THIN: "pill-amber",
-  "OVER-HARVESTED": "pill-orange",
-  BALANCED: "pill-cyan",
-  "RUNNER-FRIENDLY": "pill-green",
-};
-
-const TP_STATE_BOX: Record<PerpTpPathState, string> = {
-  "NO PLAN": "is-tp-no-plan",
-  THIN: "is-tp-thin",
-  "OVER-HARVESTED": "is-tp-over-harvested",
-  BALANCED: "is-tp-balanced",
-  "RUNNER-FRIENDLY": "is-tp-runner-friendly",
-};
-
 function leverageLabel(position: HyperliquidPosition) {
   const leverage = position.leverage === null || !Number.isFinite(position.leverage) ? null : `${position.leverage}x`;
   const mode = position.marginMode ? position.marginMode.replace(/^./, (character) => character.toUpperCase()) : null;
@@ -100,11 +69,11 @@ function StripLabel({ children }: { children: string }) {
   return <span className="perp-strip-label">{children}</span>;
 }
 
-function BandMetric({ label, value, sub, tone, title }: { label: string; value: string; sub?: string; tone?: string; title?: string }) {
-  return <div className="perp-band-metric" title={title}>
+function MetricCell({ label, value, sub, tone, title }: { label: string; value: string; sub?: string; tone?: string; title?: string }) {
+  return <div className="perp-metric-cell" title={title}>
     <StripLabel>{label}</StripLabel>
     <strong className={`perp-num ${tone ?? ""}`.trim()}>{value}</strong>
-    {sub && <small className="perp-num">{sub}</small>}
+    {sub && <small className={`perp-num ${tone ?? ""}`.trim()}>{sub}</small>}
   </div>;
 }
 
@@ -122,11 +91,17 @@ function RiskDetailMetric({ label, value, tone, title }: { label: string; value:
   </div>;
 }
 
-function PathBoxHeader({ title, stateLabel, pillClass }: { title: string; stateLabel: string; pillClass: string }) {
-  return <div className="perp-path-box-header">
+function PlanPanelHeader({ title, stateLabel, badgeClass }: { title: string; stateLabel: string; badgeClass: string }) {
+  return <div className="perp-plan-panel-header">
     <span>{title}</span>
-    <span className={`pill ${pillClass} perp-path-state-pill`}>{stateLabel}</span>
+    <span className={`perp-plan-state-badge ${badgeClass}`}>{stateLabel}</span>
   </div>;
+}
+
+function SparkleIcon() {
+  return <svg className="perp-analysis-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+    <path d="M8 1.5l.9 2.7 2.7.9-2.7.9L8 8.7l-.9-2.7-2.7-.9 2.7-.9L8 1.5zM12.5 9l.55 1.65L14.7 11.2l-1.65.55L12.5 13.4l-.55-1.65-1.65-.55 1.65-.55.55-1.65zM3.5 9l.55 1.65L5.65 11.2 4 11.75 3.5 13.4l-.55-1.65L1.3 11.2l1.65-.55.55-1.65z" fill="currentColor" />
+  </svg>;
 }
 
 function AtStopsBandMetric({ risk, stopCount }: { risk: PerpPositionRisk; stopCount: number }) {
@@ -135,10 +110,10 @@ function AtStopsBandMetric({ risk, stopCount }: { risk: PerpPositionRisk; stopCo
   const atStopsLabel = stopCount === 1 ? "At stop" : "At stops";
 
   if (risk.protection === "UNPROTECTED" || risk.protection === "UNKNOWN") {
-    return <BandMetric label={atStopsLabel} value="unavailable" title={risk.simulationLimitation ?? risk.campaign.limitation ?? undefined} />;
+    return <MetricCell label={atStopsLabel} value="unavailable" title={risk.simulationLimitation ?? risk.campaign.limitation ?? undefined} />;
   }
   if (maxPlanned === null) {
-    return <BandMetric
+    return <MetricCell
       label="Defined P/L"
       value={risk.expectedStopPnl === null ? "unavailable" : signedMoney(risk.expectedStopPnl)}
       title={risk.simulationLimitation ?? undefined}
@@ -146,9 +121,9 @@ function AtStopsBandMetric({ risk, stopCount }: { risk: PerpPositionRisk; stopCo
     />;
   }
   if (maxPlanned > 0) {
-    return <BandMetric label="Profit locked" value={signedMoney(maxPlanned)} title={RISK_TITLES.maxPlanned} tone="text-green" />;
+    return <MetricCell label="Profit locked" value={signedMoney(maxPlanned)} title={RISK_TITLES.maxPlanned} tone="text-green" />;
   }
-  return <BandMetric
+  return <MetricCell
     label={atStopsLabel}
     value={signedMoney(maxPlanned)}
     sub={riskPct !== null ? `${riskPct.toFixed(2)}% AV` : undefined}
@@ -166,51 +141,47 @@ type SkeletalNode = {
 };
 
 function SkeletalRail({
-  title,
   variant,
   nodes,
   tailLabel,
+  emptyMessage,
 }: {
-  title: string;
   variant: "adverse" | "favorable";
   nodes: SkeletalNode[];
   tailLabel?: string;
+  emptyMessage?: string;
 }) {
   const gridCols = tailLabel ? `repeat(${nodes.length}, 1fr) auto` : nodes.length > 0 ? `repeat(${nodes.length}, 1fr)` : "1fr";
 
+  if (nodes.length === 0) {
+    return <div className="perp-plan-empty" aria-label={emptyMessage}>
+      <span className="perp-plan-empty-icon" aria-hidden="true" />
+      <span>{emptyMessage ?? "No orders"}</span>
+    </div>;
+  }
+
   return <div className="perp-skeletal-rail">
-    <div className="perp-skeletal-rail-head">
-      <span className="perp-skeletal-rail-tag">{title}</span>
-      <div className="perp-skeletal-rail-body">
-        {nodes.length === 0 ? (
-          <span className="perp-skeletal-rail-empty">—</span>
-        ) : (
-          <>
-            <div className="perp-skeletal-rail-labels" style={{ gridTemplateColumns: gridCols }}>
-              {nodes.map((node, index) => (
-                <div key={node.label} className="perp-skeletal-rail-node">
-                  <span>{node.label}</span>
-                  {(index < nodes.length - 1 || tailLabel) && <i aria-hidden />}
-                </div>
-              ))}
-              {tailLabel && <span className="perp-skeletal-rail-tail">→ {tailLabel}</span>}
-            </div>
-            <div className={`perp-skeletal-rail-pnl is-${variant}`} style={{ gridTemplateColumns: gridCols }}>
-              {nodes.map((node) => (
-                <div key={node.label}>
-                  {node.campaignPnl === null ? "—" : signedMoney(node.campaignPnl)}
-                  {node.isFloor && <em>FLOOR</em>}
-                </div>
-              ))}
-            </div>
-            <div className="perp-skeletal-rail-meta" style={{ gridTemplateColumns: gridCols }}>
-              {nodes.map((node) => (
-                <div key={node.label}>{priceWhole(node.price)} · {fmtSharePct(node.sharePct)}</div>
-              ))}
-            </div>
-          </>
-        )}
-      </div>
+    <div className="perp-skeletal-rail-labels" style={{ gridTemplateColumns: gridCols }}>
+      {nodes.map((node, index) => (
+        <div key={node.label} className="perp-skeletal-rail-node">
+          <span>{node.label}</span>
+          {(index < nodes.length - 1 || tailLabel) && <i aria-hidden />}
+        </div>
+      ))}
+      {tailLabel && <span className="perp-skeletal-rail-tail">→ {tailLabel}</span>}
+    </div>
+    <div className={`perp-skeletal-rail-pnl is-${variant}`} style={{ gridTemplateColumns: gridCols }}>
+      {nodes.map((node) => (
+        <div key={node.label}>
+          {node.campaignPnl === null ? "—" : signedMoney(node.campaignPnl)}
+          {node.isFloor && <em>FLOOR</em>}
+        </div>
+      ))}
+    </div>
+    <div className="perp-skeletal-rail-meta" style={{ gridTemplateColumns: gridCols }}>
+      {nodes.map((node) => (
+        <div key={node.label}>{priceWhole(node.price)} · {fmtSharePct(node.sharePct)}</div>
+      ))}
     </div>
   </div>;
 }
@@ -237,13 +208,17 @@ function tpNodesFromSteps(steps: PerpTpPathDisplayStep[]): SkeletalNode[] {
 function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { position: HyperliquidPosition; risk: PerpPositionRisk; onSelect: (position: HyperliquidPosition) => void; onAnalyze: (position: HyperliquidPosition) => void }) {
   const theme = classifyPerpTheme(position.displaySymbol);
   const positionRisk = risk.riskPctOfAccount === null ? null : classifyPerpPositionRisk(risk.riskPctOfAccount);
-  const rowRiskClass = positionRisk
-    ? `perp-risk-${positionRisk.level.toLowerCase()}`
-    : (risk.protection === "UNPROTECTED" || risk.protection === "UNKNOWN") ? "perp-risk-critical" : "";
+  const rowRiskClass = risk.protection === "UNPROTECTED" || risk.protection === "UNKNOWN"
+    ? "perp-risk-critical"
+    : positionRisk
+      ? `perp-risk-${positionRisk.level.toLowerCase()}`
+      : "";
   const stopDisplay = buildStopProtectionPathDisplay(position, risk);
   const tpDisplay = buildTpPathDisplay(position);
   const stopState = classifyPerpStopProtectionState(risk, risk.stopLegs.length);
   const tpState = classifyPerpTpPathState(position, tpDisplay.summary);
+  const tpStyle = tpPanelStyle(tpState);
+  const stopStyle = stopPanelStyle(stopState);
   const move = priceMovement(position.entryPrice, position.markPrice);
   const pnlTone = signedTone(position.unrealizedPnl);
   const roe = position.returnOnEquity === null ? null : position.returnOnEquity * 100;
@@ -253,6 +228,7 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
   const pending = risk.pendingIncrementalRiskPnl;
   const showPending = pending !== null && Math.abs(pending) > 1e-9;
   const unavailableTitle = risk.campaign.limitation ?? risk.simulationLimitation ?? undefined;
+  const tpNodes = tpNodesFromSteps(tpDisplay.steps);
 
   return <article
     className={`perp-position-strip ${rowRiskClass}`.trim()}
@@ -268,85 +244,82 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
     }}
   >
     <div className={`perp-strip-hero ${rowRiskClass}`.trim()}>
-      <div className="perp-strip-hero-top">
+      <div className="perp-strip-hero-left">
         <div className="perp-strip-badge-row">
           <span className="perp-theme-badge">{theme === "UNCLASSIFIED" ? "Unclassified" : theme}</span>
           <span className={`perp-side-badge ${position.side === "LONG" ? "is-long" : "is-short"}`}>{position.side === "LONG" ? "Long" : "Short"}</span>
         </div>
-        <button
-          className="perp-analysis-button"
-          type="button"
-          onClick={(event) => { event.stopPropagation(); onAnalyze(position); }}
-        >
-          LLM Analysis
-        </button>
-      </div>
-
-      <div className="perp-strip-hero-main">
-        <div className="perp-strip-hero-market-cluster">
+        <div className="perp-strip-hero-market-row">
           <div className="perp-strip-hero-market">
-            <StripLabel>Market</StripLabel>
             <strong className="perp-num">{position.displaySymbol}</strong>
-            <small>{quantity(position.size)}</small>
+            <small className="perp-num">{quantity(position.size)}</small>
           </div>
           <div className="perp-strip-hero-value">
             <StripLabel>Position value</StripLabel>
             <strong className="perp-num">{position.positionValue == null ? "—" : moneyPrecise(position.positionValue)}</strong>
           </div>
         </div>
+      </div>
 
-        <section className="perp-strip-hero-risk" aria-label="Position risk">
-          <StripLabel>Position risk</StripLabel>
-          <div className="perp-risk-pill-wrap">
-            {risk.protection === "UNPROTECTED" || risk.protection === "UNKNOWN"
-              ? <span className="pill pill-red perp-risk-pill-prominent">CRITICAL</span>
-              : positionRisk
-                ? <span className={`pill pill-${positionRisk.colorToken} perp-risk-pill-prominent`} title={positionRisk.description}>{positionRisk.label}</span>
-                : <span className="pill pill-slate perp-risk-pill-prominent">UNAVAILABLE</span>}
-          </div>
-          {risk.protection === "UNPROTECTED" ? (
-            <strong className="perp-risk-unprotected" title={risk.simulationLimitation ?? undefined}>UNPROTECTED</strong>
-          ) : risk.protection === "UNKNOWN" ? (
-            <strong className="perp-risk-unprotected" title={unavailableTitle}>STOP OUTCOME UNAVAILABLE</strong>
-          ) : (
-            <div className="perp-risk-detail-grid">
-              {risk.currentCampaignPnlAtMark !== null && (
-                <RiskDetailMetric label="At mark" value={signedMoney(risk.currentCampaignPnlAtMark)} tone={signedTone(risk.currentCampaignPnlAtMark)} />
-              )}
-              <RiskDetailMetric
-                label="Pending adds"
-                value={showPending ? signedMoney(pending!) : "—"}
-                tone={showPending ? signedTone(pending) : undefined}
-                title={RISK_TITLES.maxPlanned}
-              />
-            </div>
-          )}
-        </section>
-
-        <div className="perp-strip-hero-end">
-          <div className="perp-hero-metric is-right">
-            <StripLabel>Unrealized P&L</StripLabel>
-            <strong className={`perp-num ${pnlTone ?? ""}`.trim()}>{position.unrealizedPnl == null ? "—" : signedMoney(position.unrealizedPnl)}</strong>
-            {roe != null && <small className={`perp-num ${pnlTone ?? ""}`.trim()}>{pct(roe)} ROE</small>}
-          </div>
-          <div className="perp-hero-metric is-right">
-            <StripLabel>Margin</StripLabel>
-            <strong className="perp-num">{moneyPrecise(position.marginUsed)}</strong>
-            <small>{leverageLabel(position)}</small>
-          </div>
+      <section className="perp-strip-hero-risk" aria-label="Position risk">
+        <StripLabel>Position risk</StripLabel>
+        <div className="perp-risk-pill-wrap">
+          {risk.protection === "UNPROTECTED" || risk.protection === "UNKNOWN"
+            ? <span className="pill pill-red perp-risk-pill-prominent">CRITICAL</span>
+            : positionRisk
+              ? <span className={`pill pill-${positionRisk.colorToken} perp-risk-pill-prominent`} title={positionRisk.description}>{positionRisk.label}</span>
+              : <span className="pill pill-slate perp-risk-pill-prominent">UNAVAILABLE</span>}
         </div>
+        {risk.protection === "UNPROTECTED" ? (
+          <strong className="perp-risk-unprotected" title={risk.simulationLimitation ?? undefined}>UNPROTECTED</strong>
+        ) : risk.protection === "UNKNOWN" ? (
+          <strong className="perp-risk-unprotected" title={unavailableTitle}>STOP OUTCOME UNAVAILABLE</strong>
+        ) : (
+          <div className="perp-risk-detail-grid">
+            {risk.currentCampaignPnlAtMark !== null && (
+              <RiskDetailMetric label="At mark" value={signedMoney(risk.currentCampaignPnlAtMark)} tone={signedTone(risk.currentCampaignPnlAtMark)} />
+            )}
+            <RiskDetailMetric
+              label="Pending adds"
+              value={showPending ? signedMoney(pending!) : "—"}
+              tone={showPending ? signedTone(pending) : undefined}
+              title={RISK_TITLES.maxPlanned}
+            />
+          </div>
+        )}
+      </section>
+
+      <div className="perp-strip-hero-end">
+        <div className="perp-hero-metric is-right">
+          <StripLabel>Unrealized P&L</StripLabel>
+          <strong className={`perp-num ${pnlTone ?? ""}`.trim()}>{position.unrealizedPnl == null ? "—" : signedMoney(position.unrealizedPnl)}</strong>
+          {roe != null && <small className={`perp-num ${pnlTone ?? ""}`.trim()}>{pct(roe)} ROE</small>}
+        </div>
+        <div className="perp-hero-metric is-right">
+          <StripLabel>Margin</StripLabel>
+          <strong className="perp-num">{moneyPrecise(position.marginUsed)}</strong>
+          <small>{leverageLabel(position)}</small>
+        </div>
+        <button
+          className="perp-analysis-button"
+          type="button"
+          onClick={(event) => { event.stopPropagation(); onAnalyze(position); }}
+        >
+          <SparkleIcon />
+          LLM Analysis
+        </button>
       </div>
     </div>
 
     <div className="perp-strip-band">
       <AtStopsBandMetric risk={risk} stopCount={stopDisplay.steps.length} />
-      <BandMetric
+      <MetricCell
         label="Realized"
         value={risk.campaign.realizedPnl === null ? "—" : signedMoney(risk.campaign.realizedPnl)}
         tone={signedTone(risk.campaign.realizedPnl)}
       />
       {showGiveback ? (
-        <BandMetric
+        <MetricCell
           label="Giveback"
           value={signedMoney(risk.givebackFromMark!)}
           sub={risk.givebackPctOfAccount !== null ? `${risk.givebackPctOfAccount.toFixed(2)}% AV` : undefined}
@@ -354,9 +327,9 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
           tone={signedTone(risk.givebackFromMark)}
         />
       ) : (
-        <BandMetric label="Giveback" value="—" title={risk.simulationLimitation ?? undefined} />
+        <MetricCell label="Giveback" value="—" title={risk.simulationLimitation ?? undefined} />
       )}
-      <BandMetric
+      <MetricCell
         label="Campaign floor"
         value={floor === null ? "unavailable" : signedMoney(floor)}
         sub={floor !== null && risk.campaignFloorPctOfAccount !== null ? `${risk.campaignFloorPctOfAccount.toFixed(2)}% AV` : undefined}
@@ -381,27 +354,31 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
 
     <div className="perp-strip-paths">
       <section
-        className={`perp-path-box perp-path-box-tp ${TP_STATE_BOX[tpState]}`.trim()}
-        aria-label="TP path"
+        className={`perp-plan-panel ${tpStyle.panelClass}`.trim()}
+        aria-label="TP Plan"
         title={tpDisplay.summary.coverageDataQualityWarning ?? undefined}
       >
-        <PathBoxHeader title="TP path" stateLabel={tpState} pillClass={TP_STATE_PILL[tpState]} />
-        <SkeletalRail
-          title="TPs"
-          variant="favorable"
-          nodes={tpNodesFromSteps(tpDisplay.steps)}
-          tailLabel={tpDisplay.runnerPct === null ? undefined : `${fmtSharePct(tpDisplay.runnerPct)} runner`}
-        />
+        <PlanPanelHeader title="TP Plan" stateLabel={tpState} badgeClass={tpStyle.badgeClass} />
+        <div className="perp-plan-panel-body">
+          <SkeletalRail
+            variant="favorable"
+            nodes={tpNodes}
+            tailLabel={tpDisplay.runnerPct === null ? undefined : `${fmtSharePct(tpDisplay.runnerPct)} runner`}
+            emptyMessage="No take-profit orders"
+          />
+        </div>
         {tpDisplay.summary.coverageDataQualityWarning ? <small className="perp-path-warning">{tpDisplay.summary.coverageDataQualityWarning}</small> : null}
       </section>
 
       <section
-        className={`perp-path-box perp-path-box-stop ${STOP_STATE_BOX[stopState]}`.trim()}
-        aria-label="Stop protection"
+        className={`perp-plan-panel ${stopStyle.panelClass}`.trim()}
+        aria-label="Stop Plan"
         title={formatStopAllocation(risk, position.size)}
       >
-        <PathBoxHeader title="Stop protection" stateLabel={stopState} pillClass={STOP_STATE_PILL[stopState]} />
-        <SkeletalRail title="Stops" variant="adverse" nodes={stopNodesFromSteps(stopDisplay.steps)} />
+        <PlanPanelHeader title="Stop Plan" stateLabel={stopState} badgeClass={stopStyle.badgeClass} />
+        <div className="perp-plan-panel-body">
+          <SkeletalRail variant="adverse" nodes={stopNodesFromSteps(stopDisplay.steps)} />
+        </div>
         {risk.orderClassificationDataQualityWarning ? <small className="perp-path-warning">{risk.orderClassificationDataQualityWarning}</small> : null}
       </section>
     </div>
