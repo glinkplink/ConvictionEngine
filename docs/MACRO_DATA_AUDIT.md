@@ -78,7 +78,7 @@ Live checks run 2026-08-27 ~14:17 UTC from cloud agent (`scripts/audit-live-chec
 **Signal:** 3 (`srf_facility` component, SRF stress fact)
 **Live:** HTTP 200, **31 operations** in JSON.
 **SRF identification (live schema):** `operationType` "Repo" + `operationMethod` "Full Allotment"; legacy `Standing Repo Facility` type string also matches. `Reverse Repo` (ON RRP) never counts as SRF. Amounts use accepted only (`totalAmtAccepted ?? totalAmt`).
-**SRF in last two weeks:** 0 operations matching "Standing Repo Facility" (normal calm period).
+**SRF in last two weeks (live schema):** Repo + Full Allotment operations ingested; calm periods have no accepted usage at/above the $5B Canon threshold (or only one-day prints below the two-session persistence rule).
 
 ### 2.3 Yahoo daily (`collectors/market.ts`)
 
