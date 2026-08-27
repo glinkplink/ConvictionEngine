@@ -11,6 +11,7 @@ import {
   type PerpSortDirection,
   type PerpSortKey,
 } from "@/engine/perp-risk";
+import { classifyOrderForPosition, formatOrderChipPrice, sortTakeProfitOrders, takeProfitCoverage, takeProfitOrders, takeProfitSharePct } from "@/lib/hyperliquid-order-classify";
 
 const moneyPrecise = (value: number | null | undefined) => value === null || value === undefined || !Number.isFinite(value) ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(value);
 const pct = (value: number | null | undefined) => value === null || value === undefined || !Number.isFinite(value) ? "—" : `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
@@ -40,23 +41,25 @@ const SORT_OPTIONS: Array<{ key: PerpSortKey; label: string }> = [
   { key: "risk", label: "Risk" },
 ];
 
-function tpslOrders(position: HyperliquidPosition, kind: "STOP_LOSS" | "TAKE_PROFIT") {
-  return position.orders.filter((order) => order.kind === kind);
+function stopOrdersForDisplay(position: HyperliquidPosition) {
+  return position.orders.filter((order) =>
+    classifyOrderForPosition(order, position) === "STOP_LOSS"
+    && order.reduceOnly
+    && order.side === (position.side === "LONG" ? "SELL" : "BUY")
+    && order.marketId === position.marketId,
+  );
 }
 
-function remainingShareLabel(order: HyperliquidOrder, positionSize: number) {
-  if (order.isPositionTpsl) return "100%";
-  if (!(positionSize > 0)) return "—";
-  const qty = order.size;
-  if (qty == null || !Number.isFinite(qty)) return "—";
-  const share = (qty / positionSize) * 100;
+function remainingShareLabel(order: HyperliquidOrder, positionSize: number, tone: "stop" | "tp") {
+  const share = tone === "stop" && order.isPositionTpsl ? 100 : takeProfitSharePct(order, positionSize);
+  if (share === null) return "—";
   const formatted = Number.isInteger(Number(share.toFixed(1))) ? share.toFixed(0) : share.toFixed(1);
   return `${formatted}%`;
 }
 
-function orderChipLabel(order: HyperliquidOrder, positionSize: number) {
-  const price = moneyPrecise(order.triggerPrice ?? order.limitPrice);
-  return `${remainingShareLabel(order, positionSize)} @ ${price}`;
+function orderChipLabel(order: HyperliquidOrder, positionSize: number, tone: "stop" | "tp") {
+  const price = moneyPrecise(formatOrderChipPrice(order));
+  return `${remainingShareLabel(order, positionSize, tone)} @ ${price}`;
 }
 
 function leverageLabel(position: HyperliquidPosition) {
@@ -135,12 +138,13 @@ function AtStopsBandMetric({ risk, stopCount }: { risk: PerpPositionRisk; stopCo
   />;
 }
 
-function ProtectRow({ label, orders, empty, tone, positionSize }: { label: string; orders: HyperliquidOrder[]; empty: string; tone: "stop" | "tp"; positionSize: number }) {
+function ProtectRow({ label, orders, empty, tone, positionSize, warning }: { label: string; orders: HyperliquidOrder[]; empty: string; tone: "stop" | "tp"; positionSize: number; warning?: string | null }) {
   return <div className="perp-protect-row">
     <span>{label}</span>
     {orders.length === 0
       ? <small className="perp-order-empty">{empty}</small>
-      : <div className="perp-order-chips">{orders.map((order) => <span key={order.id} className={`perp-order-chip perp-order-chip-${tone}`}>{orderChipLabel(order, positionSize)}</span>)}</div>}
+      : <div className="perp-order-chips">{orders.map((order) => <span key={order.id} className={`perp-order-chip perp-order-chip-${tone}`}>{orderChipLabel(order, positionSize, tone)}</span>)}</div>}
+    {warning ? <small className="perp-order-warning">{warning}</small> : null}
   </div>;
 }
 
@@ -183,8 +187,9 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
   const rowRiskClass = protectionRisk === "NORMAL"
     ? positionRisk ? `perp-risk-${positionRisk.level.toLowerCase()}` : ""
     : `perp-risk-${protectionRisk.toLowerCase()}`;
-  const stops = tpslOrders(position, "STOP_LOSS");
-  const takeProfits = tpslOrders(position, "TAKE_PROFIT");
+  const stops = stopOrdersForDisplay(position);
+  const takeProfits = sortTakeProfitOrders(position, takeProfitOrders(position));
+  const tpCoverage = takeProfitCoverage(position, takeProfits);
   const move = priceMovement(position.entryPrice, position.markPrice);
   const pnlTone = signedTone(position.unrealizedPnl);
   const roe = position.returnOnEquity === null ? null : position.returnOnEquity * 100;
@@ -287,7 +292,14 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
       <section className="perp-strip-footer-protect" aria-label="Protection and payoff path" title={formatStopAllocation(risk, position.size)}>
         <StripLabel>{"Protection & payoff path"}</StripLabel>
         <ProtectRow label="Stops" orders={stops} empty="No stop orders entered" tone="stop" positionSize={position.size} />
-        <ProtectRow label="TPs" orders={takeProfits} empty="No take-profit orders entered" tone="tp" positionSize={position.size} />
+        <ProtectRow
+          label="TPs"
+          orders={takeProfits}
+          empty="No take-profit orders entered"
+          tone="tp"
+          positionSize={position.size}
+          warning={tpCoverage.exceedsPosition ? "TP order quantities exceed the current open position; coverage may be stale or overlapping." : null}
+        />
         <button className="perp-analysis-button" type="button" onClick={(event) => { event.stopPropagation(); onAnalyze(position); }}>LLM Analysis</button>
       </section>
     </div>

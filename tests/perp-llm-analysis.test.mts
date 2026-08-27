@@ -58,6 +58,10 @@ function packet(overrides: Partial<PerpAnalysisPacket> = {}): PerpAnalysisPacket
     },
     remainingPositionSizeAfter: 0,
     distanceFromMarkPct: -5.55,
+    percentOfOpenPosition: 100,
+    estimatedRealizedPnlIfFilled: null,
+    projectedCampaignFloorAfterFill: null,
+    scenarioLabel: null,
   };
   const base: PerpAnalysisPacket = {
     version: "perp-analysis-packet/1",
@@ -86,6 +90,15 @@ function packet(overrides: Partial<PerpAnalysisPacket> = {}): PerpAnalysisPacket
     },
     portfolioContext: { accountValue: 10000, accountRiskPct: 0.2, theme: "Crypto", themeRiskPct: 0.2 },
     orders: { stopLosses: [stop], takeProfits: [], pendingAdds: [] },
+    takeProfitPath: {
+      steps: [],
+      totalQuantityCovered: 0,
+      totalCoveragePct: null,
+      runnerQuantityIfAllFill: 2,
+      coverageExceedsPosition: false,
+      hasNoTakeProfitPlan: true,
+      coverageDataQualityWarning: null,
+    },
     timeframes: {
       "1d": {
         summary: {
@@ -193,11 +206,25 @@ test("fingerprint is stable for generatedAt noise and tiny mark ticks, and chang
 });
 
 test("Codex payload keeps V1 candle count but drops bulky unrelated history", () => {
-  const compact = compactPerpPacketForCodex(packet());
+  const source = packet({
+    takeProfitPath: {
+      steps: [{
+        orderId: "tp-1", price: 200, quantity: 0.5, effectiveFillQuantity: 0.5, percentOfOpenPosition: 25,
+        reduceOnly: true, orderType: "Limit", distanceFromMarkPct: 11.11, estimatedRealizedPnlIfFilled: 50,
+        residualPositionQuantityAfter: 1.5, projectedRealizedCampaignPnlAfterFill: 50,
+        projectedCampaignFloorAfterFill: 35, scenarioLabel: "hypothetical",
+      }],
+      totalQuantityCovered: 0.5, totalCoveragePct: 25, runnerQuantityIfAllFill: 1.5,
+      coverageExceedsPosition: false, hasNoTakeProfitPlan: false, coverageDataQualityWarning: null,
+    },
+  });
+  const compact = compactPerpPacketForCodex(source);
   assert.equal("historicalFills" in compact.position, false);
   assert.equal(compact.timeframes["1d"].candles[0].o, 170);
   assert.equal(compact.timeframes["1d"].candles[0].c, 180);
   assert.equal("marketId" in compact.timeframes["1d"].candles[0], false);
+  assert.equal(compact.takeProfitPath.steps[0].projectedCampaignFloorAfterFill, 35);
+  assert.equal(compact.takeProfitPath.steps[0].scenarioLabel, "hypothetical");
 });
 
 test("prompt forces ADD/HOLD/REDUCE/EXIT/WAIT comparison and forbids invented data", () => {
@@ -411,7 +438,7 @@ process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => { stdin += chunk; });
 process.stdin.on("end", () => {
   fs.writeFileSync(out, JSON.stringify(analysis));
-  process.stdout.write(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 9, output_tokens: 4 } }) + "\\n");
+  fs.writeSync(1, JSON.stringify({ type: "turn.completed", usage: { input_tokens: 9, output_tokens: 4 } }) + "\\n");
 });
 `, { mode: 0o755 });
   const previous = process.env.CE_CODEX_BIN;

@@ -1,5 +1,5 @@
 import type { HyperliquidCandle, HyperliquidOrder, HyperliquidPosition } from "@/data/hyperliquid";
-import type { PerpPositionRisk, PerpTheme } from "@/engine/perp-risk";
+import type { PerpPositionRisk, PerpTakeProfitPathSummary, PerpTheme } from "@/engine/perp-risk";
 
 /** A read-only, deterministic packet intended for a later LLM adapter. */
 export type PerpAnalysisPacket = {
@@ -20,6 +20,7 @@ export type PerpAnalysisPacket = {
     takeProfits: PerpAnalysisOrder[];
     pendingAdds: PerpAnalysisOrder[];
   };
+  takeProfitPath: PerpTakeProfitPathSummary;
   timeframes: Record<PerpAnalysisTimeframe, PerpAnalysisTimeframeData>;
 };
 
@@ -29,6 +30,10 @@ export type PerpAnalysisOrder = {
   order: HyperliquidOrder;
   remainingPositionSizeAfter: number | null;
   distanceFromMarkPct: number | null;
+  percentOfOpenPosition: number | null;
+  estimatedRealizedPnlIfFilled: number | null;
+  projectedCampaignFloorAfterFill: number | null;
+  scenarioLabel: "hypothetical" | null;
 };
 
 export type PerpAnalysisTimeframeData = {
