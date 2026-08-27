@@ -1,5 +1,3 @@
-import { isConsecutiveUsBusinessSession } from "../engine/evidence.ts";
-
 export type NyFedRepoOperation = {
   operationDate: string;
   operationType: string;
@@ -92,6 +90,14 @@ function operationReleasedAt(operation: {
   return null;
 }
 
+function checkedAtCalendarDate(checkedAt: string) {
+  return checkedAt.slice(0, 10);
+}
+
+function isFutureOperationDate(operationDate: string, checkedAt: string) {
+  return operationDate > checkedAtCalendarDate(checkedAt);
+}
+
 const REPO_RESULTS_URL = "https://markets.newyorkfed.org/api/rp/all/all/results/lastTwoWeeks.json";
 
 export function isNyFedSrfOperation(operation: Pick<NyFedRepoOperation, "operationType" | "operationMethod">): boolean {
@@ -111,6 +117,7 @@ export async function fetchRecentRepoOperations(checkedAt: string = new Date().t
     const operationDate = operation.operationDate;
     const totalAmountBillions = operationAmountBillions(operation);
     if (!operationDate || !Number.isFinite(totalAmountBillions)) return [];
+    if (isFutureOperationDate(operationDate, checkedAt)) return [];
     const releasedAt = operationReleasedAt(operation);
     if (releasedAt && new Date(releasedAt).getTime() > checkedMs) return [];
     return [{
@@ -124,64 +131,36 @@ export async function fetchRecentRepoOperations(checkedAt: string = new Date().t
   });
 }
 
-function dailySrfAmountsByDate(operations: NyFedRepoOperation[]) {
+export type SrfDailyAggregate = {
+  date: string;
+  totalAmountBillions: number;
+};
+
+function dailySrfAggregates(operations: NyFedRepoOperation[]): SrfDailyAggregate[] {
   const amountByDate = new Map<string, number>();
   for (const operation of operations.filter(isNyFedSrfOperation)) {
     const prior = amountByDate.get(operation.operationDate) ?? 0;
-    amountByDate.set(operation.operationDate, Math.max(prior, operation.totalAmountBillions));
+    amountByDate.set(operation.operationDate, prior + operation.totalAmountBillions);
   }
   return [...amountByDate.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
-    .map(([date, value]) => ({ date, value }));
-}
-
-function tailPersistedBusinessSessionsAtThreshold(
-  operations: NyFedRepoOperation[],
-  thresholdBillions: number,
-) {
-  const qualifyingDates = dailySrfAmountsByDate(operations)
-    .filter((row) => row.value >= thresholdBillions);
-  if (!qualifyingDates.length) return 0;
-  let tail = 1;
-  for (let index = qualifyingDates.length - 1; index > 0; index -= 1) {
-    const later = qualifyingDates[index]!;
-    const earlier = qualifyingDates[index - 1]!;
-    if (!isConsecutiveUsBusinessSession(earlier.date, later.date)) break;
-    tail += 1;
-  }
-  return tail;
+    .map(([date, totalAmountBillions]) => ({ date, totalAmountBillions }));
 }
 
 export type SrfStressResult = {
-  qualifying: NyFedRepoOperation[];
-  latest: NyFedRepoOperation | null;
+  dailyAggregates: SrfDailyAggregate[];
+  latest: SrfDailyAggregate | null;
   observed: boolean;
-  unresolvedCalendar: boolean;
-  persistedBusinessSessions: number;
 };
 
 export function recentSrfStress(operations: NyFedRepoOperation[], thresholdBillions = 5): SrfStressResult {
-  const srf = operations.filter(isNyFedSrfOperation);
-  const qualifying = srf.filter((operation) => operation.totalAmountBillions >= thresholdBillions);
-  const persistedBusinessSessions = tailPersistedBusinessSessionsAtThreshold(operations, thresholdBillions);
-  const observed = persistedBusinessSessions >= 2;
-  return {
-    qualifying,
-    latest: qualifying.at(-1) ?? null,
-    observed,
-    unresolvedCalendar: qualifying.length > 0 && !observed,
-    persistedBusinessSessions,
-  };
+  const dailyAggregates = dailySrfAggregates(operations);
+  const latest = dailyAggregates.at(-1) ?? null;
+  const observed = latest !== null && latest.totalAmountBillions >= thresholdBillions;
+  return { dailyAggregates, latest, observed };
 }
 
 export function formatSrfStressDetail(stress: SrfStressResult): string {
   if (!stress.latest) return "No SRF accepted usage in the last two weeks";
-  const latest = `SRF ${stress.latest.totalAmountBillions.toFixed(1)}B accepted on ${stress.latest.operationDate}`;
-  if (stress.observed) {
-    return `${latest}; persisted across two consecutive US business sessions at/above $5B`;
-  }
-  if (stress.unresolvedCalendar) {
-    return `${latest}; unresolved calendar technical vs nonroutine SRF (usage ingested; no Yellow vote)`;
-  }
-  return latest;
+  return `SRF ${stress.latest.totalAmountBillions.toFixed(1)}B accepted on ${stress.latest.date}`;
 }

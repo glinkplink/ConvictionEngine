@@ -78,7 +78,8 @@ Live checks run 2026-08-27 ~14:17 UTC from cloud agent (`scripts/audit-live-chec
 **Signal:** 3 (`srf_facility` component, SRF stress fact)
 **Live:** HTTP 200, **31 operations** in JSON.
 **SRF identification (live schema):** `operationType` "Repo" + `operationMethod` "Full Allotment"; legacy `Standing Repo Facility` type string also matches. `Reverse Repo` (ON RRP) never counts as SRF. Amounts use accepted only (`totalAmtAccepted ?? totalAmt`).
-**SRF in last two weeks (live schema):** Repo + Full Allotment operations ingested; calm periods have no accepted usage at/above the $5B Canon threshold (or only one-day prints below the two-session persistence rule).
+**Daily SRF aggregation:** NY Fed may publish multiple qualifying SRF operations on one business day. Accepted usage is summed by `operationDate` across all qualifying SRF ops that day; submitted amounts never substitute for accepted.
+**Facility threshold:** Canon facility fact is active when the latest completed daily accepted SRF total is at/above $5B. Signal 3 escalation persistence is owned by `evaluateFundingGate()`, not the NY Fed collector.
 
 ### 2.3 Yahoo daily (`collectors/market.ts`)
 
@@ -249,9 +250,13 @@ See commits on `feature/macro-data-pipeline`:
 
 ## 10. P4-1 manual snapshot refresh (no scheduler)
 
-**Command:** `POST /api/snapshots` via `app/api/snapshots/route.ts` (`collect()` / manual portable refresh). Verified in CI by `tests/macro-p4-refresh.test.mts`.
+**Deterministic CI test:** `tests/macro-p4-refresh.test.mts` mocks all external providers; normal `npm test` / CI does not call live FRED, Yahoo, NY Fed, Coinbase, DefiLlama, Kraken, Bitstamp, Tether, or Circle endpoints.
 
-**Recorded run:** 2026-08-27T14:41:18.604Z (cloud agent, temp SQLite DB).
+**Manual live verification:** `npm run macro-p4:live-refresh` (`scripts/run-macro-p4-live-refresh.ts`) runs `POST /api/snapshots` against live public endpoints in a temp SQLite database. Not part of the normal test suite.
+
+**Command:** `POST /api/snapshots` via `app/api/snapshots/route.ts` (`collect()` / manual portable refresh).
+
+**Recorded run:** 2026-08-27T14:41:18.604Z (cloud agent, temp SQLite DB, live endpoints).
 
 | Check | Result |
 |-------|--------|

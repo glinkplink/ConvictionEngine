@@ -4,11 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { GET, POST } from "../app/api/snapshots/route.ts";
-import { isNyFedSrfOperation } from "../collectors/nyfed.ts";
+import { formatSrfStressDetail, isNyFedSrfOperation, recentSrfStress } from "../collectors/nyfed.ts";
 import { resetAppStateStore } from "../db/app-state-store.ts";
 import { closeSqliteConnection } from "../db/sqlite-connection.ts";
 import { resetSnapshotStore } from "../db/snapshots-store.ts";
 import type { FundingRepoOperation } from "../engine/funding-components.ts";
+import { installMacroP4MockFetch } from "./helpers/macro-p4-mock-fetch.ts";
 
 const originalPersistence = process.env.CE_PERSISTENCE;
 const originalDbPath = process.env.CE_DB_PATH;
@@ -35,7 +36,8 @@ function cleanupTempDb(dbPath: string) {
   else process.env.CE_DB_PATH = originalDbPath;
 }
 
-test("P4-1 manual POST /api/snapshots refresh uses source-available observations with correct freshness labels", async () => {
+test("P4-1 POST /api/snapshots refresh uses mocked providers with correct freshness labels", async () => {
+  const restoreFetch = installMacroP4MockFetch();
   await withTempDb(async (dbPath) => {
     try {
       const seeded = await GET();
@@ -62,11 +64,10 @@ test("P4-1 manual POST /api/snapshots refresh uses source-available observations
       assert.notEqual(yen.freshness, "LIVE");
 
       const vixAttempt = attempts.find((attempt) => /FRED VIXCLS adapter/i.test(attempt.collector));
-      if (vixAttempt?.status === "SUCCEEDED") {
-        assert.ok(latest.market.VIX, "FRED VIXCLS success must populate market.VIX");
-        assert.notEqual(latest.market.VIX.freshness, "LIVE");
-        assert.ok(["CURRENT", "STALE", "UNKNOWN"].includes(latest.market.VIX.freshness));
-      }
+      assert.equal(vixAttempt?.status, "SUCCEEDED");
+      assert.ok(latest.market.VIX, "FRED VIXCLS success must populate market.VIX");
+      assert.notEqual(latest.market.VIX.freshness, "LIVE");
+      assert.ok(["CURRENT", "STALE", "UNKNOWN"].includes(latest.market.VIX.freshness));
 
       for (const key of ["QQQ", "SOXX", "SPY", "RSP"]) {
         const ticker = latest.market[key];
@@ -78,27 +79,32 @@ test("P4-1 manual POST /api/snapshots refresh uses source-available observations
       const funding = latest.signals.find((signal) => signal.signal_id === 3);
       const facility = funding?.funding_components?.find((component) => component.id === "srf_facility");
       const nyFedAttempt = attempts.find((attempt) => /NY Fed repo/i.test(attempt.collector));
-      if (nyFedAttempt?.status === "SUCCEEDED") {
-        assert.equal(facility?.payload.kind, "NYFED_REPO");
-        const operations = facility?.payload.operations ?? [];
-        assert.ok(operations.length > 0);
-        for (const operation of operations) {
-          if (/reverse repo/i.test(operation.operationType)) {
-            assert.equal(isNyFedSrfOperation(operation), false);
-          }
+      assert.equal(nyFedAttempt?.status, "SUCCEEDED");
+      assert.equal(facility?.payload.kind, "NYFED_REPO");
+      const operations = facility?.payload.operations ?? [];
+      assert.ok(operations.length > 0);
+      for (const operation of operations) {
+        if (/reverse repo/i.test(operation.operationType)) {
+          assert.equal(isNyFedSrfOperation(operation), false);
         }
-        const repoFullAllotment = operations.filter((operation) =>
-          /^repo$/i.test(operation.operationType)
-          && /full allotment/i.test(operation.operationMethod ?? ""),
-        );
-        assert.ok(repoFullAllotment.length > 0, "live NY Fed feed should retain Repo + Full Allotment operations");
-        assert.ok(
-          repoFullAllotment.some((operation) => isNyFedSrfOperation(operation)),
-          "Repo + Full Allotment must be identifiable as SRF",
-        );
       }
+      const repoFullAllotment = operations.filter((operation) =>
+        /^repo$/i.test(operation.operationType)
+        && /full allotment/i.test(operation.operationMethod ?? ""),
+      );
+      assert.ok(repoFullAllotment.length > 0, "mock NY Fed feed should retain Repo + Full Allotment operations");
+      assert.ok(
+        repoFullAllotment.some((operation) => isNyFedSrfOperation(operation)),
+        "Repo + Full Allotment must be identifiable as SRF",
+      );
+
+      const stress = recentSrfStress(operations);
+      assert.equal(stress.observed, true);
+      assert.equal(stress.latest?.totalAmountBillions, 6);
+      assert.match(formatSrfStressDetail(stress), /SRF 6\.0B accepted on 2026-08-26/);
     } finally {
       cleanupTempDb(dbPath);
+      restoreFetch();
     }
   });
 });

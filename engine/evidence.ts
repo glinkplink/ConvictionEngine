@@ -163,25 +163,6 @@ function nextUsBusinessSessionDate(date: Date) {
   return next;
 }
 
-export function parseIsoDateOnlyUtc(isoDate: string): Date {
-  const [year, month, day] = isoDate.split("-").map(Number);
-  return new Date(dateAtUtc(year, month - 1, day));
-}
-
-export function nextUsBusinessSessionDateFromIso(isoDate: string): Date {
-  return nextUsBusinessSessionDate(parseIsoDateOnlyUtc(isoDate));
-}
-
-function sameUtcCalendarDay(left: Date, right: Date) {
-  return dateAtUtc(left.getUTCFullYear(), left.getUTCMonth(), left.getUTCDate())
-    === dateAtUtc(right.getUTCFullYear(), right.getUTCMonth(), right.getUTCDate());
-}
-
-export function isConsecutiveUsBusinessSession(earlierDate: string, laterDate: string): boolean {
-  const next = nextUsBusinessSessionDate(parseIsoDateOnlyUtc(earlierDate));
-  return sameUtcCalendarDay(next, parseIsoDateOnlyUtc(laterDate));
-}
-
 function observedFixedHoliday(year: number, month: number, day: number) {
   const holiday = new Date(dateAtUtc(year, month, day));
   if (holiday.getUTCDay() === 6) holiday.setUTCDate(holiday.getUTCDate() - 1);

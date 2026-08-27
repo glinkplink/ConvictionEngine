@@ -8,6 +8,7 @@ import {
   recentSrfStress,
   type NyFedRepoOperation,
 } from "../collectors/nyfed.ts";
+import { evaluateFundingGate } from "../engine/fast-funding.ts";
 
 function liveOperation(overrides: Partial<NyFedRepoOperation> & Pick<NyFedRepoOperation, "operationDate">): NyFedRepoOperation {
   return {
@@ -70,53 +71,58 @@ test("future lastUpdated results are dropped even on the same operation date", a
   }
 });
 
-test("one-day >= $5B SRF is ingested with unresolved calendar-vs-nonroutine", () => {
-  const operations = [
-    liveOperation({ operationDate: "2026-08-27", totalAmountBillions: 6.5 }),
-  ];
-  assert.equal(isNyFedSrfOperation(operations[0]!), true);
-  const stress = recentSrfStress(operations);
-  assert.equal(stress.qualifying.length, 1);
-  assert.equal(stress.observed, false);
-  assert.equal(stress.unresolvedCalendar, true);
-  assert.equal(stress.persistedBusinessSessions, 1);
-  assert.match(formatSrfStressDetail(stress), /unresolved calendar technical vs nonroutine/i);
+test("future operation dates are rejected when release metadata is missing", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    repo: {
+      operations: [{
+        operationDate: "2026-08-28",
+        operationType: "Repo",
+        operationMethod: "Full Allotment",
+        totalAmtAccepted: 6_000_000_000,
+      }],
+    },
+  }), { status: 200 });
+
+  try {
+    const operations = await fetchRecentRepoOperations("2026-08-27T20:00:00.000Z");
+    assert.equal(operations.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
-test("two consecutive US business sessions >= $5B vote SRF stress", () => {
+test("one day with $6B total accepted SRF usage activates the facility fact", () => {
   const operations = [
-    liveOperation({ operationDate: "2026-08-26", totalAmountBillions: 6 }),
-    liveOperation({ operationDate: "2026-08-27", totalAmountBillions: 6.5 }),
-  ];
-  const stress = recentSrfStress(operations);
-  assert.equal(stress.observed, true);
-  assert.equal(stress.unresolvedCalendar, false);
-  assert.equal(stress.persistedBusinessSessions, 2);
-});
-
-test("Friday and Monday US business sessions are consecutive for SRF persistence", () => {
-  const operations = [
-    liveOperation({ operationDate: "2026-08-21", totalAmountBillions: 6 }),
-    liveOperation({ operationDate: "2026-08-24", totalAmountBillions: 6.5 }),
+    liveOperation({ operationDate: "2026-08-27", totalAmountBillions: 6 }),
   ];
   const stress = recentSrfStress(operations);
   assert.equal(stress.observed, true);
-  assert.equal(stress.persistedBusinessSessions, 2);
+  assert.equal(stress.latest?.totalAmountBillions, 6);
+  assert.match(formatSrfStressDetail(stress), /SRF 6\.0B accepted on 2026-08-27/);
 });
 
-test("gap-day SRF prints remain ingested but do not persist across missing business sessions", () => {
+test("two same-day SRF ops of $3B each aggregate to $6B and activate the fact", () => {
   const operations = [
-    liveOperation({ operationDate: "2026-08-25", totalAmountBillions: 6 }),
-    liveOperation({ operationDate: "2026-08-27", totalAmountBillions: 6.5 }),
+    liveOperation({ operationDate: "2026-08-27", totalAmountBillions: 3 }),
+    liveOperation({ operationDate: "2026-08-27", totalAmountBillions: 3 }),
   ];
   const stress = recentSrfStress(operations);
-  assert.equal(stress.qualifying.length, 2);
-  assert.equal(stress.observed, false);
-  assert.equal(stress.unresolvedCalendar, true);
-  assert.equal(stress.persistedBusinessSessions, 1);
+  assert.equal(stress.observed, true);
+  assert.equal(stress.latest?.totalAmountBillions, 6);
+  assert.match(formatSrfStressDetail(stress), /SRF 6\.0B accepted on 2026-08-27/);
 });
 
-test("Reverse Repo + Fixed Rate with large accepted is not SRF", () => {
+test("a single $3B accepted operation does not activate the facility fact", () => {
+  const operations = [
+    liveOperation({ operationDate: "2026-08-27", totalAmountBillions: 3 }),
+  ];
+  const stress = recentSrfStress(operations);
+  assert.equal(stress.observed, false);
+  assert.equal(stress.latest?.totalAmountBillions, 3);
+});
+
+test("Reverse Repo never counts toward SRF stress", () => {
   const operations = [
     liveOperation({
       operationDate: "2026-08-27",
@@ -150,7 +156,6 @@ test("zero accepted with positive submitted is amount zero and not SRF usage", a
     assert.equal(operations[0]?.totalAmountBillions, 0);
     assert.equal(isNyFedSrfOperation(operations[0]!), true);
     assert.equal(recentSrfStress(operations).observed, false);
-    assert.equal(recentSrfStress(operations).unresolvedCalendar, false);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -185,8 +190,7 @@ test("submitted-only operations are dropped and never count as SRF usage", async
     assert.equal(operations[0]?.operationDate, "2026-08-18");
     assert.equal(operations[0]?.totalAmountBillions, 6);
     const stress = recentSrfStress(operations);
-    assert.equal(stress.observed, false);
-    assert.equal(stress.unresolvedCalendar, true);
+    assert.equal(stress.observed, true);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -266,4 +270,40 @@ test("NY Fed repo parser drops operations without a usable accepted amount", asy
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("Signal 3 escalation uses evaluateFundingGate persistence, not prior-day SRF usage", () => {
+  const operations = [
+    liveOperation({ operationDate: "2026-01-06", totalAmountBillions: 6 }),
+  ];
+  const stress = recentSrfStress(operations);
+  assert.equal(stress.observed, true);
+
+  const rows = Array.from({ length: 5 }, (_, index) => ({
+    date: new Date(Date.UTC(2026, 0, 2 + index)).toISOString().slice(0, 10),
+    sofr: 3.90,
+    tgcr: 3.88,
+    iorb: 3.65,
+    sofr25: 3.38,
+    sofr99: 4.00,
+  }));
+  const map = (key: "sofr" | "tgcr" | "iorb" | "sofr25" | "sofr99") => rows.map((row) => ({ date: row.date, value: row[key] }));
+  const evaluation = evaluateFundingGate({
+    sofr: map("sofr"),
+    tgcr: map("tgcr"),
+    sofr25: map("sofr25"),
+    sofr99: map("sofr99"),
+    iorb: map("iorb"),
+    observedAt: "2026-01-06T20:00:00.000Z",
+    checkedAt: "2026-01-07T12:00:00.000Z",
+    cadence: "Daily",
+    srfStress: stress.observed,
+    srfDetail: formatSrfStressDetail(stress),
+  });
+
+  assert.equal(evaluation.facts.find((fact) => fact.id === "srf_facility")?.active, true);
+  assert.equal(evaluation.facts.find((fact) => fact.id === "rate_spread")?.active, true);
+  assert.equal(evaluation.persistenceDays >= 3, true);
+  assert.equal(evaluation.yellow, true);
+  assert.equal(evaluation.red, true);
 });
