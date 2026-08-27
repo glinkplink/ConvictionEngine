@@ -107,6 +107,7 @@ export function compactPerpPacketForCodex(packet: PerpAnalysisPacket) {
     risk: packet.risk,
     portfolioContext: packet.portfolioContext,
     orders: packet.orders,
+    takeProfitPath: packet.takeProfitPath,
     timeframes: Object.fromEntries(Object.entries(packet.timeframes).map(([interval, data]) => [interval, {
       summary: data.summary,
       candles: data.candles.map((candle) => ({ t: candle.startedAt, o: candle.open, h: candle.high, l: candle.low, c: candle.close, v: candle.volume })),

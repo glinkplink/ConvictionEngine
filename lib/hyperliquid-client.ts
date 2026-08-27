@@ -26,6 +26,7 @@ import {
   resolveHyperliquidAccountSummary,
   usesSharedUnifiedCollateral,
 } from "@/lib/hyperliquid-account-summary";
+import { classifyOrdersForPosition } from "@/lib/hyperliquid-order-classify";
 
 const INFO_URL = "https://api.hyperliquid.xyz/info";
 const ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
@@ -66,6 +67,11 @@ function numberOrNull(value: unknown): number | null {
   if (typeof value !== "number" && typeof value !== "string") return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+function positiveNumberOrNull(value: unknown): number | null {
+  const parsed = numberOrNull(value);
+  return parsed !== null && parsed > 0 ? parsed : null;
 }
 
 function stringOrNull(value: unknown): string | null {
@@ -116,7 +122,7 @@ function normalizeOrder(raw: unknown, dex: string): HyperliquidOrder | null {
   if (!coin || (typeof id !== "string" && typeof id !== "number")) return null;
   return {
     id: String(id), marketId: marketId(dex, coin), coin, kind: orderKind(order), side: side(order.side),
-    limitPrice: numberOrNull(order.limitPx), triggerPrice: numberOrNull(order.triggerPx),
+    limitPrice: numberOrNull(order.limitPx), triggerPrice: positiveNumberOrNull(order.triggerPx),
     triggerCondition: stringOrNull(order.triggerCondition), orderType: stringOrNull(order.orderType),
     size: numberOrNull(order.sz), originalSize: numberOrNull(order.origSz), reduceOnly: boolean(order.reduceOnly),
     isTrigger: boolean(order.isTrigger), isPositionTpsl: boolean(order.isPositionTpsl), timestamp: timestamp(order.timestamp),
@@ -269,7 +275,10 @@ function normalizePosition({ raw, account, dex, accountValue, context, orders, f
     distanceToLiquidationPct: distanceToLiquidation(positionSide, mark, liquidation),
     notionalToAccountValuePct: percentage(numberOrNull(raw.positionValue), accountValue), unrealizedPnlToAccountValuePct: percentage(unrealizedPnl, accountValue),
     // Orders are already scoped to this Hyperliquid account + DEX; match the market, never symbol alone.
-    orders: orders.filter((order) => order.marketId === id),
+    orders: classifyOrdersForPosition(
+      orders.filter((order) => order.marketId === id),
+      { side: positionSide, marketId: id, entryPrice: numberOrNull(raw.entryPx), markPrice: mark },
+    ),
     recentFills: fills.filter((fill) => fill.marketId === id).slice(0, 8),
     historicalFills: fills.filter((fill) => fill.marketId === id),
   };

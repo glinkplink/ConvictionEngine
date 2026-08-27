@@ -1,6 +1,7 @@
 import type { HyperliquidAccountSnapshot, HyperliquidCandle, HyperliquidOrder, HyperliquidPosition } from "@/data/hyperliquid";
 import type { PerpAnalysisOrder, PerpAnalysisPacket, PerpAnalysisTimeframe, PerpAnalysisTimeframeData } from "@/data/perp-analysis";
-import { calculatePerpPortfolioRisk, calculatePerpPositionRisk, classifyPerpTheme } from "@/engine/perp-risk";
+import { buildTakeProfitPathAnalysis, calculatePerpPortfolioRisk, calculatePerpPositionRisk, classifyPerpTheme } from "@/engine/perp-risk";
+import { classifyOrderForPosition, formatOrderChipPrice, sortTakeProfitOrders, takeProfitOrders, takeProfitSharePct } from "@/lib/hyperliquid-order-classify";
 
 export const PERP_ANALYSIS_INTERVALS: PerpAnalysisTimeframe[] = ["1d", "4h", "1h", "15m"];
 
@@ -58,17 +59,35 @@ export function summarizePerpCandles(candles: HyperliquidCandle[], markPrice: nu
   };
 }
 
-function distancePct(mark: number | null, price: number | null): number | null {
+function distancePct(mark: number | null, order: HyperliquidOrder): number | null {
+  const price = formatOrderChipPrice(order);
   return mark === null || price === null || mark === 0 ? null : ((price - mark) / mark) * 100;
 }
 
-function analyzedOrders(position: HyperliquidPosition, orders: HyperliquidOrder[]): PerpAnalysisOrder[] {
+function analyzedOrders(position: HyperliquidPosition, orders: HyperliquidOrder[], pathStepsByOrderId?: Map<string, ReturnType<typeof buildTakeProfitPathAnalysis>["steps"][number]>): PerpAnalysisOrder[] {
   let remaining = position.size;
+  const direction = position.side === "LONG" ? 1 : -1;
+  const entry = position.entryPrice;
   return orders.map((order) => {
-    const size = order.isPositionTpsl ? position.size : order.size;
-    const remainingPositionSizeAfter = size === null ? null : Math.max(0, remaining - size);
+    const classified = { ...order, kind: classifyOrderForPosition(order, position) };
+    const pathStep = pathStepsByOrderId?.get(classified.id);
+    const size = pathStep?.effectiveFillQuantity ?? (classified.isPositionTpsl ? position.size : classified.size);
+    const remainingPositionSizeAfter = pathStep?.residualPositionQuantityAfter
+      ?? (size === null ? null : Math.max(0, remaining - size));
     if (remainingPositionSizeAfter !== null) remaining = remainingPositionSizeAfter;
-    return { order, remainingPositionSizeAfter, distanceFromMarkPct: distancePct(position.markPrice, order.triggerPrice ?? order.limitPrice) };
+    const price = formatOrderChipPrice(classified);
+    const estimatedRealizedPnlIfFilled = pathStep?.estimatedRealizedPnlIfFilled ?? (price !== null && entry !== null && size !== null
+      ? direction * (price - entry) * size
+      : null);
+    return {
+      order: classified,
+      remainingPositionSizeAfter,
+      distanceFromMarkPct: distancePct(position.markPrice, classified),
+      percentOfOpenPosition: takeProfitSharePct(classified, position.size),
+      estimatedRealizedPnlIfFilled,
+      projectedCampaignFloorAfterFill: pathStep?.projectedCampaignFloorAfterFill ?? null,
+      scenarioLabel: pathStep ? "hypothetical" : null,
+    };
   });
 }
 
@@ -79,13 +98,20 @@ export function buildPerpAnalysisPacket(snapshot: HyperliquidAccountSnapshot, po
   const portfolioRisk = calculatePerpPortfolioRisk(snapshot.positions, snapshot.overview.accountValue, accountValues);
   const theme = classifyPerpTheme(position.displaySymbol);
   const themeRiskPct = theme === "UNCLASSIFIED" ? portfolioRisk.unclassifiedRiskPctOfAccount : portfolioRisk.themes.find((item) => item.theme === theme)?.riskPctOfAccount ?? null;
-  const stops = position.orders.filter((order) => order.kind === "STOP_LOSS");
-  const takeProfits = position.orders.filter((order) => order.kind === "TAKE_PROFIT");
+  const takeProfitPath = buildTakeProfitPathAnalysis(position);
+  const pathStepsByOrderId = new Map(takeProfitPath.steps.map((step) => [step.orderId, step]));
+  const stops = position.orders.filter((order) => classifyOrderForPosition(order, position) === "STOP_LOSS");
+  const takeProfits = sortTakeProfitOrders(position, takeProfitOrders(position));
   const pendingAdds = position.orders.filter((order) => !order.reduceOnly && order.kind === "LIMIT" && order.side === (position.side === "LONG" ? "BUY" : "SELL"));
   return {
     version: "perp-analysis-packet/1", generatedAt, symbol: position.displaySymbol, marketId: position.marketId, position, risk,
     portfolioContext: { accountValue, accountRiskPct: portfolioRisk.riskPctOfAccount, theme, themeRiskPct },
-    orders: { stopLosses: analyzedOrders(position, stops), takeProfits: analyzedOrders(position, takeProfits), pendingAdds: analyzedOrders(position, pendingAdds) },
+    orders: {
+      stopLosses: analyzedOrders(position, stops),
+      takeProfits: analyzedOrders(position, takeProfits, pathStepsByOrderId),
+      pendingAdds: analyzedOrders(position, pendingAdds),
+    },
+    takeProfitPath,
     timeframes: Object.fromEntries(PERP_ANALYSIS_INTERVALS.map((interval) => [interval, { summary: summarizePerpCandles(candles[interval], position.markPrice), candles: candles[interval] }])) as PerpAnalysisPacket["timeframes"],
   };
 }
