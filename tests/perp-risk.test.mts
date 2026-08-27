@@ -9,8 +9,12 @@ import {
   calculatePerpPositionRisk,
   classifyAggregatePerpRisk,
   classifyPerpPositionRisk,
+  classifyPerpStopProtectionState,
   classifyPerpTheme,
+  classifyPerpTpPathState,
   classifyThemePerpRisk,
+  buildStopProtectionPathDisplay,
+  buildTpPathDisplay,
   derivePerpRiskPosture,
   formatPerpRiskActionHeadline,
   formatStopAllocation,
@@ -56,6 +60,13 @@ function entry(id: string, price: number | null, size: number | null, side: "BUY
   return {
     id, marketId, coin: marketId, kind: "LIMIT" as const, side, limitPrice: price, triggerPrice: null, triggerCondition: "N/A",
     orderType: "Limit", size, originalSize: size, reduceOnly: false, isTrigger: false, isPositionTpsl: false, timestamp: null,
+  };
+}
+
+function takeProfit(id: string, price: number | null, size: number | null, side: "BUY" | "SELL" = "SELL", marketId = "SOL") {
+  return {
+    id, marketId, coin: marketId, kind: "TAKE_PROFIT" as const, side, limitPrice: price, triggerPrice: price, triggerCondition: "Take Profit Market",
+    orderType: "Take Profit Market", size, originalSize: size, reduceOnly: true, isTrigger: true, isPositionTpsl: false, timestamp: null,
   };
 }
 
@@ -373,6 +384,77 @@ test("profitable campaign with large mark giveback remains PROFIT LOCKED", () =>
   assert.equal(risk.riskDollars, 0);
   assert.equal(risk.outcome, "PROTECTED_PROFIT");
   assert.equal(classifyPerpPositionRisk(risk.riskPctOfAccount).level, "LOW");
+  assert.equal(classifyPerpStopProtectionState(risk, risk.stopLegs.length), "PROFIT LOCKED");
+});
+
+test("stop protection state follows sequential coverage and campaign floor", () => {
+  const unprotected = calculatePerpPositionRisk(position({ orders: [] }), 1_000);
+  assert.equal(classifyPerpStopProtectionState(unprotected, 0), "UNPROTECTED");
+
+  const partial = calculatePerpPositionRisk(position({ size: 10, orders: [stop("half", 95, 5, "SELL", "SOL", false)] }), 1_000);
+  assert.equal(partial.protection, "PARTIAL");
+  assert.equal(classifyPerpStopProtectionState(partial, partial.stopLegs.length), "PARTIAL");
+
+  const protectedFlat = calculatePerpPositionRisk(position({ size: 2, orders: [stop("flat", 100, 2, "SELL", "SOL", true)] }), 1_000);
+  assert.equal(classifyPerpStopProtectionState(protectedFlat, protectedFlat.stopLegs.length), "PROTECTED");
+});
+
+test("tp path state evaluates planned reduction and runner remainder in order", () => {
+  const noPlan = buildTpPathDisplay(position({ orders: [] }));
+  assert.equal(classifyPerpTpPathState(position({ orders: [] }), noPlan.summary), "NO PLAN");
+
+  const thin = buildTpPathDisplay(position({ size: 10, entryPrice: 100, orders: [takeProfit("tp1", 120, 1)] }));
+  assert.equal(classifyPerpTpPathState(position({ size: 10, entryPrice: 100, orders: [takeProfit("tp1", 120, 1)] }), thin.summary), "THIN");
+
+  const runnerFriendly = buildTpPathDisplay(position({
+    size: 10,
+    entryPrice: 100,
+    orders: [takeProfit("tp1", 120, 2), takeProfit("tp2", 130, 2)],
+  }));
+  assert.equal(classifyPerpTpPathState(position({
+    size: 10,
+    entryPrice: 100,
+    orders: [takeProfit("tp1", 120, 2), takeProfit("tp2", 130, 2)],
+  }), runnerFriendly.summary), "RUNNER-FRIENDLY");
+  assert.ok(runnerFriendly.runnerPct !== null && runnerFriendly.runnerPct >= 50);
+
+  const overHarvested = buildTpPathDisplay(position({
+    size: 10,
+    entryPrice: 100,
+    orders: [takeProfit("tp1", 120, 4), takeProfit("tp2", 130, 4)],
+  }));
+  assert.equal(classifyPerpTpPathState(position({
+    size: 10,
+    entryPrice: 100,
+    orders: [takeProfit("tp1", 120, 4), takeProfit("tp2", 130, 4)],
+  }), overHarvested.summary), "OVER-HARVESTED");
+});
+
+test("stop and tp path display builders expose skeletal rail milestones", () => {
+  const risk = calculatePerpPositionRisk(position({
+    size: 10,
+    entryPrice: 2400,
+    markPrice: 2558,
+    orders: [stop("sl1", 2450, 5.5, "SELL", "SOL", false), stop("sl2", 2380, 4.5, "SELL", "SOL", false)],
+  }), 10_000);
+  const stopDisplay = buildStopProtectionPathDisplay(position({
+    size: 10,
+    entryPrice: 2400,
+    markPrice: 2558,
+    orders: [stop("sl1", 2450, 5.5, "SELL", "SOL", false), stop("sl2", 2380, 4.5, "SELL", "SOL", false)],
+  }), risk);
+  assert.equal(stopDisplay.steps.length, 2);
+  assert.equal(stopDisplay.steps[0].label, "SL1");
+  assert.ok(stopDisplay.steps[0].stoppedPct > 49 && stopDisplay.steps[0].stoppedPct < 56);
+
+  const tpDisplay = buildTpPathDisplay(position({
+    size: 10,
+    entryPrice: 100,
+    orders: [takeProfit("tp1", 120, 1), takeProfit("tp2", 130, 2), takeProfit("tp3", 140, 3)],
+  }));
+  assert.equal(tpDisplay.steps.length, 3);
+  assert.equal(tpDisplay.steps[0].label, "TP1");
+  assert.ok(tpDisplay.runnerPct !== null && tpDisplay.runnerPct > 0);
 });
 
 test("multi-stop LONG processes highest trigger first", () => {
@@ -1284,7 +1366,7 @@ test("Perps open positions use a four-tier card layout and keep separated risk l
   const positions = readFileSync(new URL("../components/PerpOpenPositions.tsx", import.meta.url), "utf8");
   const panel = readFileSync(new URL("../components/PerpRiskConcentration.tsx", import.meta.url), "utf8");
   const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
-  const stripBlocks = ["Market", "Position value", "Unrealized P&L", "Margin", "Entry → mark", "Liquidation", "Funding since open", "Protection & payoff path", "Position risk", "Campaign floor"];
+  const stripBlocks = ["Market", "Position value", "Unrealized P&L", "Margin", "Entry → mark", "Liquidation", "Funding since open", "TP path", "Stop protection", "Position risk", "Campaign floor"];
   for (const block of stripBlocks) {
     assert.ok(positions.includes(block), `${block} must appear in the Open Positions strip`);
   }
@@ -1293,8 +1375,9 @@ test("Perps open positions use a four-tier card layout and keep separated risk l
   assert.doesNotMatch(positions, /hyperliquid-positions/);
   assert.match(positions, /perp-position-strip/);
   assert.match(positions, /event\.key === "Enter" \|\| event\.key === " "/);
-  assert.match(positions, /No take-profit orders entered/);
-  assert.match(positions, /No stop orders entered/);
+  assert.match(positions, /perp-skeletal-rail/);
+  assert.match(positions, /classifyPerpStopProtectionState/);
+  assert.match(positions, /classifyPerpTpPathState/);
   assert.match(positions, /formatStopAllocation/);
   assert.match(dashboard, /Modeled stop allocation/);
   assert.match(panel, /Risk &amp; Concentration/);
@@ -1362,11 +1445,9 @@ test("Perps open positions use a four-tier card layout and keep separated risk l
   assert.match(css, /\.perp-open-positions\{[^}]*--sans:var\(--font-geist-sans,Inter\)[^}]*--mono:var\(--font-geist-mono,ui-monospace\)/);
   assert.match(css, /\.perp-strip-hero/);
   assert.match(css, /\.perp-strip-band/);
-  assert.match(css, /\.perp-strip-footer/);
-  assert.match(css, /\.perp-strip-footer-protect/);
-  assert.match(css, /\.perp-order-chip/);
-  assert.match(css, /\.perp-protect-row/);
-  assert.match(css, /grid-template-columns:1fr auto 1fr/);
+  assert.match(css, /\.perp-strip-paths/);
+  assert.match(css, /\.perp-path-box/);
+  assert.match(css, /\.perp-skeletal-rail/);
   assert.match(css, /grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
   assert.match(css, /grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
   assert.match(css, /grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
