@@ -125,6 +125,26 @@ test("coverage never exceeds 100% even for overlapping fixed quantities", () => 
   assert.equal(risk.coveragePct, 100);
 });
 
+test("ambiguous position TP/SL orders do not count as stop protection or take-profit coverage", () => {
+  const ambiguousOrder = {
+    id: "ambiguous", marketId: "SOL", coin: "SOL", kind: "POSITION_TPSL" as const, side: "SELL" as const,
+    limitPrice: 120, triggerPrice: null, triggerCondition: "N/A", orderType: "Limit", size: 2, originalSize: 2,
+    reduceOnly: true, isTrigger: false, isPositionTpsl: true, timestamp: null,
+  };
+  const ambiguousOnly = calculatePerpPositionRisk(position({ orders: [ambiguousOrder] }), 1_000);
+  assert.equal(ambiguousOnly.protection, "UNPROTECTED");
+  assert.equal(ambiguousOnly.stopLegs.length, 0);
+  assert.match(ambiguousOnly.orderClassificationDataQualityWarning ?? "", /lack explicit TP\/SL semantics/i);
+
+  const protectedWithExplicitStop = calculatePerpPositionRisk(position({
+    orders: [stop("core", 90, 2, "SELL", "SOL", true), ambiguousOrder],
+  }), 1_000);
+  assert.equal(protectedWithExplicitStop.protection, "FULL");
+  assert.equal(protectedWithExplicitStop.stopLegs.length, 1);
+  assert.equal(protectedWithExplicitStop.stopLegs[0]?.orderId, "core");
+  assert.match(protectedWithExplicitStop.orderClassificationDataQualityWarning ?? "", /lack explicit TP\/SL semantics/i);
+});
+
 test("partial take profit booked in the current campaign contributes realized P&L", () => {
   const historicalFills = [
     fill("entry", "BUY", 100, 0, 0, "2026-08-24T10:00:00.000Z"),

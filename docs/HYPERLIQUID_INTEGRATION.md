@@ -78,14 +78,13 @@ volume, and fact-derived risk display metrics.
 
 Open order normalization preserves Hyperliquid's explicit `isTrigger`,
 `triggerCondition`, `isPositionTpsl`, order type, side, market, reduce-only flag,
-price, and quantity. Position-aware classification first honors an explicit TP
-or SL kind/type. A matching reduce-only exit on the profit side of entry may be
-classified as a take profit because Hyperliquid can label those orders only as
-reduce-only or position-TP/SL. A stop is never inferred from price direction
-alone: it still requires a trigger/position-TP/SL shape after market and exit
-side match. Orders that cannot be classified safely retain their normalized
-kind. Fill association fails closed when a non-namespaced symbol is ambiguous
-across DEXes.
+price, and quantity. Position-aware classification honors explicit TP/SL order
+types as authoritative. Plain favorable reduce-only limits that are not triggers
+and not position TP/SL may be classified as payoff-path take profits. Ambiguous
+position TP/SL orders and generic trigger orders without explicit TP/SL semantics
+remain unclassified; missing semantics are not converted into fake stop
+protection or fake take-profit coverage. Fill association fails closed when a
+non-namespaced symbol is ambiguous across DEXes.
 
 The HTTP integration supplies account and market facts only; it is not a
 trading-policy source. Downstream deterministic engines use those normalized

@@ -49,10 +49,10 @@ test("normalizes long, short, subaccount, standard, and HIP-3 positions without 
   assert.equal(sol.orders.find((order) => order.id === "1")?.kind, "STOP_LOSS");
   assert.equal(sol.orders.find((order) => order.id === "2")?.kind, "TAKE_PROFIT");
   const eth = snapshot.positions.find((position) => position.marketId === "ETH")!;
-  const ethTakeProfit = eth.orders.find((order) => order.id === "3");
-  assert.equal(ethTakeProfit?.kind, "TAKE_PROFIT");
-  assert.equal(ethTakeProfit?.triggerPrice, null);
-  assert.equal(ethTakeProfit?.limitPrice, 2800);
+  const ethAmbiguousExit = eth.orders.find((order) => order.id === "3");
+  assert.notEqual(ethAmbiguousExit?.kind, "TAKE_PROFIT");
+  assert.equal(ethAmbiguousExit?.isPositionTpsl, true);
+  assert.equal(ethAmbiguousExit?.limitPrice, 2800);
   assert.equal(sol.recentFills.length, 1);
   assert.equal(snapshot.overview.openPositions, 3);
   assert.equal(snapshot.histories[`master:${fixture.master}`].perpDayPnl, 20);

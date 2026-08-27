@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { HyperliquidFill, HyperliquidPosition } from "../data/hyperliquid.ts";
+import type { HyperliquidFill, HyperliquidOrder, HyperliquidPosition } from "../data/hyperliquid.ts";
 import { buildTakeProfitPathAnalysis, calculatePerpPositionRisk, reconstructCurrentPerpCampaign } from "../engine/perp-risk.ts";
 
 function fill(id: string, side: "BUY" | "SELL", size: number, startPosition: number, closedPnl = 0, timestamp = "2026-08-24T12:00:00.000Z"): HyperliquidFill {
@@ -19,6 +19,15 @@ function tp(id: string, price: number, size: number) {
   return {
     id, marketId: "ETH", coin: "ETH", kind: "REDUCE_ONLY" as const, side: "SELL" as const, limitPrice: price, triggerPrice: 0,
     triggerCondition: "N/A", orderType: "Limit", size, originalSize: size, reduceOnly: true, isTrigger: false, isPositionTpsl: false, timestamp: null,
+  };
+}
+
+function order(overrides: Partial<HyperliquidOrder>): HyperliquidOrder {
+  return {
+    id: "order", marketId: "ETH", coin: "ETH", kind: "REDUCE_ONLY", side: "SELL", limitPrice: 2558, triggerPrice: null,
+    triggerCondition: "N/A", orderType: "Limit", size: 0.25, originalSize: 0.25, reduceOnly: true, isTrigger: false,
+    isPositionTpsl: false, timestamp: null,
+    ...overrides,
   };
 }
 
@@ -110,11 +119,48 @@ test("projected campaign floor stays unavailable while a residual position has n
   assert.equal(path.steps[0].projectedCampaignFloorAfterFill, null);
 });
 
+test("ambiguous position TP/SL orders are excluded from stop and take-profit coverage", () => {
+  const ambiguousOnly = calculatePerpPositionRisk(position({
+    orders: [order({
+      id: "ambiguous", marketId: "ETH", coin: "ETH", kind: "POSITION_TPSL", side: "SELL", limitPrice: 2700,
+      triggerPrice: null, triggerCondition: "N/A", orderType: "Limit", size: 1, originalSize: 1, reduceOnly: true,
+      isTrigger: false, isPositionTpsl: true, timestamp: null,
+    })],
+  }), 10_000);
+  assert.equal(ambiguousOnly.protection, "UNPROTECTED");
+  assert.equal(ambiguousOnly.stopLegs.length, 0);
+  assert.match(ambiguousOnly.orderClassificationDataQualityWarning ?? "", /lack explicit TP\/SL semantics/i);
+
+  const withExplicitStop = calculatePerpPositionRisk(position({
+    orders: [
+      stop("core", 2300, 1, true),
+      order({
+        id: "ambiguous", marketId: "ETH", coin: "ETH", kind: "POSITION_TPSL", side: "SELL", limitPrice: 2700,
+        triggerPrice: null, triggerCondition: "N/A", orderType: "Limit", size: 1, originalSize: 1, reduceOnly: true,
+        isTrigger: false, isPositionTpsl: true, timestamp: null,
+      }),
+    ],
+  }), 10_000);
+  assert.equal(withExplicitStop.protection, "FULL");
+  assert.equal(withExplicitStop.stopLegs.length, 1);
+  assert.match(withExplicitStop.orderClassificationDataQualityWarning ?? "", /lack explicit TP\/SL semantics/i);
+});
+
 test("position TP/SL metadata does not replace an active TP's actual order quantity", () => {
-  const positionTakeProfit = { ...tp("tp-position", 2558, 0.25), isPositionTpsl: true };
-  const path = buildTakeProfitPathAnalysis(position({ orders: [stop("core", 2300, 1, true), positionTakeProfit] }));
+  const explicitTakeProfit = tp("tp-explicit", 2558, 0.25);
+  const path = buildTakeProfitPathAnalysis(position({ orders: [stop("core", 2300, 1, true), explicitTakeProfit] }));
+  assert.equal(path.steps.length, 1);
+  assert.equal(path.steps[0].orderId, "tp-explicit");
   assert.equal(path.steps[0].quantity, 0.25);
   assert.equal(path.steps[0].percentOfOpenPosition, 25);
   assert.equal(path.steps[0].residualPositionQuantityAfter, 0.75);
   assert.equal(path.totalCoveragePct, 25);
+});
+
+test("ambiguous position TP/SL orders surface a data-quality warning without entering the payoff path", () => {
+  const ambiguousTakeProfit = { ...tp("tp-position", 2558, 0.25), isPositionTpsl: true, kind: "POSITION_TPSL" as const };
+  const path = buildTakeProfitPathAnalysis(position({ orders: [ambiguousTakeProfit] }));
+  assert.equal(path.steps.length, 0);
+  assert.equal(path.hasNoTakeProfitPlan, true);
+  assert.match(path.coverageDataQualityWarning ?? "", /lack explicit TP\/SL semantics/i);
 });

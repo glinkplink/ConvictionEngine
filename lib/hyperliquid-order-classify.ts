@@ -5,6 +5,9 @@ export type HyperliquidOrderPositionContext = Pick<
   "side" | "marketId" | "entryPrice" | "markPrice"
 >;
 
+export const AMBIGUOUS_EXIT_ORDER_WARNING =
+  "One or more reduce-only position TP/SL or trigger orders lack explicit TP/SL semantics and were excluded from stop and take-profit coverage.";
+
 function validNumber(value: number | null | undefined): value is number {
   return value !== null && value !== undefined && Number.isFinite(value);
 }
@@ -36,6 +39,28 @@ function onProfitSide(position: HyperliquidOrderPositionContext, price: number):
   return position.side === "LONG" ? price > position.entryPrice : price < position.entryPrice;
 }
 
+function hasExplicitTpOrSlSemantics(order: HyperliquidOrder): boolean {
+  if (order.kind === "TAKE_PROFIT" || order.kind === "STOP_LOSS") return true;
+  const explicitType = explicitOrderType(order);
+  return explicitType.includes("take profit")
+    || explicitType.includes("stop loss")
+    || explicitType.includes("stop market");
+}
+
+export function isAmbiguousPositionExitOrder(
+  order: HyperliquidOrder,
+  position: HyperliquidOrderPositionContext,
+): boolean {
+  if (order.marketId !== position.marketId) return false;
+  if (!order.reduceOnly || order.side !== expectedExitSide(position)) return false;
+  if (hasExplicitTpOrSlSemantics(order)) return false;
+  return order.isTrigger || order.isPositionTpsl || order.kind === "POSITION_TPSL" || order.kind === "TRIGGER";
+}
+
+export function ambiguousPositionExitOrders(position: HyperliquidPosition): HyperliquidOrder[] {
+  return position.orders.filter((order) => isAmbiguousPositionExitOrder(order, position));
+}
+
 /**
  * Classifies open orders in the context of a live position. Hyperliquid's raw
  * payload often labels reduce-only take profits as REDUCE_ONLY or POSITION_TPSL
@@ -64,11 +89,9 @@ export function classifyOrderForPosition(
   const price = orderPrice(order);
   if (!validNumber(price) || price <= 0) return order.kind;
 
-  if (onProfitSide(position, price)) return "TAKE_PROFIT";
+  if (isAmbiguousPositionExitOrder(order, position)) return order.kind;
 
-  if (order.isTrigger || order.isPositionTpsl || order.kind === "POSITION_TPSL" || order.kind === "TRIGGER") {
-    return "STOP_LOSS";
-  }
+  if (onProfitSide(position, price)) return "TAKE_PROFIT";
 
   return order.kind;
 }

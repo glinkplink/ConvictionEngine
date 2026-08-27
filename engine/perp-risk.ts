@@ -1,5 +1,5 @@
 import type { HyperliquidFill, HyperliquidOrder, HyperliquidPosition } from "@/data/hyperliquid";
-import { classifyOrderForPosition, formatOrderChipPrice, sortTakeProfitOrders, takeProfitCoverage, takeProfitOrders, takeProfitSharePct } from "@/lib/hyperliquid-order-classify";
+import { classifyOrderForPosition, formatOrderChipPrice, sortTakeProfitOrders, takeProfitCoverage, takeProfitOrders, takeProfitSharePct, ambiguousPositionExitOrders, AMBIGUOUS_EXIT_ORDER_WARNING } from "@/lib/hyperliquid-order-classify";
 
 /** Live-position / book risk policy version. Distinct from trading strategy version `ce-perps-v1`. */
 export const CE_PERP_LIVE_RISK_POLICY_VERSION = "ce-perps-live-risk-v4" as const;
@@ -122,6 +122,7 @@ export type PerpPositionRisk = {
   campaign: CurrentPerpCampaign;
   simulationLimitation: string | null;
   hasUnavailableStopData: boolean;
+  orderClassificationDataQualityWarning: string | null;
   stopLegs: Array<{ orderId: string; quantity: number; triggerPrice: number; expectedPnl: number; givebackFromMark: number; positionWide: boolean }>;
 };
 
@@ -532,6 +533,7 @@ function unavailablePositionRisk(
     outcome: "UNAVAILABLE",
     campaign,
     hasUnavailableStopData: false,
+    orderClassificationDataQualityWarning: null,
     stopLegs: [],
     ...overrides,
   };
@@ -549,6 +551,8 @@ export function isRecognizedPerpTheme(theme: PerpTheme): theme is RecognizedPerp
 
 export function calculatePerpPositionRisk(position: HyperliquidPosition, accountValue: number | null | undefined): PerpPositionRisk {
   const stops = stopOrders(position);
+  const ambiguousExits = ambiguousPositionExitOrders(position);
+  const orderClassificationDataQualityWarning = ambiguousExits.length > 0 ? AMBIGUOUS_EXIT_ORDER_WARNING : null;
   const allEntries = activeLimitEntries(position);
   const campaign = reconstructCurrentPerpCampaign(position);
   const validLivePosition = validNumber(position.markPrice) && validNumber(position.entryPrice) && position.size > 0;
@@ -568,6 +572,7 @@ export function calculatePerpPositionRisk(position: HyperliquidPosition, account
       coveragePct: 0,
       protection: "UNPROTECTED",
       simulationLimitation: "No active protective stop is available for the adverse campaign path.",
+      orderClassificationDataQualityWarning,
     });
   }
   const canCalculate = validLivePosition && !hasUnavailableStopData && !hasUnsupportedStop && !hasUnavailableEntryData
@@ -589,6 +594,7 @@ export function calculatePerpPositionRisk(position: HyperliquidPosition, account
       simulationLimitation,
       hasUnavailableStopData: hasUnavailableStopData || hasUnsupportedStop || hasUnavailableEntryData
         || hasUnsupportedOrder || hasStopOutsideAdversePath,
+      orderClassificationDataQualityWarning,
     });
   }
 
@@ -598,6 +604,7 @@ export function calculatePerpPositionRisk(position: HyperliquidPosition, account
       protection: "UNKNOWN",
       simulationLimitation: "A pending entry and protective stop execute at the same price, so their ordering and terminal outcome are unavailable.",
       hasUnavailableStopData: true,
+      orderClassificationDataQualityWarning,
     });
   }
   const openSimulation = entries.length ? simulateAdverseCampaignPath(position, stops, []) : simulation;
@@ -637,6 +644,7 @@ export function calculatePerpPositionRisk(position: HyperliquidPosition, account
     campaign,
     simulationLimitation: reachesTerminalOutcome ? null : "Active orders leave exposure open after the adverse path; a full terminal outcome is unavailable.",
     hasUnavailableStopData: false,
+    orderClassificationDataQualityWarning,
     stopLegs: simulation.stopLegs,
   };
 }
@@ -706,6 +714,7 @@ function projectedStopPathPnl(position: HyperliquidPosition): number | null {
 export function buildTakeProfitPathAnalysis(position: HyperliquidPosition): PerpTakeProfitPathSummary {
   const sorted = sortTakeProfitOrders(position, takeProfitOrders(position));
   const coverage = takeProfitCoverage(position, sorted);
+  const ambiguousWarning = ambiguousPositionExitOrders(position).length > 0 ? AMBIGUOUS_EXIT_ORDER_WARNING : null;
   const campaign = reconstructCurrentPerpCampaign(position);
   const direction = position.side === "LONG" ? 1 : -1;
   const entry = position.entryPrice;
@@ -719,7 +728,7 @@ export function buildTakeProfitPathAnalysis(position: HyperliquidPosition): Perp
       runnerQuantityIfAllFill: validNumber(position.size) ? position.size : null,
       coverageExceedsPosition: false,
       hasNoTakeProfitPlan: true,
-      coverageDataQualityWarning: null,
+      coverageDataQualityWarning: ambiguousWarning,
     };
   }
 
@@ -784,7 +793,7 @@ export function buildTakeProfitPathAnalysis(position: HyperliquidPosition): Perp
     hasNoTakeProfitPlan: false,
     coverageDataQualityWarning: coverage.exceedsPosition
       ? "Active take-profit quantities exceed the current open position size; displayed TP percentages may not reflect executable coverage."
-      : null,
+      : ambiguousWarning,
   };
 }
 
