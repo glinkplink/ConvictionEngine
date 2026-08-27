@@ -193,7 +193,7 @@ export function instantToEasternCalendarDate(isoInstant: string) {
 
 export function latestCompletedUsBusinessSessionDate(checkedAt: string) {
   const etCalendar = instantToEasternCalendarDate(checkedAt);
-  let session = parseIsoDateOnlyUtc(etCalendar);
+  const session = parseIsoDateOnlyUtc(etCalendar);
   if (session.getUTCDay() === 0 || session.getUTCDay() === 6 || isUsFederalHoliday(session)) {
     return formatIsoDateOnlyUtc(previousUsBusinessSessionDate(session));
   }
