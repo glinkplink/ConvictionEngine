@@ -1,9 +1,10 @@
 import { fetchFredSeries, type FredSeries } from "./fred.ts";
 import { fetchRecentRepoOperations, recentSrfStress } from "./nyfed.ts";
+import { fetchDtccTreasuryFails } from "./dtcc.ts";
 import type { CollectorAttempt } from "../engine/evidence.ts";
 import { expiresAt, h10Timing, observationInstant, type DatedValue } from "../engine/evidence.ts";
 import { evaluateFundingGate, evaluateYenVolatilityGate } from "../engine/fast-funding.ts";
-import { aggregateFundingComponentCoverage, evaluateFundingComponentStatus, FUNDING_COMPONENT_REQUIREMENTS, retainFundingComponent, type FundingComponentId, type FundingComponentObservation, type FundingFredPayload, type FundingRepoPayload } from "../engine/funding-components.ts";
+import { aggregateFundingComponentCoverage, evaluateFundingComponentStatus, FUNDING_COMPONENT_REQUIREMENTS, retainFundingComponent, type FundingComponentId, type FundingComponentObservation, type FundingDtccPayload, type FundingFredPayload, type FundingRepoPayload } from "../engine/funding-components.ts";
 import { SIGNAL_3_CADENCE, type Signal, type Snapshot } from "../data/canonical.ts";
 
 const FRED_YEN = "DEXJPUS";
@@ -50,10 +51,16 @@ function latestPublishedH10Observation(series: FredSeries): { row: DatedValue; o
 type FastFundingDependencies = {
   fetchFredSeries: typeof fetchFredSeries;
   fetchRecentRepoOperations: typeof fetchRecentRepoOperations;
+  fetchDtccTreasuryFails: typeof fetchDtccTreasuryFails;
   now?: () => string;
 };
 
-const defaultDependencies: FastFundingDependencies = { fetchFredSeries, fetchRecentRepoOperations, now: () => new Date().toISOString() };
+const defaultDependencies: FastFundingDependencies = {
+  fetchFredSeries,
+  fetchRecentRepoOperations,
+  fetchDtccTreasuryFails,
+  now: () => new Date().toISOString(),
+};
 
 export async function refreshFastFundingSignals(next: Snapshot, dependencies: FastFundingDependencies = defaultDependencies): Promise<{ attempts: CollectorAttempt[]; updatedSignals: Set<number> }> {
   const attempts: CollectorAttempt[] = [];
@@ -138,6 +145,7 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
   const fundingResults = await Promise.allSettled([
     ...FUNDING_SERIES.map((item) => dependencies.fetchFredSeries(item.series)),
     dependencies.fetchRecentRepoOperations(),
+    dependencies.fetchDtccTreasuryFails(),
   ]);
   const retained = new Map<FundingComponentId, FundingComponentObservation>(
     (signal.funding_components ?? []).map((component) => [component.id, component]),
@@ -202,6 +210,38 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
     );
   }
 
+  const dtccResult = fundingResults[FUNDING_SERIES.length + 1];
+  if (dtccResult.status === "rejected") {
+    record(attempts, "DTCC Treasury fails adapter", [3], "FAILED", "Prior verified DTCC component preserved; failed attempt recorded separately.", refreshCheckedAt);
+  } else {
+    const dtccCandidate: FundingComponentObservation = {
+      id: "treasury_fails_one_year",
+      label: "DTCC one-year Treasury fails",
+      observed_at: dtccResult.value.observedAt,
+      checked_at: dtccResult.value.checkedAt,
+      released_at: dtccResult.value.releasedAt,
+      expires_at: expiresAt(dtccResult.value.observedAt, signal.cadence),
+      source_url: dtccResult.value.sourceUrl,
+      payload: {
+        kind: "DTCC_TREASURY_FAILS",
+        value: dtccResult.value.value,
+        history: dtccResult.value.history,
+        units: dtccResult.value.units,
+      },
+    };
+    const previous = retained.get("treasury_fails_one_year");
+    const selected = retainFundingComponent(previous, dtccCandidate);
+    const candidateStatus = evaluateFundingComponentStatus(dtccCandidate, dtccCandidate.checked_at);
+    if (selected) retained.set("treasury_fails_one_year", selected);
+    if (candidateStatus === "UNKNOWN") {
+      record(attempts, "DTCC Treasury fails adapter", [3], "FAILED", "Rejected impossible component timing; prior verified component preserved.", dtccResult.value.checkedAt);
+    } else if (selected === previous) {
+      record(attempts, "DTCC Treasury fails adapter", [3], "UNCHANGED", "Older or duplicate observation ignored; last-known-good component preserved.", dtccResult.value.checkedAt);
+    } else {
+      record(attempts, "DTCC Treasury fails adapter", [3], "SUCCEEDED", `Checked observation ${dtccResult.value.observedAt.slice(0, 10)}.`, dtccResult.value.checkedAt);
+    }
+  }
+
   const components = [...retained.values()];
   signal.funding_components = components;
   // Funding requests complete after refreshCheckedAt. Evaluate the retained set at
@@ -215,14 +255,16 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
     return payload?.kind === "FRED_SERIES" ? payload : null;
   };
   const repoPayload = retained.get("srf_facility")?.payload;
+  const dtccPayload = retained.get("treasury_fails_one_year")?.payload;
   const sofr = fredPayload("sofr");
   const sofr25 = fredPayload("sofr25");
   const sofr99 = fredPayload("sofr99");
   const tgcr = fredPayload("tgcr");
   const iorb = fredPayload("iorb");
   const srfPayload: FundingRepoPayload | null = repoPayload?.kind === "NYFED_REPO" ? repoPayload : null;
+  const treasuryFailsPayload: FundingDtccPayload | null = dtccPayload?.kind === "DTCC_TREASURY_FAILS" ? dtccPayload : null;
 
-  if (aggregation.coverage === "UNKNOWN" || !sofr || !sofr25 || !sofr99 || !tgcr || !iorb || !srfPayload) {
+  if (aggregation.coverage === "UNKNOWN" || !sofr || !sofr25 || !sofr99 || !tgcr || !iorb || !srfPayload || !treasuryFailsPayload) {
     const missingLabel = unavailable.map((item) => `${item.label} ${item.status.toLowerCase()}`).join(", ");
     signal.current_value = missingLabel ? `Funding evidence incomplete · ${missingLabel}` : "Funding evidence incomplete";
     signal.source = "FRED funding rates + NY Fed repo/SRF";
@@ -258,6 +300,7 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
       sofr25: sofr25.history,
       sofr99: sofr99.history,
       iorb: iorb.history,
+      treasuryFails: treasuryFailsPayload.history,
       observedAt,
       checkedAt,
       cadence: signal.cadence,
@@ -269,7 +312,7 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
     const spreadBp = (sofr.value - iorb.value) * 100;
     const activeFacts = evaluation.facts.filter((fact) => fact.active).map((fact) => fact.label).join("; ");
     signal.current_value = `SOFR ${sofr.value.toFixed(2)}% · TGCR ${tgcr.value.toFixed(2)}% · IORB ${iorb.value.toFixed(2)}% · ${spreadBp >= 0 ? "+" : ""}${spreadBp.toFixed(0)} bp SOFR–IORB · ${evaluation.activeFactCount} repo fact(s)`;
-    signal.source = "FRED SOFR/SOFR25/SOFR99/TGCRRATE/IORB + NY Fed repo/SRF";
+    signal.source = "FRED SOFR/SOFR25/SOFR99/TGCRRATE/IORB + NY Fed repo/SRF + DTCC Treasury fails";
     signal.freshness = "CURRENT";
     signal.coverage = aggregation.coverage;
     if (evaluation.red) {
@@ -283,7 +326,7 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
     } else {
       signal.status = "PARTIAL — NO YELLOW";
       signal.state_vote = `${evaluation.activeFactCount} repo fact(s); two required for yellow`;
-      signal.explanation = "Current rate and facility components are valid, but DTCC fails and dealer/prime evidence are not implemented. Partial evidence cannot certify calm.";
+      signal.explanation = "Current rate, facility, and DTCC one-year components are valid, but three-year fails and dealer/prime evidence remain deferred. Partial evidence cannot certify calm.";
     }
     stamp(signal, observedAt, checkedAt, retained.get("sofr")!.source_url, aggregation.coverage === "FULL" ? "AUTOMATED" : "PARTIAL");
     next.b2.fast[1] = {
@@ -291,7 +334,7 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
       state: evaluation.yellow || evaluation.red ? "SATISFIED" : "MISSING",
       nearest: evaluation.yellow || evaluation.red
         ? `${evaluation.activeFactCount} qualifying repo facts`
-        : `${spreadBp.toFixed(0)} bp SOFR–IORB; DTCC fails and dealer/prime coverage remain incomplete`,
+        : `${spreadBp.toFixed(0)} bp SOFR–IORB; three-year fails and dealer/prime coverage remain incomplete`,
     };
     next.what_changed.push({
       kind: evaluation.yellow || evaluation.red ? "worse" : "neutral",

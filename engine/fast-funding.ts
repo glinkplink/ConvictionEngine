@@ -55,6 +55,11 @@ const YEN_RED_SESSIONS = 20;
 const RATE_SPREAD_BP = 20;
 const DISPERSION_BP = 25;
 const PERSISTENCE_DAYS = 3;
+const TREASURY_FAILS_FIVE_DAY_SESSIONS = 5;
+const TREASURY_FAILS_ONE_YEAR_SESSIONS = 252;
+/** Minimum sessions to compute a one-year median from the ~250-day DTCC public file. */
+const TREASURY_FAILS_ONE_YEAR_MIN_SESSIONS = 240;
+const TREASURY_FAILS_ONE_YEAR_MULTIPLIER = 3;
 
 export function yenAppreciationPct(history: DatedValue[], sessions = YEN_SESSIONS) {
   if (history.length < sessions + 1) return null;
@@ -108,6 +113,51 @@ function qualifiesRateSpread(spreads: DatedValue[]) {
     detail: active
       ? `Spread ${latest.toFixed(0)} bp${twoDay ? " for two sessions" : ""}${extreme ? " at/above 99th percentile" : ""}`
       : `Spread ${latest.toFixed(0)} bp below ${RATE_SPREAD_BP} bp trigger`,
+  };
+}
+
+function median(values: number[]): number | null {
+  if (!values.length) return null;
+  const sorted = [...values].sort((left, right) => left - right);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1]! + sorted[mid]!) / 2 : sorted[mid]!;
+}
+
+/** Five-session arithmetic mean of daily Treasury fails (USD). */
+export function treasuryFailsFiveDayAverage(history: DatedValue[]) {
+  if (history.length < TREASURY_FAILS_FIVE_DAY_SESSIONS) return null;
+  const lastFive = history.slice(-TREASURY_FAILS_FIVE_DAY_SESSIONS).map((row) => row.value);
+  return lastFive.reduce((sum, value) => sum + value, 0) / TREASURY_FAILS_FIVE_DAY_SESSIONS;
+}
+
+export function treasuryFailsOneYearMedian(history: DatedValue[]) {
+  if (history.length < TREASURY_FAILS_ONE_YEAR_MIN_SESSIONS) return null;
+  const window = history.slice(-TREASURY_FAILS_ONE_YEAR_SESSIONS).map((row) => row.value);
+  return median(window);
+}
+
+function formatTreasuryFailsUsd(value: number) {
+  return `$${(value / 1_000_000_000).toFixed(2)}B`;
+}
+
+export function qualifiesTreasuryFailsOneYear(history: DatedValue[]) {
+  const fiveDay = treasuryFailsFiveDayAverage(history);
+  const oneYearMedian = treasuryFailsOneYearMedian(history);
+  if (fiveDay === null || oneYearMedian === null) {
+    return {
+      active: false,
+      available: false,
+      detail: "Insufficient DTCC Treasury fails history for five-day vs one-year median comparison",
+    };
+  }
+  const threshold = TREASURY_FAILS_ONE_YEAR_MULTIPLIER * oneYearMedian;
+  const active = fiveDay > threshold;
+  return {
+    active,
+    available: true,
+    detail: active
+      ? `5-session avg ${formatTreasuryFailsUsd(fiveDay)} above ${TREASURY_FAILS_ONE_YEAR_MULTIPLIER}× one-year median (${formatTreasuryFailsUsd(threshold)})`
+      : `5-session avg ${formatTreasuryFailsUsd(fiveDay)} below ${TREASURY_FAILS_ONE_YEAR_MULTIPLIER}× one-year median (${formatTreasuryFailsUsd(threshold)})`,
   };
 }
 
@@ -172,6 +222,7 @@ export function evaluateFundingGate(input: {
   sofr25: DatedValue[];
   sofr99: DatedValue[];
   iorb: DatedValue[];
+  treasuryFails?: DatedValue[];
   observedAt: string;
   checkedAt: string;
   cadence: string;
@@ -188,12 +239,16 @@ export function evaluateFundingGate(input: {
   const rateSpreadActive = sofrRate.active || tgcrRate.active;
   const rateSpreadDetail = [sofrRate.detail, tgcrRate.detail].filter((detail, index, all) => all.indexOf(detail) === index).join(" · ");
   const dispersion = qualifiesDispersion(dispersionHistoryBp(input.sofr99, input.sofr25));
+  const oneYearTreasuryFails = qualifiesTreasuryFailsOneYear(input.treasuryFails ?? []);
   const treasuryFails: FundingFact = {
     id: "treasury_fails",
     label: "DTCC Treasury fails",
+    // Canon requires both one-year and three-year legs; three-year remains DEFERRED.
     active: false,
-    available: false,
-    detail: "Unavailable — manual inbox coverage required; no proxy substituted",
+    available: oneYearTreasuryFails.available,
+    detail: oneYearTreasuryFails.available
+      ? `${oneYearTreasuryFails.detail}; three-year 95th percentile unavailable (DEFERRED)`
+      : oneYearTreasuryFails.detail,
   };
   const srfFact: FundingFact = {
     id: "srf_facility",

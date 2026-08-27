@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  DTCC_TREASURY_FAILS_URL,
+  fetchDtccTreasuryFails,
+  parseDtccTreasuryFailsCsv,
+  validateDtccResponse,
+} from "../collectors/dtcc.ts";
+import {
+  qualifiesTreasuryFailsOneYear,
+  treasuryFailsFiveDayAverage,
+  treasuryFailsOneYearMedian,
+} from "../engine/fast-funding.ts";
+
+const SAMPLE_CSV = `Date,Treasury Fails Amount,Agency Fails Amount
+01/02/2025,10000000000.00,5000000000.00
+01/03/2025,11000000000.00,5100000000.00
+01/06/2025,12000000000.00,5200000000.00
+01/07/2025,13000000000.00,5300000000.00
+01/08/2025,14000000000.00,5400000000.00
+TRAILER,0,0
+`;
+
+function historyFromValues(values: number[], start = "2025-01-02") {
+  const startMs = Date.parse(`${start}T00:00:00.000Z`);
+  return values.map((value, index) => ({
+    date: new Date(startMs + index * 86_400_000).toISOString().slice(0, 10),
+    value,
+  }));
+}
+
+function longHistory(medianValue: number, tailValue = medianValue) {
+  const values = Array.from({ length: 250 }, () => medianValue);
+  for (let index = 0; index < 5; index += 1) values.push(tailValue);
+  return historyFromValues(values);
+}
+
+test("parseDtccTreasuryFailsCsv reads Treasury column, ignores Agency and TRAILER", () => {
+  const checkedAt = "2026-08-27T12:00:00.000Z";
+  const rows = parseDtccTreasuryFailsCsv(SAMPLE_CSV, checkedAt);
+  assert.equal(rows.length, 5);
+  assert.equal(rows[0]!.date, "2025-01-02");
+  assert.equal(rows[0]!.value, 10_000_000_000);
+  assert.equal(rows.at(-1)!.date, "2025-01-08");
+  assert.equal(rows.at(-1)!.value, 14_000_000_000);
+});
+
+test("validateDtccResponse rejects HTML and non-CSV bodies", () => {
+  assert.throws(() => validateDtccResponse("text/html", "<html>login</html>"), /HTML response/);
+  assert.throws(() => validateDtccResponse("application/octet-stream", "not,a,csv"), /unexpected format/);
+  assert.doesNotThrow(() => validateDtccResponse("application/octet-stream", SAMPLE_CSV));
+});
+
+test("treasuryFailsFiveDayAverage uses a five-session arithmetic mean", () => {
+  const history = historyFromValues([10, 20, 30, 40, 50]);
+  assert.equal(treasuryFailsFiveDayAverage(history), 30);
+  assert.equal(treasuryFailsFiveDayAverage(history.slice(0, 4)), null);
+});
+
+test("treasuryFailsOneYearMedian requires at least 240 sessions", () => {
+  const short = historyFromValues(Array.from({ length: 100 }, () => 10_000_000_000));
+  assert.equal(treasuryFailsOneYearMedian(short), null);
+  const long = historyFromValues(Array.from({ length: 250 }, () => 10_000_000_000));
+  assert.equal(treasuryFailsOneYearMedian(long), 10_000_000_000);
+});
+
+test("qualifiesTreasuryFailsOneYear compares five-session average to 3× one-year median", () => {
+  const calm = qualifiesTreasuryFailsOneYear(longHistory(10_000_000_000, 10_000_000_000));
+  assert.equal(calm.available, true);
+  assert.equal(calm.active, false);
+  assert.match(calm.detail, /below 3× one-year median/i);
+
+  const hot = qualifiesTreasuryFailsOneYear(longHistory(10_000_000_000, 50_000_000_000));
+  assert.equal(hot.available, true);
+  assert.equal(hot.active, true);
+  assert.match(hot.detail, /above 3× one-year median/i);
+});
+
+test("fetchDtccTreasuryFails rejects malformed HTML responses", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("<html>login</html>", {
+    status: 200,
+    headers: { "content-type": "text/html" },
+  });
+  try {
+    await assert.rejects(fetchDtccTreasuryFails(), /HTML response/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("fetchDtccTreasuryFails parses CSV and uses Last-Modified when present", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    assert.equal(String(input), DTCC_TREASURY_FAILS_URL);
+    return new Response(SAMPLE_CSV, {
+      status: 200,
+      headers: {
+        "content-type": "application/octet-stream",
+        "last-modified": "Wed, 27 Aug 2026 15:30:00 GMT",
+      },
+    });
+  };
+  try {
+    const series = await fetchDtccTreasuryFails();
+    assert.equal(series.units, "USD");
+    assert.equal(series.value, 14_000_000_000);
+    assert.equal(series.observedAt, "2025-01-08T20:00:00.000Z");
+    assert.equal(series.releasedAt, "2026-08-27T15:30:00.000Z");
+    assert.equal(series.history.length, 5);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("failed DTCC refresh does not convert missing data into zero", () => {
+  const malformed = parseDtccTreasuryFailsCsv("Date,Treasury Fails Amount,Agency Fails Amount\nbad,row\n", "2026-08-27T12:00:00.000Z");
+  assert.deepEqual(malformed, []);
+  const unavailable = qualifiesTreasuryFailsOneYear([]);
+  assert.equal(unavailable.available, false);
+  assert.equal(unavailable.active, false);
+  assert.match(unavailable.detail, /insufficient/i);
+});

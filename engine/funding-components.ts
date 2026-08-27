@@ -30,6 +30,13 @@ export type FundingRepoPayload = {
   operations: FundingRepoOperation[];
 };
 
+export type FundingDtccPayload = {
+  kind: "DTCC_TREASURY_FAILS";
+  value: number;
+  history: DatedValue[];
+  units: "USD";
+};
+
 export type FundingComponentObservation = {
   id: FundingComponentId;
   label: string;
@@ -38,7 +45,7 @@ export type FundingComponentObservation = {
   released_at?: string;
   expires_at: string;
   source_url: string;
-  payload: FundingFredPayload | FundingRepoPayload;
+  payload: FundingFredPayload | FundingRepoPayload | FundingDtccPayload;
 };
 
 export type FundingComponentRequirement = {
@@ -54,7 +61,7 @@ export const FUNDING_COMPONENT_REQUIREMENTS: readonly FundingComponentRequiremen
   { id: "tgcr", label: "TGCR", implemented: true },
   { id: "iorb", label: "IORB", implemented: true },
   { id: "srf_facility", label: "NY Fed facility operations", implemented: true },
-  { id: "treasury_fails_one_year", label: "DTCC one-year Treasury fails", implemented: false },
+  { id: "treasury_fails_one_year", label: "DTCC one-year Treasury fails", implemented: true },
   { id: "treasury_fails_three_year", label: "Three-year Treasury-fails comparison", implemented: false },
   { id: "dealer_prime", label: "Dealer/prime reduction review", implemented: false },
 ];
