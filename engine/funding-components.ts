@@ -66,6 +66,16 @@ export const FUNDING_COMPONENT_REQUIREMENTS: readonly FundingComponentRequiremen
   { id: "dealer_prime", label: "Dealer/prime reduction review", implemented: false },
 ];
 
+/** Rate and facility components that must be current before Signal 3 can evaluate repo facts. */
+export const FUNDING_GATE_REQUIRED_COMPONENT_IDS: readonly FundingComponentId[] = [
+  "sofr",
+  "sofr25",
+  "sofr99",
+  "tgcr",
+  "iorb",
+  "srf_facility",
+];
+
 function time(value?: string): number {
   if (!value) return Number.NaN;
   return new Date(value).getTime();
@@ -114,12 +124,15 @@ export function aggregateFundingComponentCoverage(
       status: component ? evaluateFundingComponentStatus(component, now) : "MISSING" as const,
     };
   });
-  const implementedIncomplete = statuses.some((item) =>
-    item.status === "MISSING" || item.status === "STALE" || item.status === "UNKNOWN"
+  const unusable = (status: ObservationStatus | "MISSING" | "DEFERRED") =>
+    status === "MISSING" || status === "STALE" || status === "UNKNOWN";
+  const gateBlockingIncomplete = statuses.some((item) =>
+    FUNDING_GATE_REQUIRED_COMPONENT_IDS.includes(item.id) && unusable(item.status)
   );
-  if (implementedIncomplete) return { coverage: "UNKNOWN", statuses };
+  if (gateBlockingIncomplete) return { coverage: "UNKNOWN", statuses };
+  const incompleteCoverage = statuses.some((item) => item.status === "DEFERRED" || unusable(item.status));
   return {
-    coverage: statuses.some((item) => item.status === "DEFERRED") ? "PARTIAL" : "FULL",
+    coverage: incompleteCoverage ? "PARTIAL" : "FULL",
     statuses,
   };
 }

@@ -15,6 +15,8 @@ import {
 import {
   aggregateFundingComponentCoverage,
   evaluateFundingComponentStatus,
+  FUNDING_COMPONENT_REQUIREMENTS,
+  FUNDING_GATE_REQUIRED_COMPONENT_IDS,
   type FundingComponentObservation,
 } from "../engine/funding-components.ts";
 
@@ -427,6 +429,14 @@ test("funding coverage distinguishes complete, deferred, and unusable required c
   ).coverage, "UNKNOWN");
 });
 
+test("missing DTCC one-year marks coverage PARTIAL without blocking gate-required components", () => {
+  const now = "2026-08-25T21:00:00.000Z";
+  const gateComponents = FUNDING_GATE_REQUIRED_COMPONENT_IDS.map((id) => componentFixture({ id, label: id }));
+  const aggregation = aggregateFundingComponentCoverage(gateComponents, FUNDING_COMPONENT_REQUIREMENTS, now);
+  assert.equal(aggregation.coverage, "PARTIAL");
+  assert.equal(aggregation.statuses.find((item) => item.id === "treasury_fails_one_year")?.status, "MISSING");
+});
+
 function dtccHistory(now: string) {
   const end = new Date(now);
   return Array.from({ length: 250 }, (_, index) => ({
@@ -488,6 +498,28 @@ test("Signal 3 accepts successful components checked after the refresh began", a
   assert.notEqual(signal.freshness, "UNKNOWN");
   assert.notEqual(signal.state_vote, "Waiting for data");
   assert.equal(signal.funding_components?.find((component) => component.id === "tgcr")?.checked_at, componentCheckedAt);
+});
+
+test("Signal 3 stays PARTIAL on DTCC first-miss while still evaluating rate and facility facts", async () => {
+  const now = "2026-08-25T21:00:00.000Z";
+  const next = copyForwardSnapshot(structuredClone(seedSnapshot), now);
+  const refreshed = await refreshFastFundingSignals(next, {
+    ...fundingCollectorDependencies(now),
+    fetchDtccTreasuryFails: async () => { throw new Error("DTCC unavailable"); },
+  });
+  const signal = next.signals.find((item) => item.signal_id === 3)!;
+
+  assert.equal(signal.coverage, "PARTIAL");
+  assert.notEqual(signal.freshness, "UNKNOWN");
+  assert.notEqual(signal.status, "UNKNOWN");
+  assert.notEqual(signal.state_vote, "Waiting for data");
+  assert.match(signal.current_value, /SOFR/i);
+  assert.equal(signal.funding_components?.some((component) => component.id === "treasury_fails_one_year"), false);
+  assert.equal(refreshed.attempts.find((attempt) => attempt.collector === "DTCC Treasury fails adapter")?.status, "FAILED");
+  const gate = fundingInput();
+  const treasuryFact = gate.facts.find((fact) => fact.id === "treasury_fails")!;
+  assert.equal(treasuryFact.active, false);
+  assert.equal(treasuryFact.available, false);
 });
 
 test("Signal 3 preserves an unexpired DTCC component after a failed refresh", async () => {

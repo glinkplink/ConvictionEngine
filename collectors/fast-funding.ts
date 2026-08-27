@@ -4,7 +4,7 @@ import { fetchDtccTreasuryFails } from "./dtcc.ts";
 import type { CollectorAttempt } from "../engine/evidence.ts";
 import { expiresAt, h10Timing, observationInstant, type DatedValue } from "../engine/evidence.ts";
 import { evaluateFundingGate, evaluateYenVolatilityGate } from "../engine/fast-funding.ts";
-import { aggregateFundingComponentCoverage, evaluateFundingComponentStatus, FUNDING_COMPONENT_REQUIREMENTS, retainFundingComponent, type FundingComponentId, type FundingComponentObservation, type FundingDtccPayload, type FundingFredPayload, type FundingRepoPayload } from "../engine/funding-components.ts";
+import { aggregateFundingComponentCoverage, evaluateFundingComponentStatus, FUNDING_COMPONENT_REQUIREMENTS, FUNDING_GATE_REQUIRED_COMPONENT_IDS, retainFundingComponent, type FundingComponentId, type FundingComponentObservation, type FundingDtccPayload, type FundingFredPayload, type FundingRepoPayload } from "../engine/funding-components.ts";
 import { SIGNAL_3_CADENCE, type Signal, type Snapshot } from "../data/canonical.ts";
 
 const FRED_YEN = "DEXJPUS";
@@ -248,7 +248,10 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
   // the latest completed component check, not at the time the refresh began.
   const aggregationCheckedAt = latestCheckedAt(refreshCheckedAt, ...components.map((component) => component.checked_at));
   const aggregation = aggregateFundingComponentCoverage(components, FUNDING_COMPONENT_REQUIREMENTS, aggregationCheckedAt);
-  const unavailable = aggregation.statuses.filter((item) => item.status === "MISSING" || item.status === "STALE" || item.status === "UNKNOWN");
+  const gateBlockingUnavailable = aggregation.statuses.filter((item) =>
+    FUNDING_GATE_REQUIRED_COMPONENT_IDS.includes(item.id) &&
+    (item.status === "MISSING" || item.status === "STALE" || item.status === "UNKNOWN")
+  );
 
   const fredPayload = (id: FundingComponentId): FundingFredPayload | null => {
     const payload = retained.get(id)?.payload;
@@ -264,8 +267,8 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
   const srfPayload: FundingRepoPayload | null = repoPayload?.kind === "NYFED_REPO" ? repoPayload : null;
   const treasuryFailsPayload: FundingDtccPayload | null = dtccPayload?.kind === "DTCC_TREASURY_FAILS" ? dtccPayload : null;
 
-  if (aggregation.coverage === "UNKNOWN" || !sofr || !sofr25 || !sofr99 || !tgcr || !iorb || !srfPayload || !treasuryFailsPayload) {
-    const missingLabel = unavailable.map((item) => `${item.label} ${item.status.toLowerCase()}`).join(", ");
+  if (aggregation.coverage === "UNKNOWN" || !sofr || !sofr25 || !sofr99 || !tgcr || !iorb || !srfPayload) {
+    const missingLabel = gateBlockingUnavailable.map((item) => `${item.label} ${item.status.toLowerCase()}`).join(", ");
     signal.current_value = missingLabel ? `Funding evidence incomplete · ${missingLabel}` : "Funding evidence incomplete";
     signal.source = "FRED funding rates + NY Fed repo/SRF";
     signal.freshness = "UNKNOWN";
@@ -300,7 +303,7 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
       sofr25: sofr25.history,
       sofr99: sofr99.history,
       iorb: iorb.history,
-      treasuryFails: treasuryFailsPayload.history,
+      treasuryFails: treasuryFailsPayload?.history ?? [],
       observedAt,
       checkedAt,
       cadence: signal.cadence,
@@ -326,7 +329,9 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
     } else {
       signal.status = "PARTIAL — NO YELLOW";
       signal.state_vote = `${evaluation.activeFactCount} repo fact(s); two required for yellow`;
-      signal.explanation = "Current rate, facility, and DTCC one-year components are valid, but three-year fails and dealer/prime evidence remain deferred. Partial evidence cannot certify calm.";
+      signal.explanation = treasuryFailsPayload
+        ? "Current rate, facility, and DTCC one-year components are valid, but three-year fails and dealer/prime evidence remain deferred. Partial evidence cannot certify calm."
+        : "Current rate and facility components are valid, but DTCC fails and dealer/prime evidence remain incomplete. Partial evidence cannot certify calm.";
     }
     stamp(signal, observedAt, checkedAt, retained.get("sofr")!.source_url, aggregation.coverage === "FULL" ? "AUTOMATED" : "PARTIAL");
     next.b2.fast[1] = {
@@ -334,7 +339,7 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
       state: evaluation.yellow || evaluation.red ? "SATISFIED" : "MISSING",
       nearest: evaluation.yellow || evaluation.red
         ? `${evaluation.activeFactCount} qualifying repo facts`
-        : `${spreadBp.toFixed(0)} bp SOFR–IORB; three-year fails and dealer/prime coverage remain incomplete`,
+        : `${spreadBp.toFixed(0)} bp SOFR–IORB; ${treasuryFailsPayload ? "three-year fails" : "DTCC fails"} and dealer/prime coverage remain incomplete`,
     };
     next.what_changed.push({
       kind: evaluation.yellow || evaluation.red ? "worse" : "neutral",
