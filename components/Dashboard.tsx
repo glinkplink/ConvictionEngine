@@ -20,6 +20,7 @@ import type { HyperliquidApiResponse, HyperliquidPosition } from "@/data/hyperli
 import { PerpOpenPositions } from "@/components/PerpOpenPositions";
 import { PerpRiskConcentration } from "@/components/PerpRiskConcentration";
 import { PerpsPerformanceSummary } from "@/components/PerpsPerformanceSummary";
+import { PerpAnalysisPanel } from "@/components/PerpAnalysisPanel";
 import { buildPerpCollateralStressFromSnapshot } from "@/engine/perp-collateral-stress";
 import { calculatePerpPortfolioRisk, calculatePerpPositionRisk, classifyPerpPositionRisk, formatStopAllocation, sortPerpPositions, totalDisplayedNotional, type PerpPositionRisk, type PerpSortDirection, type PerpSortKey } from "@/engine/perp-risk";
 
@@ -277,6 +278,7 @@ function HyperliquidPositionDetail({ position, status, refreshedAt, onClose, ris
 
 function PerpsView({ data, status, error, refreshing, onRefresh, onConnect, onOpenTradeReview }: { data: HyperliquidApiResponse | null; status: HydrationStatus; error: string | null; refreshing: boolean; onRefresh: () => void; onConnect: (address: string) => void; onOpenTradeReview: () => void }) {
   const [selected, setSelected] = useState<HyperliquidPosition | null>(null);
+  const [analysisPosition, setAnalysisPosition] = useState<HyperliquidPosition | null>(null);
   const [sortKey, setSortKey] = useState<PerpSortKey>("value");
   const [sortDirection, setSortDirection] = useState<PerpSortDirection>("desc");
   if (status === "loading") return <section className="page-view"><div className="empty-state"><span className="eyebrow">HYPERLIQUID</span><h2>Loading read-only account data</h2><p>Fetching from the official public Info API.</p></div></section>;
@@ -308,13 +310,14 @@ function PerpsView({ data, status, error, refreshing, onRefresh, onConnect, onOp
     <PerpsPerformanceSummary snapshot={snapshot} status={data.status} displayedNotional={displayedNotional} onOpenTradeReview={onOpenTradeReview}/>
     <div className="section-heading"><div><span className="eyebrow">OPEN POSITIONS</span><h2>Actual market facts and existing risk management</h2></div><Pill>{snapshot.positions.length} open</Pill></div>
     {snapshot.positions.length === 0 ? <div className="empty-state"><span className="eyebrow">NO OPEN PERP POSITIONS</span><h2>Hyperliquid returned no non-zero positions</h2><p>Account balances and open orders remain read-only facts; this view never substitutes examples.</p></div> : <>
-    <PerpOpenPositions positions={positions} risks={risks} sortKey={sortKey} sortDirection={sortDirection} onSort={sort} onSelect={setSelected} />
+    <PerpOpenPositions positions={positions} risks={risks} sortKey={sortKey} sortDirection={sortDirection} onSort={sort} onSelect={setSelected} onAnalyze={setAnalysisPosition} />
       <PerpRiskConcentration risk={portfolioRisk} collateralStress={collateralStress} />
     </>}
     <div className="section-heading"><div><span className="eyebrow">ACCOUNT BREAKDOWN</span><h2>USDC equity and perp positions by account</h2></div><span>Builder DEX cash and non-USDC spot tokens are excluded.</span></div>
     <div className="matrix-wrap"><table className="matrix compact-matrix"><thead><tr><th>Account</th><th>Account value</th><th>USDC</th><th>Available</th><th>Notional</th><th>Maintenance margin</th><th>Open positions</th><th>Perp day P/L</th></tr></thead><tbody>{accountSummaries.map((summary) => { const account = snapshot.accounts.find((item) => item.id === summary.accountId); return <tr key={summary.accountId}><td>{account?.name ?? account?.address ?? summary.accountId}</td><td>{money(summary.accountValue)}</td><td>{money(summary.usdcBalance)}</td><td>{summary.availableBalance == null ? "—" : money(summary.availableBalance)}</td><td>{money(summary.totalNotional)}</td><td>{money(summary.maintenanceMarginUsed)}</td><td>{summary.openPositions}</td><td>{money(snapshot.histories[summary.accountId]?.perpDayPnl)}</td></tr>; })}</tbody></table></div>
     {snapshot.diagnostics.skippedRequests.length > 0 && <details className="documentation"><summary><div><span className="eyebrow">PARTIAL-REFRESH DIAGNOSTICS</span><h2>Some supplemental data was unavailable</h2></div><b>＋</b></summary><div className="manual-body"><p>Basic account state was usable. The following optional public-data calls were skipped; no valid cached data was overwritten.</p><ul>{snapshot.diagnostics.skippedRequests.map((item, index) => <li key={`${item}:${index}`}>{item}</li>)}</ul></div></details>}
     {selected && <HyperliquidPositionDetail position={selected} risk={risks.get(selected.id)!} status={data.status ?? "STALE"} refreshedAt={snapshot.refreshedAt} onClose={() => setSelected(null)}/>}
+    {analysisPosition && <PerpAnalysisPanel position={analysisPosition} onClose={() => setAnalysisPosition(null)}/>}
   </section>;
 }
 
