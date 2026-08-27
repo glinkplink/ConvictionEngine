@@ -360,12 +360,14 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
         title={tpDisplay.summary.coverageDataQualityWarning ?? undefined}
       >
         <PlanPanelHeader title="TP Plan" stateLabel={tpState} badgeClass={tpStyle.badgeClass} />
-        <SkeletalRail
-          variant="favorable"
-          nodes={tpNodes}
-          tailLabel={tpDisplay.runnerPct === null ? undefined : `${fmtSharePct(tpDisplay.runnerPct)} runner`}
-          emptyMessage="No take-profit orders"
-        />
+        <div className="perp-plan-panel-body">
+          <SkeletalRail
+            variant="favorable"
+            nodes={tpNodes}
+            tailLabel={tpDisplay.runnerPct === null ? undefined : `${fmtSharePct(tpDisplay.runnerPct)} runner`}
+            emptyMessage="No take-profit orders"
+          />
+        </div>
         {tpDisplay.summary.coverageDataQualityWarning ? <small className="perp-path-warning">{tpDisplay.summary.coverageDataQualityWarning}</small> : null}
       </section>
 
@@ -375,7 +377,9 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
         title={formatStopAllocation(risk, position.size)}
       >
         <PlanPanelHeader title="Stop Plan" stateLabel={stopState} badgeClass={stopStyle.badgeClass} />
-        <SkeletalRail variant="adverse" nodes={stopNodesFromSteps(stopDisplay.steps)} />
+        <div className="perp-plan-panel-body">
+          <SkeletalRail variant="adverse" nodes={stopNodesFromSteps(stopDisplay.steps)} />
+        </div>
       </section>
     </div>
   </article>;
