@@ -77,7 +77,7 @@ Live checks run 2026-08-27 ~14:17 UTC from cloud agent (`scripts/audit-live-chec
 **URL:** `https://markets.newyorkfed.org/api/rp/all/all/results/lastTwoWeeks.json`
 **Signal:** 3 (`srf_facility` component, SRF stress fact)
 **Live:** HTTP 200, **31 operations** in JSON.
-**Bug:** Parser filters on `operation.totalAmt` (undefined in current API). All operations dropped → **0 ingested**. Fields present: `totalAmtAccepted`, `totalAmtSubmitted` (e.g. 1,000,000 each on sample overnight repo).
+**Bug (fixed):** Parser initially read `totalAmt` (undefined). **Accepted-only rule:** use `totalAmtAccepted` or legacy `totalAmt`; `totalAmtSubmitted` is not facility usage and is dropped when no accepted amount is present.
 **SRF in last two weeks:** 0 operations matching "Standing Repo Facility" (normal calm period).
 
 ### 2.3 Yahoo daily (`collectors/market.ts`)
@@ -224,7 +224,7 @@ No additional economic series (CPI/NFP/etc.) recommended — not in Canon v1.5 s
 
 - FRED CSV mirror: free, no key; lag varies by series (H.10 weekly for DEXJPUS).
 - Yahoo Finance chart API: unofficial; no volume on indices (`^VIX`).
-- NY Fed JSON: schema uses `totalAmtAccepted` not legacy `totalAmt`.
+- NY Fed JSON: `totalAmtAccepted` (and legacy `totalAmt`) for accepted usage; `totalAmtSubmitted` is not interchangeable.
 - DTCC: chart page HTTP 200; candidate CSV URL returns HTML (not usable without further research).
 - Circle transparency: HTML scrape fragile; currently functional.
 - DefiLlama / Kraken / Bitstamp / Coinbase: free public endpoints; subject to rate limits.
@@ -240,3 +240,27 @@ See commits on `feature/macro-data-pipeline`:
 2. `fix(macro): parse NY Fed repo accepted amounts for facility component`
 3. `fix(macro): use session-aware freshness for daily market tickers`
 4. `fix(macro): drop redundant failing Yahoo VIX market job`
+5. `fix(macro): strip trailing whitespace in macro data audit`
+6. `fix(macro): use NY Fed accepted amounts only for SRF usage`
+7. `fix(macro): keep FRED VIX daily close as CURRENT not LIVE`
+8. `test(macro): document P4-1 manual snapshot refresh`
+
+---
+
+## 10. P4-1 manual snapshot refresh (no scheduler)
+
+**Command:** `POST /api/snapshots` via `app/api/snapshots/route.ts` (`collect()` / manual portable refresh). Verified in CI by `tests/macro-p4-refresh.test.mts`.
+
+**Recorded run:** 2026-08-27T14:41:18.604Z (cloud agent, temp SQLite DB).
+
+| Check | Result |
+|-------|--------|
+| Collectors succeeded | 26 / 26 automated attempts; 0 failed |
+| Latest daily observations | QQQ/SOXX/SPY/RSP 2026-08-26; DEXJPUS 2026-08-21; VIXCLS/SOFR/funding 2026-08-26; credit BBB/HY 2026-08-26, Baa 2026-08-25 |
+| NY Fed facility component | 30 accepted operations ingested (submitted-only rows excluded) |
+| `market.VIX` freshness | `CURRENT` (FRED VIXCLS daily close, not `LIVE`) |
+| Daily market tickers | `CURRENT` (session-aware, not `LIVE`) |
+| BTC spot | `LIVE` (intraday Coinbase spot — correct) |
+| Signal 13 | `STALE` on Circle reserve report age (expected per issuer cadence) |
+
+**Limitation:** Run uses live public endpoints; observation dates match source availability at run time and may lag calendar day on H.10 weekly series (DEXJPUS). No scheduler added.
