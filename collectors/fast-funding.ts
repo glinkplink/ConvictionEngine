@@ -1,7 +1,7 @@
 import { fetchFredSeries, type FredSeries } from "./fred.ts";
-import { fetchRecentRepoOperations, recentSrfStress } from "./nyfed.ts";
+import { fetchRecentRepoOperations, formatSrfStressDetail, recentSrfStress } from "./nyfed.ts";
 import type { CollectorAttempt } from "../engine/evidence.ts";
-import { expiresAt, h10Timing, observationInstant, type DatedValue } from "../engine/evidence.ts";
+import { evaluateVixSessionObservationStatus, expiresAt, freshnessFromObservationStatus, h10Timing, observationInstant, type DatedValue } from "../engine/evidence.ts";
 import { evaluateFundingGate, evaluateYenVolatilityGate } from "../engine/fast-funding.ts";
 import { aggregateFundingComponentCoverage, evaluateFundingComponentStatus, FUNDING_COMPONENT_REQUIREMENTS, retainFundingComponent, type FundingComponentId, type FundingComponentObservation, type FundingFredPayload, type FundingRepoPayload } from "../engine/funding-components.ts";
 import { SIGNAL_3_CADENCE, type Signal, type Snapshot } from "../data/canonical.ts";
@@ -111,7 +111,9 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
     next.market.VIX = {
       price: vixSeries.value.toFixed(2),
       day_pct: vixSeries.history.length >= 2 ? ((vixSeries.value / vixSeries.history.at(-2)!.value) - 1) * 100 : 0,
-      freshness: evaluation.freshness,
+      freshness: freshnessFromObservationStatus(
+        evaluateVixSessionObservationStatus(vixSeries.observedAt, checkedAt),
+      ),
     };
     next.b2.fast[0] = {
       condition: "Yen +5%/10d with VIX >25",
@@ -262,9 +264,7 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
       checkedAt,
       cadence: signal.cadence,
       srfStress: srf.observed,
-      srfDetail: srf.latest
-        ? `SRF ${srf.latest.totalAmountBillions.toFixed(1)}B on ${srf.latest.operationDate}`
-        : "No qualifying SRF operation in the last two weeks",
+      srfDetail: formatSrfStressDetail(srf),
     });
     const spreadBp = (sofr.value - iorb.value) * 100;
     const activeFacts = evaluation.facts.filter((fact) => fact.active).map((fact) => fact.label).join("; ");

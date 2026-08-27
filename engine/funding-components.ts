@@ -23,6 +23,7 @@ export type FundingRepoOperation = {
   operationType: string;
   operationMethod: string;
   totalAmountBillions: number;
+  releasedAt: string | null;
   sourceUrl: string;
 };
 

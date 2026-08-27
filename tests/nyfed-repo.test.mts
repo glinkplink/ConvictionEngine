@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   fetchRecentRepoOperations,
   isNyFedSrfOperation,
+  parseNyFedLastUpdated,
   recentSrfStress,
   type NyFedRepoOperation,
 } from "../collectors/nyfed.ts";
@@ -12,19 +13,81 @@ function liveOperation(overrides: Partial<NyFedRepoOperation> & Pick<NyFedRepoOp
     operationType: "Repo",
     operationMethod: "Full Allotment",
     totalAmountBillions: 1,
+    releasedAt: null,
     sourceUrl: "https://markets.newyorkfed.org/api/rp/all/all/results/lastTwoWeeks.json",
     ...overrides,
   };
 }
 
-test("live Repo + Full Allotment with accepted >= $5B is SRF stress", () => {
+test("parseNyFedLastUpdated interprets NY Fed timestamps in America/New_York", () => {
+  assert.equal(parseNyFedLastUpdated("2026-08-27 08:30:31"), "2026-08-27T12:30:31.000Z");
+});
+
+test("same-day SRF results are retained when checked after lastUpdated", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    repo: {
+      operations: [{
+        operationDate: "2026-08-27",
+        operationType: "Repo",
+        operationMethod: "Full Allotment",
+        totalAmtAccepted: 6_500_000_000,
+        lastUpdated: "2026-08-27 08:30:31",
+      }],
+    },
+  }), { status: 200 });
+
+  try {
+    const operations = await fetchRecentRepoOperations("2026-08-27T20:00:00.000Z");
+    assert.equal(operations.length, 1);
+    assert.equal(operations[0]?.operationDate, "2026-08-27");
+    assert.equal(operations[0]?.releasedAt, "2026-08-27T12:30:31.000Z");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("future lastUpdated results are dropped even on the same operation date", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    repo: {
+      operations: [{
+        operationDate: "2026-08-27",
+        operationType: "Repo",
+        operationMethod: "Full Allotment",
+        totalAmtAccepted: 6_500_000_000,
+        lastUpdated: "2026-08-27 16:00:00",
+      }],
+    },
+  }), { status: 200 });
+
+  try {
+    const operations = await fetchRecentRepoOperations("2026-08-27T14:00:00.000Z");
+    assert.equal(operations.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("one-day Repo + Full Allotment >= $5B is ingested but does not vote", () => {
   const operations = [
-    liveOperation({ operationDate: "2026-08-27", totalAmountBillions: 6 }),
+    liveOperation({ operationDate: "2026-08-27", totalAmountBillions: 6.5 }),
   ];
   assert.equal(isNyFedSrfOperation(operations[0]!), true);
   const stress = recentSrfStress(operations);
+  assert.equal(stress.qualifying.length, 1);
+  assert.equal(stress.observed, false);
+  assert.equal(stress.consecutiveAtThreshold, 1);
+});
+
+test("two consecutive Repo + Full Allotment days >= $5B vote SRF stress", () => {
+  const operations = [
+    liveOperation({ operationDate: "2026-08-26", totalAmountBillions: 6 }),
+    liveOperation({ operationDate: "2026-08-27", totalAmountBillions: 6.5 }),
+  ];
+  const stress = recentSrfStress(operations);
   assert.equal(stress.observed, true);
-  assert.equal(stress.latest?.totalAmountBillions, 6);
+  assert.equal(stress.consecutiveAtThreshold, 2);
 });
 
 test("Reverse Repo + Fixed Rate with large accepted is not SRF", () => {
@@ -44,20 +107,19 @@ test("zero accepted with positive submitted is amount zero and not SRF usage", a
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({
     repo: {
-      operations: [
-        {
-          operationDate: "2026-08-20",
-          operationType: "Repo",
-          operationMethod: "Full Allotment",
-          totalAmtAccepted: 0,
-          totalAmtSubmitted: 8_000_000_000,
-        },
-      ],
+      operations: [{
+        operationDate: "2026-08-20",
+        operationType: "Repo",
+        operationMethod: "Full Allotment",
+        totalAmtAccepted: 0,
+        totalAmtSubmitted: 8_000_000_000,
+        lastUpdated: "2026-08-20 08:30:31",
+      }],
     },
   }), { status: 200 });
 
   try {
-    const operations = await fetchRecentRepoOperations();
+    const operations = await fetchRecentRepoOperations("2026-08-20T20:00:00.000Z");
     assert.equal(operations.length, 1);
     assert.equal(operations[0]?.totalAmountBillions, 0);
     assert.equal(isNyFedSrfOperation(operations[0]!), true);
@@ -77,23 +139,25 @@ test("submitted-only operations are dropped and never count as SRF usage", async
           operationType: "Repo",
           operationMethod: "Full Allotment",
           totalAmtSubmitted: 1_000_000_000,
+          lastUpdated: "2026-08-19 08:30:31",
         },
         {
           operationDate: "2026-08-18",
           operationType: "Standing Repo Facility",
           operationMethod: "",
           totalAmtAccepted: 6_000_000_000,
+          lastUpdated: "2026-08-18 08:30:31",
         },
       ],
     },
   }), { status: 200 });
 
   try {
-    const operations = await fetchRecentRepoOperations();
+    const operations = await fetchRecentRepoOperations("2026-08-19T20:00:00.000Z");
     assert.equal(operations.length, 1);
     assert.equal(operations[0]?.operationDate, "2026-08-18");
     assert.equal(operations[0]?.totalAmountBillions, 6);
-    assert.equal(recentSrfStress(operations).observed, true);
+    assert.equal(recentSrfStress(operations).observed, false);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -109,19 +173,21 @@ test("NY Fed repo parser retains accepted amounts and operationMethod from the l
           operationType: "Repo",
           operationMethod: "Full Allotment",
           totalAmtAccepted: 1_000_000,
+          lastUpdated: "2026-08-20 08:30:31",
         },
         {
           operationDate: "2026-08-19",
           operationType: "Reverse Repo",
           operationMethod: "Fixed Rate",
           totalAmtAccepted: 50_000_000_000,
+          lastUpdated: "2026-08-19 08:30:31",
         },
       ],
     },
   }), { status: 200 });
 
   try {
-    const operations = await fetchRecentRepoOperations();
+    const operations = await fetchRecentRepoOperations("2026-08-20T20:00:00.000Z");
     assert.equal(operations.length, 2);
     assert.deepEqual(
       operations.map((operation) => [
@@ -146,21 +212,28 @@ test("NY Fed repo parser drops operations without a usable accepted amount", asy
   globalThis.fetch = async () => new Response(JSON.stringify({
     repo: {
       operations: [
-        { operationDate: "2026-08-27", operationType: "Repo", operationMethod: "Full Allotment" },
+        {
+          operationDate: "2026-08-27",
+          operationType: "Repo",
+          operationMethod: "Full Allotment",
+          lastUpdated: "2026-08-27 08:30:31",
+        },
         {
           operationDate: "2026-08-19",
           operationType: "Repo",
           operationMethod: "Full Allotment",
           totalAmtAccepted: 1_000_000_000,
+          lastUpdated: "2026-08-19 08:30:31",
         },
       ],
     },
   }), { status: 200 });
 
   try {
-    const operations = await fetchRecentRepoOperations();
+    const operations = await fetchRecentRepoOperations("2026-08-27T20:00:00.000Z");
     assert.equal(operations.length, 1);
     assert.equal(operations[0]?.operationDate, "2026-08-19");
+    assert.equal(operations[0]?.totalAmountBillions, 1);
   } finally {
     globalThis.fetch = originalFetch;
   }
