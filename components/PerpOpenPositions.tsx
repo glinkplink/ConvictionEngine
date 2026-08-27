@@ -176,7 +176,7 @@ function PositionRiskFooter({ risk, rowRiskClass }: { risk: PerpPositionRisk; ro
   </section>;
 }
 
-function PerpOpenPositionStrip({ position, risk, onSelect }: { position: HyperliquidPosition; risk: PerpPositionRisk; onSelect: (position: HyperliquidPosition) => void }) {
+function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { position: HyperliquidPosition; risk: PerpPositionRisk; onSelect: (position: HyperliquidPosition) => void; onAnalyze: (position: HyperliquidPosition) => void }) {
   const theme = classifyPerpTheme(position.displaySymbol);
   const positionRisk = risk.riskPctOfAccount === null ? null : classifyPerpPositionRisk(risk.riskPctOfAccount);
   const protectionRisk = classifyPerpProtectionRisk(risk);
@@ -288,6 +288,7 @@ function PerpOpenPositionStrip({ position, risk, onSelect }: { position: Hyperli
         <StripLabel>{"Protection & payoff path"}</StripLabel>
         <ProtectRow label="Stops" orders={stops} empty="No stop orders entered" tone="stop" positionSize={position.size} />
         <ProtectRow label="TPs" orders={takeProfits} empty="No take-profit orders entered" tone="tp" positionSize={position.size} />
+        <button className="perp-analysis-button" type="button" onClick={(event) => { event.stopPropagation(); onAnalyze(position); }}>Analysis Packet</button>
       </section>
     </div>
   </article>;
@@ -300,6 +301,7 @@ export function PerpOpenPositions({
   sortDirection,
   onSort,
   onSelect,
+  onAnalyze,
 }: {
   positions: HyperliquidPosition[];
   risks: Map<string, PerpPositionRisk>;
@@ -307,6 +309,7 @@ export function PerpOpenPositions({
   sortDirection: PerpSortDirection;
   onSort: (key: PerpSortKey) => void;
   onSelect: (position: HyperliquidPosition) => void;
+  onAnalyze: (position: HyperliquidPosition) => void;
 }) {
   return <div className="perp-open-positions">
     <div className="perp-position-sort" role="group" aria-label="Sort open positions">
@@ -323,7 +326,7 @@ export function PerpOpenPositions({
       })}
     </div>
     <div className="perp-position-list">
-      {positions.map((position) => <PerpOpenPositionStrip key={position.id} position={position} risk={risks.get(position.id)!} onSelect={onSelect} />)}
+      {positions.map((position) => <PerpOpenPositionStrip key={position.id} position={position} risk={risks.get(position.id)!} onSelect={onSelect} onAnalyze={onAnalyze} />)}
     </div>
   </div>;
 }
