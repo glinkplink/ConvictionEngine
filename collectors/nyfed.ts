@@ -12,10 +12,21 @@ type NyFedRepoResponse = {
       operationType?: string;
       operationMethod?: string;
       totalAmt?: number;
+      totalAmtAccepted?: number;
+      totalAmtSubmitted?: number;
       note?: string;
     }>;
   };
 };
+
+function operationAmountBillions(operation: {
+  totalAmt?: number;
+  totalAmtAccepted?: number;
+  totalAmtSubmitted?: number;
+}) {
+  const raw = operation.totalAmtAccepted ?? operation.totalAmtSubmitted ?? operation.totalAmt;
+  return Number.isFinite(raw) ? raw! / 1_000_000_000 : Number.NaN;
+}
 
 const REPO_RESULTS_URL = "https://markets.newyorkfed.org/api/rp/all/all/results/lastTwoWeeks.json";
 
@@ -27,13 +38,13 @@ export async function fetchRecentRepoOperations(): Promise<NyFedRepoOperation[]>
   const operations = json.repo?.operations ?? [];
   return operations.flatMap((operation) => {
     const operationDate = operation.operationDate;
-    const totalAmt = operation.totalAmt;
-    if (!operationDate || !Number.isFinite(totalAmt)) return [];
+    const totalAmountBillions = operationAmountBillions(operation);
+    if (!operationDate || !Number.isFinite(totalAmountBillions)) return [];
     if (new Date(`${operationDate}T23:59:59Z`).getTime() > new Date(checkedAt).getTime()) return [];
     return [{
       operationDate,
       operationType: operation.operationType ?? "Unknown",
-      totalAmountBillions: totalAmt / 1_000_000_000,
+      totalAmountBillions,
       sourceUrl: REPO_RESULTS_URL,
     }];
   });
