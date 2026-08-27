@@ -89,4 +89,3 @@ export function buildPerpAnalysisPacket(snapshot: HyperliquidAccountSnapshot, po
     timeframes: Object.fromEntries(PERP_ANALYSIS_INTERVALS.map((interval) => [interval, { summary: summarizePerpCandles(candles[interval], position.markPrice), candles: candles[interval] }])) as PerpAnalysisPacket["timeframes"],
   };
 }
-
