@@ -111,7 +111,7 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
     next.market.VIX = {
       price: vixSeries.value.toFixed(2),
       day_pct: vixSeries.history.length >= 2 ? ((vixSeries.value / vixSeries.history.at(-2)!.value) - 1) * 100 : 0,
-      freshness: evaluation.freshness === "CURRENT" ? "LIVE" : evaluation.freshness,
+      freshness: evaluation.freshness,
     };
     next.b2.fast[0] = {
       condition: "Yen +5%/10d with VIX >25",

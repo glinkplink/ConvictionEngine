@@ -168,6 +168,8 @@ test("Signal 2 stamps its H.10 source timeline even when VIX has a newer session
 
   assert.equal(refreshed.updatedSignals.has(2), true);
   assert.equal(signal.freshness, "CURRENT");
+  assert.equal(next.market.VIX?.freshness, "CURRENT");
+  assert.notEqual(next.market.VIX?.freshness, "LIVE");
   assert.deepEqual(
     [signal.observed_at, signal.released_at, signal.available_at],
     ["2026-08-21T20:00:00.000Z", "2026-08-24T20:15:00.000Z", "2026-08-24T20:20:00.000Z"],
