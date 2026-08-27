@@ -1,4 +1,5 @@
 import { observationInstant, rejectFutureObservations, type DatedValue } from "../engine/evidence.ts";
+import { treasuryFailsFiveDayAverage } from "../engine/fast-funding.ts";
 
 export const DTCC_TREASURY_FAILS_URL = "https://www.dtcc.com/data/failsdata.csv";
 
@@ -62,8 +63,9 @@ export async function fetchDtccTreasuryFails(): Promise<DtccTreasuryFails> {
   const latest = history.at(-1)!;
   const lastModified = response.headers.get("last-modified");
   const releasedAt = lastModified ? new Date(lastModified).toISOString() : undefined;
+  const fiveDayAverage = treasuryFailsFiveDayAverage(history);
   return {
-    value: latest.value,
+    value: fiveDayAverage ?? latest.value,
     observedAt: observationInstant(latest.date),
     checkedAt,
     releasedAt,

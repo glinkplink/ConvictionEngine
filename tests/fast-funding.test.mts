@@ -253,7 +253,7 @@ test("combined treasury_fails fact stays inactive when only the one-year leg is 
   assert.equal(treasuryFact.active, false);
   assert.equal(treasuryFact.available, true);
   assert.match(treasuryFact.detail, /three-year 95th percentile unavailable/i);
-  assert.match(treasuryFact.detail, /above 3× one-year median/i);
+  assert.match(treasuryFact.detail, /above 3× 12-month daily median/i);
 });
 
 test("SOFR/IORB spread alone cannot clear the funding gate", () => {

@@ -55,11 +55,11 @@ const YEN_RED_SESSIONS = 20;
 const RATE_SPREAD_BP = 20;
 const DISPERSION_BP = 25;
 const PERSISTENCE_DAYS = 3;
-const TREASURY_FAILS_FIVE_DAY_SESSIONS = 5;
-const TREASURY_FAILS_ONE_YEAR_SESSIONS = 252;
-/** Minimum sessions to compute a one-year median from the ~250-day DTCC public file. */
-const TREASURY_FAILS_ONE_YEAR_MIN_SESSIONS = 240;
 const TREASURY_FAILS_ONE_YEAR_MULTIPLIER = 3;
+
+function sortedTreasuryFailsHistory(history: DatedValue[]) {
+  return [...history].sort((left, right) => left.date.localeCompare(right.date));
+}
 
 export function yenAppreciationPct(history: DatedValue[], sessions = YEN_SESSIONS) {
   if (history.length < sessions + 1) return null;
@@ -123,17 +123,25 @@ function median(values: number[]): number | null {
   return sorted.length % 2 === 0 ? (sorted[mid - 1]! + sorted[mid]!) / 2 : sorted[mid]!;
 }
 
-/** Five-session arithmetic mean of daily Treasury fails (USD). */
+/** DTCC FiFailsStore rolling 5-day Treasury average on the latest date (USD). */
 export function treasuryFailsFiveDayAverage(history: DatedValue[]) {
-  if (history.length < TREASURY_FAILS_FIVE_DAY_SESSIONS) return null;
-  const lastFive = history.slice(-TREASURY_FAILS_FIVE_DAY_SESSIONS).map((row) => row.value);
-  return lastFive.reduce((sum, value) => sum + value, 0) / TREASURY_FAILS_FIVE_DAY_SESSIONS;
+  const sorted = sortedTreasuryFailsHistory(history);
+  if (!sorted.length) return null;
+  const window: number[] = [];
+  let latestFiveDay: number | null = null;
+  for (const row of sorted) {
+    if (window.length >= 5) window.shift();
+    window.push(row.value);
+    latestFiveDay = window.reduce((sum, value) => sum + value, 0) / window.length;
+  }
+  return latestFiveDay;
 }
 
+/** Median of daily Treasury fails over all valid rows in the supplied download (USD). */
 export function treasuryFailsOneYearMedian(history: DatedValue[]) {
-  if (history.length < TREASURY_FAILS_ONE_YEAR_MIN_SESSIONS) return null;
-  const window = history.slice(-TREASURY_FAILS_ONE_YEAR_SESSIONS).map((row) => row.value);
-  return median(window);
+  const sorted = sortedTreasuryFailsHistory(history);
+  if (!sorted.length) return null;
+  return median(sorted.map((row) => row.value));
 }
 
 function formatTreasuryFailsUsd(value: number) {
@@ -147,7 +155,7 @@ export function qualifiesTreasuryFailsOneYear(history: DatedValue[]) {
     return {
       active: false,
       available: false,
-      detail: "Insufficient DTCC Treasury fails history for five-day vs one-year median comparison",
+      detail: "Insufficient DTCC Treasury fails history for five-day vs 12-month daily median comparison",
     };
   }
   const threshold = TREASURY_FAILS_ONE_YEAR_MULTIPLIER * oneYearMedian;
@@ -156,8 +164,8 @@ export function qualifiesTreasuryFailsOneYear(history: DatedValue[]) {
     active,
     available: true,
     detail: active
-      ? `5-session avg ${formatTreasuryFailsUsd(fiveDay)} above ${TREASURY_FAILS_ONE_YEAR_MULTIPLIER}× one-year median (${formatTreasuryFailsUsd(threshold)})`
-      : `5-session avg ${formatTreasuryFailsUsd(fiveDay)} below ${TREASURY_FAILS_ONE_YEAR_MULTIPLIER}× one-year median (${formatTreasuryFailsUsd(threshold)})`,
+      ? `5-day avg ${formatTreasuryFailsUsd(fiveDay)} above ${TREASURY_FAILS_ONE_YEAR_MULTIPLIER}× 12-month daily median (${formatTreasuryFailsUsd(threshold)})`
+      : `5-day avg ${formatTreasuryFailsUsd(fiveDay)} below ${TREASURY_FAILS_ONE_YEAR_MULTIPLIER}× 12-month daily median (${formatTreasuryFailsUsd(threshold)})`,
   };
 }
 

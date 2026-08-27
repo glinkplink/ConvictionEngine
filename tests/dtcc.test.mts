@@ -51,29 +51,40 @@ test("validateDtccResponse rejects HTML and non-CSV bodies", () => {
   assert.doesNotThrow(() => validateDtccResponse("application/octet-stream", SAMPLE_CSV));
 });
 
-test("treasuryFailsFiveDayAverage uses a five-session arithmetic mean", () => {
+test("treasuryFailsFiveDayAverage matches DTCC FiFailsStore rolling window semantics", () => {
   const history = historyFromValues([10, 20, 30, 40, 50]);
   assert.equal(treasuryFailsFiveDayAverage(history), 30);
-  assert.equal(treasuryFailsFiveDayAverage(history.slice(0, 4)), null);
+  assert.equal(treasuryFailsFiveDayAverage(history.slice(0, 4)), 25);
+  assert.equal(treasuryFailsFiveDayAverage(history.slice(0, 1)), 10);
+
+  const unsorted = [
+    { date: "2025-01-08", value: 50 },
+    { date: "2025-01-02", value: 10 },
+    { date: "2025-01-06", value: 30 },
+    { date: "2025-01-03", value: 20 },
+    { date: "2025-01-07", value: 40 },
+  ];
+  assert.equal(treasuryFailsFiveDayAverage(unsorted), 30);
 });
 
-test("treasuryFailsOneYearMedian requires at least 240 sessions", () => {
-  const short = historyFromValues(Array.from({ length: 100 }, () => 10_000_000_000));
-  assert.equal(treasuryFailsOneYearMedian(short), null);
+test("treasuryFailsOneYearMedian uses all valid daily rows in the download", () => {
+  const short = historyFromValues([10_000_000_000, 12_000_000_000, 14_000_000_000]);
+  assert.equal(treasuryFailsOneYearMedian(short), 12_000_000_000);
   const long = historyFromValues(Array.from({ length: 250 }, () => 10_000_000_000));
   assert.equal(treasuryFailsOneYearMedian(long), 10_000_000_000);
+  assert.equal(treasuryFailsOneYearMedian([]), null);
 });
 
-test("qualifiesTreasuryFailsOneYear compares five-session average to 3× one-year median", () => {
+test("qualifiesTreasuryFailsOneYear compares latest 5-day avg to 3× 12-month daily median", () => {
   const calm = qualifiesTreasuryFailsOneYear(longHistory(10_000_000_000, 10_000_000_000));
   assert.equal(calm.available, true);
   assert.equal(calm.active, false);
-  assert.match(calm.detail, /below 3× one-year median/i);
+  assert.match(calm.detail, /below 3× 12-month daily median/i);
 
   const hot = qualifiesTreasuryFailsOneYear(longHistory(10_000_000_000, 50_000_000_000));
   assert.equal(hot.available, true);
   assert.equal(hot.active, true);
-  assert.match(hot.detail, /above 3× one-year median/i);
+  assert.match(hot.detail, /above 3× 12-month daily median/i);
 });
 
 test("fetchDtccTreasuryFails rejects malformed HTML responses", async () => {
@@ -104,7 +115,7 @@ test("fetchDtccTreasuryFails parses CSV and uses Last-Modified when present", as
   try {
     const series = await fetchDtccTreasuryFails();
     assert.equal(series.units, "USD");
-    assert.equal(series.value, 14_000_000_000);
+    assert.equal(series.value, 12_000_000_000);
     assert.equal(series.observedAt, "2025-01-08T20:00:00.000Z");
     assert.equal(series.releasedAt, "2026-08-27T15:30:00.000Z");
     assert.equal(series.history.length, 5);
