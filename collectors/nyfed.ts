@@ -1,3 +1,5 @@
+import { isConsecutiveUsBusinessSession } from "../engine/evidence.ts";
+
 export type NyFedRepoOperation = {
   operationDate: string;
   operationType: string;
@@ -122,42 +124,64 @@ export async function fetchRecentRepoOperations(checkedAt: string = new Date().t
   });
 }
 
-function consecutiveSrfSessionsAtThreshold(
-  operations: NyFedRepoOperation[],
-  thresholdBillions: number,
-) {
+function dailySrfAmountsByDate(operations: NyFedRepoOperation[]) {
   const amountByDate = new Map<string, number>();
   for (const operation of operations.filter(isNyFedSrfOperation)) {
     const prior = amountByDate.get(operation.operationDate) ?? 0;
     amountByDate.set(operation.operationDate, Math.max(prior, operation.totalAmountBillions));
   }
-  const dailyAmounts = [...amountByDate.entries()]
+  return [...amountByDate.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([date, value]) => ({ date, value }));
-  let consecutive = 0;
-  for (let index = dailyAmounts.length - 1; index >= 0; index -= 1) {
-    if (dailyAmounts[index]!.value < thresholdBillions) break;
-    consecutive += 1;
-  }
-  return consecutive;
 }
 
-export function recentSrfStress(operations: NyFedRepoOperation[], thresholdBillions = 5) {
+function tailPersistedBusinessSessionsAtThreshold(
+  operations: NyFedRepoOperation[],
+  thresholdBillions: number,
+) {
+  const qualifyingDates = dailySrfAmountsByDate(operations)
+    .filter((row) => row.value >= thresholdBillions);
+  if (!qualifyingDates.length) return 0;
+  let tail = 1;
+  for (let index = qualifyingDates.length - 1; index > 0; index -= 1) {
+    const later = qualifyingDates[index]!;
+    const earlier = qualifyingDates[index - 1]!;
+    if (!isConsecutiveUsBusinessSession(earlier.date, later.date)) break;
+    tail += 1;
+  }
+  return tail;
+}
+
+export type SrfStressResult = {
+  qualifying: NyFedRepoOperation[];
+  latest: NyFedRepoOperation | null;
+  observed: boolean;
+  unresolvedCalendar: boolean;
+  persistedBusinessSessions: number;
+};
+
+export function recentSrfStress(operations: NyFedRepoOperation[], thresholdBillions = 5): SrfStressResult {
   const srf = operations.filter(isNyFedSrfOperation);
   const qualifying = srf.filter((operation) => operation.totalAmountBillions >= thresholdBillions);
-  const consecutiveAtThreshold = consecutiveSrfSessionsAtThreshold(operations, thresholdBillions);
+  const persistedBusinessSessions = tailPersistedBusinessSessionsAtThreshold(operations, thresholdBillions);
+  const observed = persistedBusinessSessions >= 2;
   return {
     qualifying,
     latest: qualifying.at(-1) ?? null,
-    observed: consecutiveAtThreshold >= 2,
-    consecutiveAtThreshold,
+    observed,
+    unresolvedCalendar: qualifying.length > 0 && !observed,
+    persistedBusinessSessions,
   };
 }
 
-export function formatSrfStressDetail(stress: ReturnType<typeof recentSrfStress>): string {
+export function formatSrfStressDetail(stress: SrfStressResult): string {
   if (!stress.latest) return "No SRF accepted usage in the last two weeks";
   const latest = `SRF ${stress.latest.totalAmountBillions.toFixed(1)}B accepted on ${stress.latest.operationDate}`;
-  if (stress.observed) return `${latest}; two consecutive sessions at/above $5B`;
-  if (stress.qualifying.length > 0) return `${latest}; ingested one-day print, persistence threshold not met`;
+  if (stress.observed) {
+    return `${latest}; persisted across two consecutive US business sessions at/above $5B`;
+  }
+  if (stress.unresolvedCalendar) {
+    return `${latest}; unresolved calendar technical vs nonroutine SRF (usage ingested; no Yellow vote)`;
+  }
   return latest;
 }

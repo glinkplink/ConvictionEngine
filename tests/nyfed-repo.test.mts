@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   fetchRecentRepoOperations,
+  formatSrfStressDetail,
   isNyFedSrfOperation,
   parseNyFedLastUpdated,
   recentSrfStress,
@@ -69,7 +70,7 @@ test("future lastUpdated results are dropped even on the same operation date", a
   }
 });
 
-test("one-day Repo + Full Allotment >= $5B is ingested but does not vote", () => {
+test("one-day >= $5B SRF is ingested with unresolved calendar-vs-nonroutine", () => {
   const operations = [
     liveOperation({ operationDate: "2026-08-27", totalAmountBillions: 6.5 }),
   ];
@@ -77,17 +78,42 @@ test("one-day Repo + Full Allotment >= $5B is ingested but does not vote", () =>
   const stress = recentSrfStress(operations);
   assert.equal(stress.qualifying.length, 1);
   assert.equal(stress.observed, false);
-  assert.equal(stress.consecutiveAtThreshold, 1);
+  assert.equal(stress.unresolvedCalendar, true);
+  assert.equal(stress.persistedBusinessSessions, 1);
+  assert.match(formatSrfStressDetail(stress), /unresolved calendar technical vs nonroutine/i);
 });
 
-test("two consecutive Repo + Full Allotment days >= $5B vote SRF stress", () => {
+test("two consecutive US business sessions >= $5B vote SRF stress", () => {
   const operations = [
     liveOperation({ operationDate: "2026-08-26", totalAmountBillions: 6 }),
     liveOperation({ operationDate: "2026-08-27", totalAmountBillions: 6.5 }),
   ];
   const stress = recentSrfStress(operations);
   assert.equal(stress.observed, true);
-  assert.equal(stress.consecutiveAtThreshold, 2);
+  assert.equal(stress.unresolvedCalendar, false);
+  assert.equal(stress.persistedBusinessSessions, 2);
+});
+
+test("Friday and Monday US business sessions are consecutive for SRF persistence", () => {
+  const operations = [
+    liveOperation({ operationDate: "2026-08-21", totalAmountBillions: 6 }),
+    liveOperation({ operationDate: "2026-08-24", totalAmountBillions: 6.5 }),
+  ];
+  const stress = recentSrfStress(operations);
+  assert.equal(stress.observed, true);
+  assert.equal(stress.persistedBusinessSessions, 2);
+});
+
+test("gap-day SRF prints remain ingested but do not persist across missing business sessions", () => {
+  const operations = [
+    liveOperation({ operationDate: "2026-08-25", totalAmountBillions: 6 }),
+    liveOperation({ operationDate: "2026-08-27", totalAmountBillions: 6.5 }),
+  ];
+  const stress = recentSrfStress(operations);
+  assert.equal(stress.qualifying.length, 2);
+  assert.equal(stress.observed, false);
+  assert.equal(stress.unresolvedCalendar, true);
+  assert.equal(stress.persistedBusinessSessions, 1);
 });
 
 test("Reverse Repo + Fixed Rate with large accepted is not SRF", () => {
@@ -124,6 +150,7 @@ test("zero accepted with positive submitted is amount zero and not SRF usage", a
     assert.equal(operations[0]?.totalAmountBillions, 0);
     assert.equal(isNyFedSrfOperation(operations[0]!), true);
     assert.equal(recentSrfStress(operations).observed, false);
+    assert.equal(recentSrfStress(operations).unresolvedCalendar, false);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -157,7 +184,9 @@ test("submitted-only operations are dropped and never count as SRF usage", async
     assert.equal(operations.length, 1);
     assert.equal(operations[0]?.operationDate, "2026-08-18");
     assert.equal(operations[0]?.totalAmountBillions, 6);
-    assert.equal(recentSrfStress(operations).observed, false);
+    const stress = recentSrfStress(operations);
+    assert.equal(stress.observed, false);
+    assert.equal(stress.unresolvedCalendar, true);
   } finally {
     globalThis.fetch = originalFetch;
   }
