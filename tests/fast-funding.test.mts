@@ -177,6 +177,33 @@ test("Signal 2 stamps its H.10 source timeline even when VIX has a newer session
   assert.doesNotThrow(() => assertUpdatedEvidenceTimelines(next, refreshed.updatedSignals));
 });
 
+test("market.VIX freshness uses the VIX session when the combined Signal 2 leg is stale", async () => {
+  const dexHistory = Array.from({ length: 20 }, (_, index) => ({
+    date: new Date(Date.UTC(2026, 6, 1 + index)).toISOString().slice(0, 10),
+    value: 150 - index * 0.1,
+  }));
+  const dexjpus = fredSeries("DEXJPUS", dexHistory, "2026-08-27T20:00:00.000Z");
+  const vix = fredSeries("VIXCLS", [
+    { date: "2026-08-25", value: 18 },
+    { date: "2026-08-26", value: 16 },
+  ], "2026-08-27T20:00:00.000Z");
+  const next = copyForwardSnapshot(structuredClone(seedSnapshot), "2026-08-27T20:01:00.000Z");
+  await refreshFastFundingSignals(next, {
+    now: () => "2026-08-27T20:01:00.000Z",
+    fetchFredSeries: async (series) => {
+      if (series === "DEXJPUS") return dexjpus;
+      if (series === "VIXCLS") return vix;
+      return fredSeries(series, [{ date: "2026-08-26", value: 3.65 }], "2026-08-27T20:00:00.000Z");
+    },
+    fetchRecentRepoOperations: async () => [],
+  });
+  const signal = next.signals.find((item) => item.signal_id === 2)!;
+
+  assert.notEqual(signal.freshness, "CURRENT");
+  assert.equal(next.market.VIX?.freshness, "CURRENT");
+  assert.notEqual(next.market.VIX?.freshness, "LIVE");
+});
+
 test("future-dated source observations are rejected", () => {
   const checkedAt = "2026-01-10T12:00:00.000Z";
   assert.equal(isFutureObservation("2026-01-11T20:00:00.000Z", checkedAt), true);
