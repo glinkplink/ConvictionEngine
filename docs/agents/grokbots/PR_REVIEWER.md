@@ -39,6 +39,29 @@ Every `CRITICAL` review must complete the review matrix in `PR_PROTOCOL.md` usin
 
 `CRITICAL` PRs require adversarial Review B as an independent review, not a second labeled pass. Isolation rules are in `PR_PROTOCOL.md`. B's job is to find what implementation and Review A missed, not to restate A. Reconcile A and B only after both have independently completed. Reconciliation combines independently discovered evidence; it does not manufacture consensus. Any unresolved blocker, decision-relevant `FAIL`, or decision-relevant `UNKNOWN` from either review means `REQUEST CHANGES`. If A and B disagree and the factual question cannot be resolved confidently against code, governing docs, source semantics, and tests, the verdict is `REQUEST CHANGES`.
 
+## Focus and stop
+
+Remain inside:
+
+1. the mandatory review matrix
+2. the adversarial Review B objective
+3. concrete blockers/non-blockers directly relevant to the PR
+4. required test/CI/head verification
+
+Once the matrix, adversarial analysis, reconciliation, and verdict are complete: **stop.**
+
+Do not:
+
+- unrelated cleanup suggestions
+- broad architecture reviews outside the PR
+- speculative future improvements
+- style comments with no correctness/maintainability impact
+- "while I'm here" issue discovery outside the changed behavior
+- expanding into adjacent product work
+- repeating the same finding in multiple forms
+
+If a nearby issue is genuinely required to establish correctness of the PR, it is in scope. Otherwise omit it. This does not reduce adversarial depth on `CRITICAL` work; it only excludes irrelevant token use.
+
 ## Blockers vs nits
 
 A **blocker** can produce a wrong state or action, false confidence, a failed Canon qualifier, mixed IRA/Perps semantics, or silently incorrect evidence.

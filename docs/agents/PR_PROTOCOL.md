@@ -15,9 +15,24 @@ When Grokbot roles are not in the loop, the same states still apply. The author 
 | Reviewer | Review, request changes, approve | Implement or silently fix the branch, declare `MERGE READY`, merge |
 | User | Authorize merge | — |
 
-Chief owns workflow progression: which stage is current, and whether a gate has been met. Inspecting SHA, CI, and mergeability is orchestration, not semantic review.
+Chief owns workflow progression: which stage is current, and whether a gate has been met. SHA, CI, stage, artifact, isolation, and mergeability checks are orchestration. Semantic correctness belongs to Reviewer.
 
 Persistent Grokbots are coordinators for their role. Where the environment can launch isolated coding or review agents, they should delegate the substantive work of that role and keep the role boundary. Review B isolation is not optional: if independent Review B cannot be guaranteed, the `CRITICAL` review gate is incomplete. Model choice is an environment decision, not repo policy. Independence of context and objective is the rule.
+
+## Role economy
+
+Do not perform another role's reasoning "for safety." Role duplication increases cost without creating independent evidence.
+
+| Role | Consume | Stop when |
+|------|---------|-----------|
+| Chief | Minimum metadata required to route stages and verify gates | The current protocol responsibility is complete |
+| Engineer | PLAN, delegated implementation, AUTHOR VERIFY; on `REQUEST CHANGES`, FIX then AUTHOR VERIFY update | That stage is complete and ready for the next owner |
+| Reviewer | Review matrix, adversarial Review B objective, PR-relevant blockers/non-blockers, required test/CI/head verification | Matrix, adversarial analysis, reconciliation, and verdict are complete |
+
+- Chief does not duplicate Reviewer.
+- Engineer author QA does not duplicate independent review.
+- Reviewer does not duplicate implementation.
+- Review B creates independence through isolated context and objective, not through Chief re-reviewing both agents.
 
 ## Templates
 
@@ -34,11 +49,15 @@ Fill-in skeletons live in `docs/agents/PR_TEMPLATES.md`. Use those skeletons; do
 
 ## Risk class
 
-Classify before implementation. If uncertain, classify `CRITICAL`. Chief classifies at `SPEC`. Engineer must reclassify to `CRITICAL` if the work touches a critical surface. Reviewer must escalate `NORMAL` → `CRITICAL` if a critical surface appears.
+Classification is currently **rule-based and provisional**. Until calibration is complete, Chief applies a mechanical rule only: touching a listed critical surface → `CRITICAL`; otherwise → `NORMAL`. If a listed surface is touched, the class is `CRITICAL`. Do not estimate whether the impact is "small enough" to downgrade, and do not score intensity or severity. There is no downgrade path.
+
+If it is unclear whether a listed surface is touched, classify `CRITICAL`. Chief classifies at `SPEC`. Engineer and Reviewer may still escalate `NORMAL` → `CRITICAL` if a critical surface is discovered.
+
+This scheme is intentionally simplified until calibration shows whether the simpler rule is too expensive.
 
 ### NORMAL
 
-Ordinary UI, copy, low-risk refactors, styling, straightforward tests, or changes that cannot materially alter deterministic portfolio state, calculations, evidence, account facts, risk, or recommendations.
+Ordinary UI, copy, low-risk refactors, styling, straightforward tests, or changes that cannot materially alter deterministic portfolio state, calculations, evidence, account facts, risk, or recommendations. These examples do not authorize downgrading a listed critical surface.
 
 Flow:
 
@@ -101,7 +120,7 @@ Record the plan using the PLAN skeleton in `docs/agents/PR_TEMPLATES.md`. `CRITI
 - tests to add
 - explicit `DONE WHEN` acceptance criteria
 
-Engineer uses this plan to instruct any implementation agent. The implementation agent must follow the PLAN. Do not require user approval of every plan. Stop for the user only on genuine product/Canon ambiguity.
+Engineer uses this plan to instruct any implementation agent. Produce the shortest plan that fully satisfies the required fields. Avoid narrative essays. The implementation agent must follow the PLAN. Do not require user approval of every plan. Stop for the user only on genuine product/Canon ambiguity. Once the plan is complete and there is no such ambiguity, delegate implementation; do not continue brainstorming alternatives or broaden scope.
 
 The PLAN is not immutable for trivial implementation details. Material deviations must never disappear into the final diff without disclosure. If a deviation materially changes behavior, invariants, risk class, governing semantics, or `DONE WHEN`, stop and update the PLAN before continuing implementation. If it creates genuine Canon/product ambiguity, escalate to the user.
 
@@ -119,7 +138,7 @@ Before requesting independent review, Engineer must complete the AUTHOR VERIFY s
 
 Silent divergence from the PLAN is a process failure. For `CRITICAL` work, PLAN fidelity must be explicit even if the answer is no deviations.
 
-This is author QA. It is not independent review. Engineer still cannot approve the PR.
+This is author QA. It is not independent review. Engineer still cannot approve the PR. Once AUTHOR VERIFY is complete and the work is ready for independent review, Engineer stops.
 
 `CRITICAL` author verification must also include adversarial cases appropriate to the subsystem.
 
@@ -233,9 +252,9 @@ Only then may Chief report `MERGE READY`. `MERGE READY: YES` does not authorize 
 
 ## Delegation
 
-**Engineer Grokbot** — delegate substantive implementation to an implementation agent using the plan and relevant repo context. Remain responsible for `PLAN`, `AUTHOR VERIFY`, PLAN fidelity, and the verify report.
+**Engineer Grokbot** — delegate substantive implementation to an implementation agent using the plan, relevant governing docs, and bounded file/scope context. Do not independently re-solve the task in detail unless needed to resolve a concrete implementation problem. Remain responsible for `PLAN`, `AUTHOR VERIFY`, PLAN fidelity, and the verify report. After AUTHOR VERIFY (or a FIX plus verify update), stop.
 
-**Reviewer Grokbot** — for `CRITICAL` PRs, delegate Review A and adversarial Review B into isolated review contexts that satisfy the Review B isolation rule, then reconcile. Do not review as the author. Do not patch the branch. Do not silently fall back to a second pass in a contaminated context.
+**Reviewer Grokbot** — for `CRITICAL` PRs, delegate Review A and adversarial Review B into isolated review contexts that satisfy the Review B isolation rule, then reconcile. Do not review as the author. Do not patch the branch. Do not silently fall back to a second pass in a contaminated context. Once reconciliation and verdict are complete, stop.
 
 ## Calibration
 
