@@ -8,7 +8,6 @@ import {
   validateDtccResponse,
 } from "../collectors/dtcc.ts";
 import {
-  dtccHistorySupportsOneYearProduct,
   qualifiesTreasuryFailsOneYear,
   treasuryFailsFiveDayAverage,
   treasuryFailsOneYearMedian,
@@ -117,12 +116,17 @@ test("treasuryFailsOneYearMedian uses all valid daily rows in the download", () 
   assert.equal(treasuryFailsOneYearMedian([]), null);
 });
 
-test("stub DTCC history does not emit 12-month available copy", () => {
-  const stub = historyFromValues([10_000_000_000, 11_000_000_000, 12_000_000_000, 13_000_000_000, 14_000_000_000]);
-  assert.equal(dtccHistorySupportsOneYearProduct(stub), false);
-  const result = qualifiesTreasuryFailsOneYear(stub);
-  assert.equal(result.available, false);
-  assert.doesNotMatch(result.detail, /12-month/i);
+test("five-session DTCC history compares five-day vs all-row median without span proxies", () => {
+  const fiveSessions = historyFromValues([10_000_000_000, 11_000_000_000, 12_000_000_000, 13_000_000_000, 14_000_000_000]);
+  const result = qualifiesTreasuryFailsOneYear(fiveSessions);
+  assert.equal(result.available, true);
+  assert.match(result.detail, /12-month daily median/i);
+
+  const short = historyFromValues([10_000_000_000, 11_000_000_000, 12_000_000_000, 13_000_000_000]);
+  const insufficient = qualifiesTreasuryFailsOneYear(short);
+  assert.equal(insufficient.available, false);
+  assert.doesNotMatch(insufficient.detail, /five-day/i);
+  assert.doesNotMatch(insufficient.detail, /12-month/i);
 });
 
 test("qualifiesTreasuryFailsOneYear compares latest 5-day avg to 3× 12-month daily median on ~1y product history", () => {

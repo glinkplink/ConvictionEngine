@@ -57,21 +57,9 @@ const DISPERSION_BP = 25;
 const PERSISTENCE_DAYS = 3;
 const TREASURY_FAILS_ONE_YEAR_MULTIPLIER = 3;
 const TREASURY_FAILS_FIVE_DAY_SESSIONS = 5;
-/** Public DTCC CSV ships about one calendar year of business days (~250 rows). */
-const DTCC_PUBLIC_ONE_YEAR_MIN_ROWS = 200;
-const DTCC_PUBLIC_ONE_YEAR_MIN_CALENDAR_DAYS = 300;
 
 function sortedTreasuryFailsHistory(history: DatedValue[]) {
   return [...history].sort((left, right) => left.date.localeCompare(right.date));
-}
-
-export function dtccHistorySupportsOneYearProduct(history: DatedValue[]) {
-  const sorted = sortedTreasuryFailsHistory(history);
-  if (sorted.length < DTCC_PUBLIC_ONE_YEAR_MIN_ROWS) return false;
-  const firstDay = Date.parse(`${sorted[0]!.date}T00:00:00.000Z`);
-  const lastDay = Date.parse(`${sorted.at(-1)!.date}T00:00:00.000Z`);
-  const calendarDays = Math.floor((lastDay - firstDay) / 86_400_000) + 1;
-  return calendarDays >= DTCC_PUBLIC_ONE_YEAR_MIN_CALENDAR_DAYS;
 }
 
 export function yenAppreciationPct(history: DatedValue[], sessions = YEN_SESSIONS) {
@@ -166,11 +154,11 @@ function formatTreasuryFailsUsd(value: number) {
 export function qualifiesTreasuryFailsOneYear(history: DatedValue[]) {
   const fiveDay = treasuryFailsFiveDayAverage(history);
   const oneYearMedian = treasuryFailsOneYearMedian(history);
-  if (!dtccHistorySupportsOneYearProduct(history) || fiveDay === null || oneYearMedian === null) {
+  if (fiveDay === null || oneYearMedian === null) {
     return {
       active: false,
       available: false,
-      detail: "Insufficient DTCC Treasury fails history for five-day vs daily median comparison",
+      detail: "Insufficient DTCC Treasury fails history for daily median comparison",
     };
   }
   const threshold = TREASURY_FAILS_ONE_YEAR_MULTIPLIER * oneYearMedian;
