@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { FRED_TGCR_SERIES, refreshFastFundingSignals } from "../collectors/fast-funding.ts";
+import { DTCC_TREASURY_FAILS_URL, fetchDtccTreasuryFails } from "../collectors/dtcc.ts";
 import { fetchFredSeries, type FredSeries } from "../collectors/fred.ts";
 import { SIGNAL_3_CADENCE, seedSnapshot } from "../data/canonical.ts";
 import { assertUpdatedEvidenceTimelines, evaluateH10ObservationStatus, evidenceCanConfirmGate, h10Timing, isFutureObservation, observationInstant, rejectFutureObservations } from "../engine/evidence.ts";
@@ -627,6 +628,57 @@ test("Signal 3 preserves an unexpired DTCC component after a failed refresh", as
 
   assert.deepEqual(secondSignal.funding_components?.find((component) => component.id === "treasury_fails_one_year"), retainedDtcc);
   assert.equal(refreshed.attempts.find((attempt) => attempt.collector === "DTCC Treasury fails adapter")?.status, "FAILED");
+});
+
+const DTCC_SAMPLE_CSV = `Date,Treasury Fails Amount,Agency Fails Amount
+01/02/2025,10000000000.00,5000000000.00
+01/03/2025,11000000000.00,5100000000.00
+01/06/2025,12000000000.00,5200000000.00
+01/07/2025,13000000000.00,5300000000.00
+01/08/2025,14000000000.00,5400000000.00
+TRAILER,5,,,,,
+`;
+
+test("missing Last-Modified DTCC fetch fails closed and withholds retained history from the funding gate", async () => {
+  const originalFetch = globalThis.fetch;
+  const firstNow = "2026-08-25T21:00:00.000Z";
+  const laterNow = "2026-08-29T21:00:00.000Z";
+  const first = copyForwardSnapshot(structuredClone(seedSnapshot), firstNow);
+  await refreshFastFundingSignals(first, fundingCollectorDependencies(firstNow));
+
+  const retainedDtcc = first.signals.find((item) => item.signal_id === 3)!
+    .funding_components?.find((component) => component.id === "treasury_fails_one_year");
+  assert.ok(retainedDtcc);
+  assert.equal(evaluateFundingComponentStatus(retainedDtcc!, firstNow), "VALID");
+
+  globalThis.fetch = async (input) => {
+    assert.equal(String(input), DTCC_TREASURY_FAILS_URL);
+    return new Response(DTCC_SAMPLE_CSV, {
+      status: 200,
+      headers: { "content-type": "application/octet-stream" },
+    });
+  };
+  try {
+    await assert.rejects(fetchDtccTreasuryFails(), /missing Last-Modified/i);
+
+    const second = copyForwardSnapshot(first, laterNow);
+    const refreshed = await refreshFastFundingSignals(second, {
+      ...fundingCollectorDependencies(laterNow),
+      fetchDtccTreasuryFails,
+      now: () => laterNow,
+    });
+    const secondSignal = second.signals.find((item) => item.signal_id === 3)!;
+    const dtccComponent = secondSignal.funding_components?.find((component) => component.id === "treasury_fails_one_year");
+    const dtccStatus = evaluateFundingComponentStatus(dtccComponent!, laterNow);
+
+    assert.deepEqual(dtccComponent?.observed_at, retainedDtcc?.observed_at);
+    assert.notEqual(dtccStatus, "VALID");
+    assert.equal(dtccStatus, "STALE");
+    assert.equal(refreshed.attempts.find((attempt) => attempt.collector === "DTCC Treasury fails adapter")?.status, "FAILED");
+    assert.doesNotMatch(secondSignal.explanation, /DTCC one-year components are valid/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("Signal 3 preserves an unexpired component after an individual source failure", async () => {

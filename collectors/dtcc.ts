@@ -48,19 +48,38 @@ function parseDtccTreasuryAmount(raw: string): number {
   return treasury;
 }
 
+function parseDtccHeader(line: string) {
+  const columns = line.split(",").map((column) => column.trim().toLowerCase());
+  const dateIndex = columns.indexOf("date");
+  const treasuryIndex = columns.indexOf("treasury fails amount");
+  if (dateIndex < 0 || treasuryIndex < 0) {
+    throw new Error("DTCC Treasury fails unavailable: missing required columns");
+  }
+  return { dateIndex, treasuryIndex };
+}
+
+export function dtccReleasedAtFromLastModified(lastModified: string | null): string {
+  if (!lastModified) throw new Error("DTCC Treasury fails unavailable: missing Last-Modified");
+  const parsed = new Date(lastModified);
+  if (Number.isNaN(parsed.getTime())) throw new Error("DTCC Treasury fails unavailable: missing Last-Modified");
+  return parsed.toISOString();
+}
+
 export function parseDtccTreasuryFailsCsv(text: string, sourceReleasedAt: string): DatedValue[] {
   const lines = text.trim().split(/\r?\n/);
   if (lines.length < 2) throw new Error("DTCC Treasury fails unavailable: no trailer record");
 
+  const { dateIndex, treasuryIndex } = parseDtccHeader(lines[0]!);
   const rows: DatedValue[] = [];
   const seenDates = new Set<string>();
   let trailerCount: number | null = null;
   for (const line of lines.slice(1)) {
     if (!line.trim()) continue;
     const parts = line.split(",");
-    const rawDate = parts[0]?.trim() ?? "";
+    const rawDate = parts[dateIndex]?.trim() ?? "";
     if (/^TRAILER/i.test(rawDate)) {
-      trailerCount = Number(parts[1]);
+      const trailerValue = parts[1]?.trim() ?? "";
+      trailerCount = Number(trailerValue);
       continue;
     }
     const isoDate = parseDtccDate(rawDate);
@@ -69,7 +88,7 @@ export function parseDtccTreasuryFailsCsv(text: string, sourceReleasedAt: string
       throw new Error("DTCC Treasury fails unavailable: duplicate settlement date");
     }
     seenDates.add(isoDate);
-    const treasury = parseDtccTreasuryAmount(parts[1] ?? "");
+    const treasury = parseDtccTreasuryAmount(parts[treasuryIndex] ?? "");
     rows.push({ date: isoDate, value: treasury });
   }
 
@@ -90,7 +109,8 @@ export function validateDtccResponse(contentType: string | null, body: string): 
   if (trimmed.startsWith("<") || /text\/html/i.test(contentType ?? "")) {
     throw new Error("DTCC Treasury fails unavailable: HTML response");
   }
-  if (!trimmed.toLowerCase().startsWith("date,")) {
+  const header = trimmed.split(/\r?\n/)[0]?.toLowerCase() ?? "";
+  if (!header.includes("date") || !header.includes("treasury fails amount")) {
     throw new Error("DTCC Treasury fails unavailable: unexpected format");
   }
 }
@@ -102,8 +122,7 @@ export async function fetchDtccTreasuryFails(): Promise<DtccTreasuryFails> {
   const contentType = response.headers.get("content-type");
   const text = await response.text();
   validateDtccResponse(contentType, text);
-  const lastModified = response.headers.get("last-modified");
-  const releasedAt = lastModified ? new Date(lastModified).toISOString() : checkedAt;
+  const releasedAt = dtccReleasedAtFromLastModified(response.headers.get("last-modified"));
   const history = parseDtccTreasuryFailsCsv(text, releasedAt);
   if (!history.length) throw new Error("DTCC Treasury fails incomplete");
   const latest = history.at(-1)!;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   DTCC_TREASURY_FAILS_URL,
+  dtccReleasedAtFromLastModified,
   fetchDtccTreasuryFails,
   parseDtccTreasuryFailsCsv,
   rejectFutureDtccRows,
@@ -64,6 +65,37 @@ TRAILER,5,,,,,
     () => parseDtccTreasuryFailsCsv(duplicateDateCsv, releasedAt),
     /duplicate settlement date/i,
   );
+});
+
+test("parseDtccTreasuryFailsCsv rejects agency-only headers without a Treasury column", () => {
+  const releasedAt = "2026-08-27T12:00:00.000Z";
+  const agencyOnlyCsv = `Date,Agency Fails Amount
+01/02/2025,5000000000.00
+01/03/2025,5100000000.00
+01/06/2025,5200000000.00
+01/07/2025,5300000000.00
+01/08/2025,5400000000.00
+TRAILER,5,,,,,
+`;
+  assert.throws(
+    () => parseDtccTreasuryFailsCsv(agencyOnlyCsv, releasedAt),
+    /missing required columns/i,
+  );
+});
+
+test("parseDtccTreasuryFailsCsv binds Treasury Fails Amount by header name", () => {
+  const releasedAt = "2026-08-27T12:00:00.000Z";
+  const reorderedHeaderCsv = `Date,Agency Fails Amount,Treasury Fails Amount
+01/02/2025,5000000000.00,10000000000.00
+01/03/2025,5100000000.00,11000000000.00
+01/06/2025,5200000000.00,12000000000.00
+01/07/2025,5300000000.00,13000000000.00
+01/08/2025,5400000000.00,14000000000.00
+TRAILER,5,,,,,
+`;
+  const rows = parseDtccTreasuryFailsCsv(reorderedHeaderCsv, releasedAt);
+  assert.equal(rows[0]!.value, 10_000_000_000);
+  assert.notEqual(rows[0]!.value, 5_000_000_000);
 });
 
 test("parseDtccTreasuryFailsCsv rejects trailer count mismatch and missing trailer", () => {
@@ -165,6 +197,25 @@ test("fetchDtccTreasuryFails rejects malformed HTML responses", async () => {
   });
   try {
     await assert.rejects(fetchDtccTreasuryFails(), /HTML response/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("dtccReleasedAtFromLastModified rejects missing or unparseable Last-Modified", () => {
+  assert.throws(() => dtccReleasedAtFromLastModified(null), /missing Last-Modified/i);
+  assert.throws(() => dtccReleasedAtFromLastModified(""), /missing Last-Modified/i);
+  assert.throws(() => dtccReleasedAtFromLastModified("not-a-date"), /missing Last-Modified/i);
+});
+
+test("fetchDtccTreasuryFails rejects missing Last-Modified", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(SAMPLE_CSV, {
+    status: 200,
+    headers: { "content-type": "application/octet-stream" },
+  });
+  try {
+    await assert.rejects(fetchDtccTreasuryFails(), /missing Last-Modified/i);
   } finally {
     globalThis.fetch = originalFetch;
   }
