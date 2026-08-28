@@ -14,7 +14,7 @@ Universal CE truth belongs outside this directory (`AGENTS.md`, `docs/agents/CON
 
 Grokbot role docs should point at `../CONTEXT_INDEX.md`, `../PR_PROTOCOL.md`, existing governing documents, and one another only where coordination requires it.
 
-PR-state progression is `docs/agents/PR_PROTOCOL.md`, not these role files. Each role loads that protocol and owns only the stages named in its contract. Persistent Grokbots are coordinators for their role: they delegate substantive implementation or review where the environment supports isolated agents.
+PR-state progression is `docs/agents/PR_PROTOCOL.md`, not these role files. Each role loads that protocol and owns only the stages named in its contract. Fill-in skeletons are `docs/agents/PR_TEMPLATES.md`: Engineer uses PLAN and AUTHOR VERIFY; Reviewer uses the CRITICAL REVIEW MATRIX; Chief uses MERGE READY. Persistent Grokbots are coordinators for their role: they delegate substantive implementation or review to keep role boundaries. Review B isolation is mandatory per `PR_PROTOCOL.md`.
 
 ## Roles
 
