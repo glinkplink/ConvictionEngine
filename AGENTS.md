@@ -43,7 +43,7 @@ Local-machine runtime details are documented separately and must not be assumed 
 
 ## Workflow
 
-Use `docs/agents/DEVELOPMENT_WORKFLOW.md` for branch isolation, commands, tests, and PR behavior. Do not merge or push directly to `master` without explicit authorization.
+Use `docs/agents/DEVELOPMENT_WORKFLOW.md` for branch isolation, commands, tests, and PR behavior. PR-state progression is `docs/agents/PR_PROTOCOL.md`. Do not merge or push directly to `master` without explicit authorization.
 
 ## Grokbot roles
 
