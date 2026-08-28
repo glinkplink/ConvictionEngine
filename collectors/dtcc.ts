@@ -1,4 +1,4 @@
-import { observationInstant, rejectFutureObservations, type DatedValue } from "../engine/evidence.ts";
+import type { DatedValue } from "../engine/evidence.ts";
 import { treasuryFailsFiveDayAverage } from "../engine/fast-funding.ts";
 
 export const DTCC_TREASURY_FAILS_URL = "https://www.dtcc.com/data/failsdata.csv";
@@ -7,7 +7,7 @@ export type DtccTreasuryFails = {
   value: number;
   observedAt: string;
   checkedAt: string;
-  releasedAt?: string;
+  releasedAt: string;
   sourceUrl: string;
   history: DatedValue[];
   units: "USD";
@@ -22,23 +22,47 @@ function parseDtccDate(raw: string): string | null {
   return `${year}-${month}-${day}`;
 }
 
-export function parseDtccTreasuryFailsCsv(text: string, checkedAt: string): DatedValue[] {
+function utcCalendarDay(value: string) {
+  const instant = value.length === 10 ? `${value}T00:00:00.000Z` : value;
+  const parsed = new Date(instant);
+  return Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate());
+}
+
+/** Drop rows whose Treasury calendar date is after the source release/check calendar date. */
+export function rejectFutureDtccRows(rows: DatedValue[], sourceReleasedAt: string) {
+  const releaseDay = utcCalendarDay(sourceReleasedAt);
+  return rows
+    .filter((row) => utcCalendarDay(row.date) <= releaseDay)
+    .sort((left, right) => left.date.localeCompare(right.date));
+}
+
+export function parseDtccTreasuryFailsCsv(text: string, sourceReleasedAt: string): DatedValue[] {
   const lines = text.trim().split(/\r?\n/);
-  if (lines.length < 2) return [];
+  if (lines.length < 2) throw new Error("DTCC Treasury fails unavailable: no trailer record");
 
   const rows: DatedValue[] = [];
+  let trailerCount: number | null = null;
   for (const line of lines.slice(1)) {
     if (!line.trim()) continue;
     const parts = line.split(",");
     const rawDate = parts[0]?.trim() ?? "";
-    if (/^TRAILER/i.test(rawDate)) continue;
+    if (/^TRAILER/i.test(rawDate)) {
+      trailerCount = Number(parts[1]);
+      continue;
+    }
     const isoDate = parseDtccDate(rawDate);
     if (!isoDate) continue;
     const treasury = Number(parts[1]);
     if (!Number.isFinite(treasury)) continue;
     rows.push({ date: isoDate, value: treasury });
   }
-  return rejectFutureObservations(rows, checkedAt);
+
+  if (trailerCount === null) throw new Error("DTCC Treasury fails unavailable: no trailer record");
+  if (!Number.isFinite(trailerCount) || trailerCount !== rows.length) {
+    throw new Error("DTCC Treasury fails unavailable: trailer count mismatch");
+  }
+
+  return rejectFutureDtccRows(rows, sourceReleasedAt);
 }
 
 export function validateDtccResponse(contentType: string | null, body: string): void {
@@ -58,15 +82,15 @@ export async function fetchDtccTreasuryFails(): Promise<DtccTreasuryFails> {
   const contentType = response.headers.get("content-type");
   const text = await response.text();
   validateDtccResponse(contentType, text);
-  const history = parseDtccTreasuryFailsCsv(text, checkedAt);
+  const lastModified = response.headers.get("last-modified");
+  const releasedAt = lastModified ? new Date(lastModified).toISOString() : checkedAt;
+  const history = parseDtccTreasuryFailsCsv(text, releasedAt);
   if (!history.length) throw new Error("DTCC Treasury fails incomplete");
   const latest = history.at(-1)!;
-  const lastModified = response.headers.get("last-modified");
-  const releasedAt = lastModified ? new Date(lastModified).toISOString() : undefined;
   const fiveDayAverage = treasuryFailsFiveDayAverage(history);
   return {
     value: fiveDayAverage ?? latest.value,
-    observedAt: observationInstant(latest.date),
+    observedAt: releasedAt,
     checkedAt,
     releasedAt,
     sourceUrl: DTCC_TREASURY_FAILS_URL,

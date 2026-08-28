@@ -4,6 +4,7 @@ import {
   DTCC_TREASURY_FAILS_URL,
   fetchDtccTreasuryFails,
   parseDtccTreasuryFailsCsv,
+  rejectFutureDtccRows,
   validateDtccResponse,
 } from "../collectors/dtcc.ts";
 import {
@@ -18,7 +19,7 @@ const SAMPLE_CSV = `Date,Treasury Fails Amount,Agency Fails Amount
 01/06/2025,12000000000.00,5200000000.00
 01/07/2025,13000000000.00,5300000000.00
 01/08/2025,14000000000.00,5400000000.00
-TRAILER,0,0
+TRAILER,5,,,,,
 `;
 
 function historyFromValues(values: number[], start = "2025-01-02") {
@@ -35,14 +36,31 @@ function longHistory(medianValue: number, tailValue = medianValue) {
   return historyFromValues(values);
 }
 
-test("parseDtccTreasuryFailsCsv reads Treasury column, ignores Agency and TRAILER", () => {
-  const checkedAt = "2026-08-27T12:00:00.000Z";
-  const rows = parseDtccTreasuryFailsCsv(SAMPLE_CSV, checkedAt);
+test("parseDtccTreasuryFailsCsv reads Treasury column and validates TRAILER count", () => {
+  const releasedAt = "2026-08-27T12:00:00.000Z";
+  const rows = parseDtccTreasuryFailsCsv(SAMPLE_CSV, releasedAt);
   assert.equal(rows.length, 5);
   assert.equal(rows[0]!.date, "2025-01-02");
   assert.equal(rows[0]!.value, 10_000_000_000);
   assert.equal(rows.at(-1)!.date, "2025-01-08");
   assert.equal(rows.at(-1)!.value, 14_000_000_000);
+});
+
+test("parseDtccTreasuryFailsCsv rejects trailer count mismatch and missing trailer", () => {
+  const releasedAt = "2026-08-27T12:00:00.000Z";
+  const tooLow = SAMPLE_CSV.replace("TRAILER,5", "TRAILER,3");
+  const tooHigh = SAMPLE_CSV.replace("TRAILER,5", "TRAILER,10");
+  const noTrailer = SAMPLE_CSV.replace("TRAILER,5,,,,,\n", "");
+  assert.throws(() => parseDtccTreasuryFailsCsv(tooLow, releasedAt), /trailer count mismatch/i);
+  assert.throws(() => parseDtccTreasuryFailsCsv(tooHigh, releasedAt), /trailer count mismatch/i);
+  assert.throws(() => parseDtccTreasuryFailsCsv(noTrailer, releasedAt), /no trailer record/i);
+});
+
+test("rejectFutureDtccRows keeps same-day rows when release is before 20:00Z", () => {
+  const rows = rejectFutureDtccRows([
+    { date: "2026-08-27", value: 29_736_918_414.38 },
+  ], "2026-08-27T01:40:18.000Z");
+  assert.deepEqual(rows, [{ date: "2026-08-27", value: 29_736_918_414.38 }]);
 });
 
 test("validateDtccResponse rejects HTML and non-CSV bodies", () => {
@@ -100,7 +118,7 @@ test("fetchDtccTreasuryFails rejects malformed HTML responses", async () => {
   }
 });
 
-test("fetchDtccTreasuryFails parses CSV and uses Last-Modified when present", async () => {
+test("fetchDtccTreasuryFails binds observed_at to Last-Modified and validates trailer", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input) => {
     assert.equal(String(input), DTCC_TREASURY_FAILS_URL);
@@ -116,7 +134,7 @@ test("fetchDtccTreasuryFails parses CSV and uses Last-Modified when present", as
     const series = await fetchDtccTreasuryFails();
     assert.equal(series.units, "USD");
     assert.equal(series.value, 12_000_000_000);
-    assert.equal(series.observedAt, "2025-01-08T20:00:00.000Z");
+    assert.equal(series.observedAt, "2026-08-27T15:30:00.000Z");
     assert.equal(series.releasedAt, "2026-08-27T15:30:00.000Z");
     assert.equal(series.history.length, 5);
   } finally {
@@ -125,8 +143,8 @@ test("fetchDtccTreasuryFails parses CSV and uses Last-Modified when present", as
 });
 
 test("failed DTCC refresh does not convert missing data into zero", () => {
-  const malformed = parseDtccTreasuryFailsCsv("Date,Treasury Fails Amount,Agency Fails Amount\nbad,row\n", "2026-08-27T12:00:00.000Z");
-  assert.deepEqual(malformed, []);
+  const malformed = "Date,Treasury Fails Amount,Agency Fails Amount\nbad,row\n";
+  assert.throws(() => parseDtccTreasuryFailsCsv(malformed, "2026-08-27T12:00:00.000Z"), /no trailer record/i);
   const unavailable = qualifiesTreasuryFailsOneYear([]);
   assert.equal(unavailable.available, false);
   assert.equal(unavailable.active, false);

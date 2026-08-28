@@ -297,13 +297,21 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
       .sort()
       .at(-1)!;
     const checkedAt = components.map((component) => component.checked_at).sort().at(-1)!;
+    const dtccComponent = retained.get("treasury_fails_one_year");
+    const dtccComponentStatus = dtccComponent
+      ? evaluateFundingComponentStatus(dtccComponent, aggregationCheckedAt)
+      : "MISSING";
+    const treasuryFailsHistory =
+      dtccComponentStatus === "VALID" && treasuryFailsPayload
+        ? treasuryFailsPayload.history
+        : [];
     const evaluation = evaluateFundingGate({
       sofr: sofr.history,
       tgcr: tgcr.history,
       sofr25: sofr25.history,
       sofr99: sofr99.history,
       iorb: iorb.history,
-      treasuryFails: treasuryFailsPayload?.history ?? [],
+      treasuryFails: treasuryFailsHistory,
       observedAt,
       checkedAt,
       cadence: signal.cadence,

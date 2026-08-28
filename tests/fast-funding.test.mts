@@ -168,8 +168,9 @@ test("Signal 2 stamps its H.10 source timeline even when VIX has a newer session
     fetchRecentRepoOperations: async () => [],
     fetchDtccTreasuryFails: async () => ({
       value: 12_000_000_000,
-      observedAt: "2026-08-25T20:00:00.000Z",
+      observedAt: "2026-08-25T20:30:00.000Z",
       checkedAt: "2026-08-25T20:30:00.000Z",
+      releasedAt: "2026-08-25T20:30:00.000Z",
       sourceUrl: "https://www.dtcc.com/data/failsdata.csv",
       history: dtccHistory("2026-08-25T20:30:00.000Z"),
       units: "USD",
@@ -475,7 +476,7 @@ function fundingCollectorDependencies(now: string, failedSeries?: string, checke
       const latest = history.at(-1)!;
       return {
         value: latest.value,
-        observedAt: `${latest.date}T20:00:00.000Z`,
+        observedAt: checkedAt,
         checkedAt,
         releasedAt: checkedAt,
         sourceUrl: "https://www.dtcc.com/data/failsdata.csv",
@@ -520,6 +521,51 @@ test("Signal 3 stays PARTIAL on DTCC first-miss while still evaluating rate and 
   const treasuryFact = gate.facts.find((fact) => fact.id === "treasury_fails")!;
   assert.equal(treasuryFact.active, false);
   assert.equal(treasuryFact.available, false);
+});
+
+test("Signal 3 does not treat retained stale DTCC history as valid current treasury evidence", async () => {
+  const firstNow = "2026-08-25T21:00:00.000Z";
+  const first = copyForwardSnapshot(structuredClone(seedSnapshot), firstNow);
+  const hotHistory = Array.from({ length: 250 }, (_, index) => ({
+    date: new Date(Date.UTC(2025, 0, 2 + index)).toISOString().slice(0, 10),
+    value: index < 245 ? 10_000_000_000 : 100_000_000_000,
+  }));
+  await refreshFastFundingSignals(first, {
+    ...fundingCollectorDependencies(firstNow),
+    fetchDtccTreasuryFails: async () => ({
+      value: 100_000_000_000,
+      observedAt: firstNow,
+      checkedAt: firstNow,
+      releasedAt: firstNow,
+      sourceUrl: "https://www.dtcc.com/data/failsdata.csv",
+      history: hotHistory,
+      units: "USD",
+    }),
+  });
+
+  const expiredNow = "2026-08-29T21:00:00.000Z";
+  const second = copyForwardSnapshot(first, expiredNow);
+  await refreshFastFundingSignals(second, {
+    ...fundingCollectorDependencies(expiredNow),
+    fetchDtccTreasuryFails: async () => { throw new Error("DTCC unavailable"); },
+  });
+  const signal = second.signals.find((item) => item.signal_id === 3)!;
+  const dtccStatus = aggregateFundingComponentCoverage(
+    signal.funding_components ?? [],
+    FUNDING_COMPONENT_REQUIREMENTS,
+    expiredNow,
+  ).statuses.find((item) => item.id === "treasury_fails_one_year")?.status;
+
+  assert.equal(signal.coverage, "PARTIAL");
+  assert.notEqual(signal.state_vote, "Waiting for data");
+  assert.match(signal.current_value, /SOFR/i);
+  assert.equal(dtccStatus, "STALE");
+  const gate = fundingInput({ treasuryFails: hotHistory });
+  const treasuryFact = gate.facts.find((fact) => fact.id === "treasury_fails")!;
+  assert.equal(treasuryFact.available, true);
+  assert.equal(treasuryFact.active, false);
+  const unavailableGate = fundingInput();
+  assert.equal(unavailableGate.facts.find((fact) => fact.id === "treasury_fails")!.available, false);
 });
 
 test("Signal 3 preserves an unexpired DTCC component after a failed refresh", async () => {
