@@ -85,9 +85,10 @@ Cloud/sandbox agents must not assume user-local paths, services, or databases ex
 ## Development workflow
 
 - `docs/agents/DEVELOPMENT_WORKFLOW.md` — branch isolation, commands, tests
-- `docs/agents/PR_PROTOCOL.md` — mandatory PR-state protocol (risk class, gates, review, merge-ready)
+- `docs/agents/PR_PROTOCOL.md` — mandatory PR-state protocol (risk class, gates, review, merge-ready, role economy)
+- `docs/agents/PR_TEMPLATES.md` — fill-in skeletons for PLAN, AUTHOR VERIFY, CRITICAL review matrix, and MERGE READY
 
-Load `PR_PROTOCOL.md` before opening, reviewing, or advancing a pull request.
+Load `PR_PROTOCOL.md` before opening, reviewing, or advancing a pull request. Load `PR_TEMPLATES.md` only for the stage you own: Engineer uses PLAN and AUTHOR VERIFY; Reviewer uses the CRITICAL REVIEW MATRIX; Chief uses MERGE READY.
 
 ## Grokbot roles
 
