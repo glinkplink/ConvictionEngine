@@ -72,30 +72,42 @@ export function parseDtccTreasuryFailsCsv(text: string, sourceReleasedAt: string
   const { dateIndex, treasuryIndex } = parseDtccHeader(lines[0]!);
   const rows: DatedValue[] = [];
   const seenDates = new Set<string>();
-  let trailerCount: number | null = null;
+  let recordCursor = 0;
+  let trailerSeen = false;
   for (const line of lines.slice(1)) {
     if (!line.trim()) continue;
+    if (trailerSeen) {
+      throw new Error("DTCC Treasury fails unavailable: records after trailer");
+    }
+
     const parts = line.split(",");
     const rawDate = parts[dateIndex]?.trim() ?? "";
     if (/^TRAILER/i.test(rawDate)) {
+      recordCursor += 1;
       const trailerValue = parts[treasuryIndex]?.trim() ?? "";
-      trailerCount = /^\d+$/.test(trailerValue) ? Number(trailerValue) : Number.NaN;
+      const trailerCount = /^\d+$/.test(trailerValue) ? Number(trailerValue) : Number.NaN;
+      const expectedCount = recordCursor - 1;
+      if (!Number.isFinite(trailerCount) || trailerCount !== expectedCount) {
+        throw new Error("DTCC Treasury fails unavailable: trailer count mismatch");
+      }
+      trailerSeen = true;
       continue;
     }
+
     const isoDate = parseDtccDate(rawDate);
-    if (!isoDate) continue;
+    if (!isoDate) {
+      throw new Error("DTCC Treasury fails unavailable: invalid settlement date");
+    }
     if (seenDates.has(isoDate)) {
       throw new Error("DTCC Treasury fails unavailable: duplicate settlement date");
     }
     seenDates.add(isoDate);
     const treasury = parseDtccTreasuryAmount(parts[treasuryIndex] ?? "");
     rows.push({ date: isoDate, value: treasury });
+    recordCursor += 1;
   }
 
-  if (trailerCount === null) throw new Error("DTCC Treasury fails unavailable: no trailer record");
-  if (!Number.isFinite(trailerCount) || trailerCount !== rows.length) {
-    throw new Error("DTCC Treasury fails unavailable: trailer count mismatch");
-  }
+  if (!trailerSeen) throw new Error("DTCC Treasury fails unavailable: no trailer record");
 
   const filtered = rejectFutureDtccRows(rows, sourceReleasedAt);
   if (filtered.length !== rows.length) {

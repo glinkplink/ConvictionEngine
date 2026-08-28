@@ -139,6 +139,32 @@ test("parseDtccTreasuryFailsCsv rejects negative treasury amounts fail-closed", 
   assert.throws(() => parseDtccTreasuryFailsCsv(negativeAmount, releasedAt), /invalid treasury amount/i);
 });
 
+test("parseDtccTreasuryFailsCsv rejects records after TRAILER fail-closed", () => {
+  const releasedAt = "2026-08-27T12:00:00.000Z";
+  const footnoteAfterTrailer = `${SAMPLE_CSV}footnote,comment\n`;
+  assert.throws(
+    () => parseDtccTreasuryFailsCsv(footnoteAfterTrailer, releasedAt),
+    /records after trailer/i,
+  );
+});
+
+test("parseDtccTreasuryFailsCsv rejects garbage mid-file before TRAILER even when count matches survivors", () => {
+  const releasedAt = "2026-08-27T12:00:00.000Z";
+  const garbageMidFile = `Date,Treasury Fails Amount,Agency Fails Amount
+01/02/2025,10000000000.00,5000000000.00
+01/03/2025,11000000000.00,5100000000.00
+01/06/2025,12000000000.00,5200000000.00
+01/07/2025,13000000000.00,5300000000.00
+01/08/2025,14000000000.00,5400000000.00
+bad,row
+TRAILER,5,,,,,
+`;
+  assert.throws(
+    () => parseDtccTreasuryFailsCsv(garbageMidFile, releasedAt),
+    /invalid settlement date/i,
+  );
+});
+
 test("parseDtccTreasuryFailsCsv rejects post-filter truncation after trailer validation", () => {
   const csv = `Date,Treasury Fails Amount,Agency Fails Amount
 01/02/2025,10000000000.00,5000000000.00
@@ -270,7 +296,17 @@ test("fetchDtccTreasuryFails binds observed_at to Last-Modified and validates tr
 
 test("failed DTCC refresh does not convert missing data into zero", () => {
   const malformed = "Date,Treasury Fails Amount,Agency Fails Amount\nbad,row\n";
-  assert.throws(() => parseDtccTreasuryFailsCsv(malformed, "2026-08-27T12:00:00.000Z"), /no trailer record/i);
+  assert.throws(
+    () => parseDtccTreasuryFailsCsv(malformed, "2026-08-27T12:00:00.000Z"),
+    /invalid settlement date/i,
+  );
+  const noTrailer = `Date,Treasury Fails Amount,Agency Fails Amount
+01/02/2025,10000000000.00,5000000000.00
+`;
+  assert.throws(
+    () => parseDtccTreasuryFailsCsv(noTrailer, "2026-08-27T12:00:00.000Z"),
+    /no trailer record/i,
+  );
   const unavailable = qualifiesTreasuryFailsOneYear([]);
   assert.equal(unavailable.available, false);
   assert.equal(unavailable.active, false);
