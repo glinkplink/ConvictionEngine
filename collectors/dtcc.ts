@@ -16,10 +16,11 @@ export type DtccTreasuryFails = {
 function parseDtccDate(raw: string): string | null {
   const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(raw.trim());
   if (!match) return null;
-  const month = match[1]!.padStart(2, "0");
-  const day = match[2]!.padStart(2, "0");
-  const year = match[3];
-  return `${year}-${month}-${day}`;
+  const month = Number(match[1]);
+  const day = Number(match[2]);
+  const year = Number(match[3]);
+  if (year <= 0 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
 function utcCalendarDay(value: string) {
@@ -82,7 +83,7 @@ export function parseDtccTreasuryFailsCsv(text: string, sourceReleasedAt: string
 
     const parts = line.split(",");
     const rawDate = parts[dateIndex]?.trim() ?? "";
-    if (/^TRAILER/i.test(rawDate)) {
+    if (rawDate === "TRAILER") {
       recordCursor += 1;
       const trailerValue = parts[treasuryIndex]?.trim() ?? "";
       const trailerCount = /^\d+$/.test(trailerValue) ? Number(trailerValue) : Number.NaN;

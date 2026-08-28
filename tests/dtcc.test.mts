@@ -139,6 +139,41 @@ test("parseDtccTreasuryFailsCsv rejects negative treasury amounts fail-closed", 
   assert.throws(() => parseDtccTreasuryFailsCsv(negativeAmount, releasedAt), /invalid treasury amount/i);
 });
 
+test("parseDtccTreasuryFailsCsv rejects near-TRAILER date values as invalid settlement dates", () => {
+  const releasedAt = "2026-08-27T12:00:00.000Z";
+  const trailerX = `Date,Treasury Fails Amount,Agency Fails Amount
+01/02/2025,10000000000.00,5000000000.00
+01/03/2025,11000000000.00,5100000000.00
+01/06/2025,12000000000.00,5200000000.00
+01/07/2025,13000000000.00,5300000000.00
+01/08/2025,14000000000.00,5400000000.00
+TRAILERX,5,,,,,
+`;
+  const trailerNotes = trailerX.replace("TRAILERX,5", "TRAILER NOTES,5");
+  const lowercaseTrailer = trailerX.replace("TRAILERX,5", "trailer,5");
+  assert.throws(() => parseDtccTreasuryFailsCsv(trailerX, releasedAt), /invalid settlement date/i);
+  assert.throws(() => parseDtccTreasuryFailsCsv(trailerNotes, releasedAt), /invalid settlement date/i);
+  assert.throws(() => parseDtccTreasuryFailsCsv(lowercaseTrailer, releasedAt), /invalid settlement date/i);
+});
+
+test("parseDtccTreasuryFailsCsv rejects invalid settlement date components fail-closed", () => {
+  const releasedAt = "2026-08-27T12:00:00.000Z";
+  const yearZero = SAMPLE_CSV.replace("01/02/2025", "01/02/0000");
+  const monthThirteen = SAMPLE_CSV.replace("01/02/2025", "13/02/2025");
+  const dayZero = SAMPLE_CSV.replace("01/02/2025", "01/00/2025");
+  assert.throws(() => parseDtccTreasuryFailsCsv(yearZero, releasedAt), /invalid settlement date/i);
+  assert.throws(() => parseDtccTreasuryFailsCsv(monthThirteen, releasedAt), /invalid settlement date/i);
+  assert.throws(() => parseDtccTreasuryFailsCsv(dayZero, releasedAt), /invalid settlement date/i);
+  assert.throws(
+    () => parseDtccTreasuryFailsCsv(monthThirteen, releasedAt),
+    (error: Error) => !/future rows dropped after trailer validation/i.test(error.message),
+  );
+  assert.throws(
+    () => parseDtccTreasuryFailsCsv(dayZero, releasedAt),
+    (error: Error) => !/future rows dropped after trailer validation/i.test(error.message),
+  );
+});
+
 test("parseDtccTreasuryFailsCsv rejects records after TRAILER fail-closed", () => {
   const releasedAt = "2026-08-27T12:00:00.000Z";
   const footnoteAfterTrailer = `${SAMPLE_CSV}footnote,comment\n`;
