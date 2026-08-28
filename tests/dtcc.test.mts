@@ -83,7 +83,7 @@ TRAILER,5,,,,,
   );
 });
 
-test("parseDtccTreasuryFailsCsv binds Treasury Fails Amount by header name", () => {
+test("parseDtccTreasuryFailsCsv binds Treasury and TRAILER count by header name on reordered columns", () => {
   const releasedAt = "2026-08-27T12:00:00.000Z";
   const reorderedHeaderCsv = `Date,Agency Fails Amount,Treasury Fails Amount
 01/02/2025,5000000000.00,10000000000.00
@@ -91,11 +91,28 @@ test("parseDtccTreasuryFailsCsv binds Treasury Fails Amount by header name", () 
 01/06/2025,5200000000.00,12000000000.00
 01/07/2025,5300000000.00,13000000000.00
 01/08/2025,5400000000.00,14000000000.00
-TRAILER,5,,,,,
+TRAILER,,5
 `;
   const rows = parseDtccTreasuryFailsCsv(reorderedHeaderCsv, releasedAt);
+  assert.equal(rows.length, 5);
   assert.equal(rows[0]!.value, 10_000_000_000);
   assert.notEqual(rows[0]!.value, 5_000_000_000);
+});
+
+test("parseDtccTreasuryFailsCsv rejects positional TRAILER count on reordered columns", () => {
+  const releasedAt = "2026-08-27T12:00:00.000Z";
+  const positionalTrailerCsv = `Date,Agency Fails Amount,Treasury Fails Amount
+01/02/2025,5000000000.00,10000000000.00
+01/03/2025,5100000000.00,11000000000.00
+01/06/2025,5200000000.00,12000000000.00
+01/07/2025,5300000000.00,13000000000.00
+01/08/2025,5400000000.00,14000000000.00
+TRAILER,5,,,,,
+`;
+  assert.throws(
+    () => parseDtccTreasuryFailsCsv(positionalTrailerCsv, releasedAt),
+    /trailer count mismatch|no trailer record/i,
+  );
 });
 
 test("parseDtccTreasuryFailsCsv rejects trailer count mismatch and missing trailer", () => {
@@ -114,6 +131,12 @@ test("parseDtccTreasuryFailsCsv rejects blank treasury amounts fail-closed", () 
   const whitespaceAmount = SAMPLE_CSV.replace("10000000000.00", " ");
   assert.throws(() => parseDtccTreasuryFailsCsv(blankAmount, releasedAt), /invalid treasury amount/i);
   assert.throws(() => parseDtccTreasuryFailsCsv(whitespaceAmount, releasedAt), /invalid treasury amount/i);
+});
+
+test("parseDtccTreasuryFailsCsv rejects negative treasury amounts fail-closed", () => {
+  const releasedAt = "2026-08-27T12:00:00.000Z";
+  const negativeAmount = SAMPLE_CSV.replace("10000000000.00", "-10000000000.00");
+  assert.throws(() => parseDtccTreasuryFailsCsv(negativeAmount, releasedAt), /invalid treasury amount/i);
 });
 
 test("parseDtccTreasuryFailsCsv rejects post-filter truncation after trailer validation", () => {

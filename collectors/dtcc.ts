@@ -38,11 +38,11 @@ export function rejectFutureDtccRows(rows: DatedValue[], sourceReleasedAt: strin
 
 function parseDtccTreasuryAmount(raw: string): number {
   const trimmed = raw.trim();
-  if (!trimmed || !/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+  if (!trimmed || !/^\d+(?:\.\d+)?$/.test(trimmed)) {
     throw new Error("DTCC Treasury fails unavailable: invalid treasury amount");
   }
   const treasury = Number(trimmed);
-  if (!Number.isFinite(treasury)) {
+  if (!Number.isFinite(treasury) || treasury < 0) {
     throw new Error("DTCC Treasury fails unavailable: invalid treasury amount");
   }
   return treasury;
@@ -78,8 +78,8 @@ export function parseDtccTreasuryFailsCsv(text: string, sourceReleasedAt: string
     const parts = line.split(",");
     const rawDate = parts[dateIndex]?.trim() ?? "";
     if (/^TRAILER/i.test(rawDate)) {
-      const trailerValue = parts[1]?.trim() ?? "";
-      trailerCount = Number(trailerValue);
+      const trailerValue = parts[treasuryIndex]?.trim() ?? "";
+      trailerCount = /^\d+$/.test(trailerValue) ? Number(trailerValue) : Number.NaN;
       continue;
     }
     const isoDate = parseDtccDate(rawDate);
