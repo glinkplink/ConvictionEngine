@@ -50,10 +50,13 @@ Trade-review helpers: `npm run trade-review:replay` and `npm run trade-review:ve
 
 ## Pull requests
 
+PR-state progression is `docs/agents/PR_PROTOCOL.md`. That file is authoritative for risk class, gates, role boundaries, review, re-review, and `MERGE READY`. This section does not replace it.
+
 - Open or update a PR against `master`.
 - Describe why the change exists and what was verified.
 - Add meaningful regression tests for behavior you change.
-- Before calling a PR merge-ready, verify the exact PR head, required checks on that head, and current mergeability. `APPROVE`, merge-ready, and merged are distinct states.
+- Complete author verification before requesting independent review. Author QA is not independent review.
+- `APPROVE`, `MERGE READY`, and merged are distinct states. Reviewer may `APPROVE` or `REQUEST CHANGES`. The author cannot declare `MERGE READY`. When Chief is in the loop, only Chief reports it, and only after the protocol's mergeability checks on the exact approved head.
 - Do not merge unless explicitly authorized.
 - Do not treat green CI as semantic correctness.
 

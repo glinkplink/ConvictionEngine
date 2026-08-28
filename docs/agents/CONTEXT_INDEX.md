@@ -84,7 +84,10 @@ Cloud/sandbox agents must not assume user-local paths, services, or databases ex
 
 ## Development workflow
 
-- `docs/agents/DEVELOPMENT_WORKFLOW.md`
+- `docs/agents/DEVELOPMENT_WORKFLOW.md` — branch isolation, commands, tests
+- `docs/agents/PR_PROTOCOL.md` — mandatory PR-state protocol (risk class, gates, review, merge-ready)
+
+Load `PR_PROTOCOL.md` before opening, reviewing, or advancing a pull request.
 
 ## Grokbot roles
 
