@@ -36,6 +36,18 @@ export function rejectFutureDtccRows(rows: DatedValue[], sourceReleasedAt: strin
     .sort((left, right) => left.date.localeCompare(right.date));
 }
 
+function parseDtccTreasuryAmount(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed || !/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+    throw new Error("DTCC Treasury fails unavailable: invalid treasury amount");
+  }
+  const treasury = Number(trimmed);
+  if (!Number.isFinite(treasury)) {
+    throw new Error("DTCC Treasury fails unavailable: invalid treasury amount");
+  }
+  return treasury;
+}
+
 export function parseDtccTreasuryFailsCsv(text: string, sourceReleasedAt: string): DatedValue[] {
   const lines = text.trim().split(/\r?\n/);
   if (lines.length < 2) throw new Error("DTCC Treasury fails unavailable: no trailer record");
@@ -52,8 +64,7 @@ export function parseDtccTreasuryFailsCsv(text: string, sourceReleasedAt: string
     }
     const isoDate = parseDtccDate(rawDate);
     if (!isoDate) continue;
-    const treasury = Number(parts[1]);
-    if (!Number.isFinite(treasury)) continue;
+    const treasury = parseDtccTreasuryAmount(parts[1] ?? "");
     rows.push({ date: isoDate, value: treasury });
   }
 
@@ -62,7 +73,11 @@ export function parseDtccTreasuryFailsCsv(text: string, sourceReleasedAt: string
     throw new Error("DTCC Treasury fails unavailable: trailer count mismatch");
   }
 
-  return rejectFutureDtccRows(rows, sourceReleasedAt);
+  const filtered = rejectFutureDtccRows(rows, sourceReleasedAt);
+  if (filtered.length !== rows.length) {
+    throw new Error("DTCC Treasury fails unavailable: future rows dropped after trailer validation");
+  }
+  return filtered;
 }
 
 export function validateDtccResponse(contentType: string | null, body: string): void {

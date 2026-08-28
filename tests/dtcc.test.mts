@@ -8,6 +8,7 @@ import {
   validateDtccResponse,
 } from "../collectors/dtcc.ts";
 import {
+  dtccHistorySupportsOneYearProduct,
   qualifiesTreasuryFailsOneYear,
   treasuryFailsFiveDayAverage,
   treasuryFailsOneYearMedian,
@@ -30,10 +31,14 @@ function historyFromValues(values: number[], start = "2025-01-02") {
   }));
 }
 
-function longHistory(medianValue: number, tailValue = medianValue) {
-  const values = Array.from({ length: 250 }, () => medianValue);
+function oneYearProductHistory(medianValue: number, tailValue = medianValue) {
+  const startMs = Date.parse("2024-08-27T00:00:00.000Z");
+  const values = Array.from({ length: 305 }, () => medianValue);
   for (let index = 0; index < 5; index += 1) values.push(tailValue);
-  return historyFromValues(values);
+  return values.map((value, index) => ({
+    date: new Date(startMs + index * 86_400_000).toISOString().slice(0, 10),
+    value,
+  }));
 }
 
 test("parseDtccTreasuryFailsCsv reads Treasury column and validates TRAILER count", () => {
@@ -56,6 +61,26 @@ test("parseDtccTreasuryFailsCsv rejects trailer count mismatch and missing trail
   assert.throws(() => parseDtccTreasuryFailsCsv(noTrailer, releasedAt), /no trailer record/i);
 });
 
+test("parseDtccTreasuryFailsCsv rejects blank treasury amounts fail-closed", () => {
+  const releasedAt = "2026-08-27T12:00:00.000Z";
+  const blankAmount = SAMPLE_CSV.replace("10000000000.00", "");
+  const whitespaceAmount = SAMPLE_CSV.replace("10000000000.00", " ");
+  assert.throws(() => parseDtccTreasuryFailsCsv(blankAmount, releasedAt), /invalid treasury amount/i);
+  assert.throws(() => parseDtccTreasuryFailsCsv(whitespaceAmount, releasedAt), /invalid treasury amount/i);
+});
+
+test("parseDtccTreasuryFailsCsv rejects post-filter truncation after trailer validation", () => {
+  const csv = `Date,Treasury Fails Amount,Agency Fails Amount
+01/02/2025,10000000000.00,5000000000.00
+09/01/2026,20000000000.00,5000000000.00
+TRAILER,2,,,,,
+`;
+  assert.throws(
+    () => parseDtccTreasuryFailsCsv(csv, "2026-08-27T12:00:00.000Z"),
+    /future rows dropped after trailer validation/i,
+  );
+});
+
 test("rejectFutureDtccRows keeps same-day rows when release is before 20:00Z", () => {
   const rows = rejectFutureDtccRows([
     { date: "2026-08-27", value: 29_736_918_414.38 },
@@ -69,11 +94,10 @@ test("validateDtccResponse rejects HTML and non-CSV bodies", () => {
   assert.doesNotThrow(() => validateDtccResponse("application/octet-stream", SAMPLE_CSV));
 });
 
-test("treasuryFailsFiveDayAverage matches DTCC FiFailsStore rolling window semantics", () => {
+test("treasuryFailsFiveDayAverage requires five settlement sessions", () => {
   const history = historyFromValues([10, 20, 30, 40, 50]);
   assert.equal(treasuryFailsFiveDayAverage(history), 30);
-  assert.equal(treasuryFailsFiveDayAverage(history.slice(0, 4)), 25);
-  assert.equal(treasuryFailsFiveDayAverage(history.slice(0, 1)), 10);
+  assert.equal(treasuryFailsFiveDayAverage(history.slice(0, 4)), null);
 
   const unsorted = [
     { date: "2025-01-08", value: 50 },
@@ -88,18 +112,26 @@ test("treasuryFailsFiveDayAverage matches DTCC FiFailsStore rolling window seman
 test("treasuryFailsOneYearMedian uses all valid daily rows in the download", () => {
   const short = historyFromValues([10_000_000_000, 12_000_000_000, 14_000_000_000]);
   assert.equal(treasuryFailsOneYearMedian(short), 12_000_000_000);
-  const long = historyFromValues(Array.from({ length: 250 }, () => 10_000_000_000));
+  const long = oneYearProductHistory(10_000_000_000);
   assert.equal(treasuryFailsOneYearMedian(long), 10_000_000_000);
   assert.equal(treasuryFailsOneYearMedian([]), null);
 });
 
-test("qualifiesTreasuryFailsOneYear compares latest 5-day avg to 3× 12-month daily median", () => {
-  const calm = qualifiesTreasuryFailsOneYear(longHistory(10_000_000_000, 10_000_000_000));
+test("stub DTCC history does not emit 12-month available copy", () => {
+  const stub = historyFromValues([10_000_000_000, 11_000_000_000, 12_000_000_000, 13_000_000_000, 14_000_000_000]);
+  assert.equal(dtccHistorySupportsOneYearProduct(stub), false);
+  const result = qualifiesTreasuryFailsOneYear(stub);
+  assert.equal(result.available, false);
+  assert.doesNotMatch(result.detail, /12-month/i);
+});
+
+test("qualifiesTreasuryFailsOneYear compares latest 5-day avg to 3× 12-month daily median on ~1y product history", () => {
+  const calm = qualifiesTreasuryFailsOneYear(oneYearProductHistory(10_000_000_000, 10_000_000_000));
   assert.equal(calm.available, true);
   assert.equal(calm.active, false);
   assert.match(calm.detail, /below 3× 12-month daily median/i);
 
-  const hot = qualifiesTreasuryFailsOneYear(longHistory(10_000_000_000, 50_000_000_000));
+  const hot = qualifiesTreasuryFailsOneYear(oneYearProductHistory(10_000_000_000, 50_000_000_000));
   assert.equal(hot.available, true);
   assert.equal(hot.active, true);
   assert.match(hot.detail, /above 3× 12-month daily median/i);

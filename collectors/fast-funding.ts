@@ -62,6 +62,20 @@ const defaultDependencies: FastFundingDependencies = {
   now: () => new Date().toISOString(),
 };
 
+function fundingGateRequiredFreshness(
+  retained: Map<FundingComponentId, FundingComponentObservation>,
+  asOf: string,
+): Signal["freshness"] {
+  const statuses = FUNDING_GATE_REQUIRED_COMPONENT_IDS.map((id) => {
+    const component = retained.get(id);
+    if (!component) return "MISSING" as const;
+    return evaluateFundingComponentStatus(component, asOf);
+  });
+  if (statuses.some((status) => status === "STALE" || status === "UNKNOWN")) return "STALE";
+  if (statuses.some((status) => status === "MISSING")) return "UNKNOWN";
+  return "CURRENT";
+}
+
 export async function refreshFastFundingSignals(next: Snapshot, dependencies: FastFundingDependencies = defaultDependencies): Promise<{ attempts: CollectorAttempt[]; updatedSignals: Set<number> }> {
   const attempts: CollectorAttempt[] = [];
   const updatedSignals = new Set<number>();
@@ -325,7 +339,7 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
     const dtccIsValid = dtccComponentStatus === "VALID";
     signal.current_value = `SOFR ${sofr.value.toFixed(2)}% · TGCR ${tgcr.value.toFixed(2)}% · IORB ${iorb.value.toFixed(2)}% · ${spreadBp >= 0 ? "+" : ""}${spreadBp.toFixed(0)} bp SOFR–IORB · ${evaluation.activeFactCount} repo fact(s)`;
     signal.source = "FRED SOFR/SOFR25/SOFR99/TGCRRATE/IORB + NY Fed repo/SRF + DTCC Treasury fails";
-    signal.freshness = dtccComponentStatus === "STALE" ? "STALE" : "CURRENT";
+    signal.freshness = fundingGateRequiredFreshness(retained, aggregationCheckedAt);
     signal.coverage = aggregation.coverage;
     if (evaluation.red) {
       signal.status = "RED";

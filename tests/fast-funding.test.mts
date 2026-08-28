@@ -3,7 +3,7 @@ import test from "node:test";
 import { FRED_TGCR_SERIES, refreshFastFundingSignals } from "../collectors/fast-funding.ts";
 import { fetchFredSeries, type FredSeries } from "../collectors/fred.ts";
 import { SIGNAL_3_CADENCE, seedSnapshot } from "../data/canonical.ts";
-import { assertUpdatedEvidenceTimelines, evaluateH10ObservationStatus, h10Timing, isFutureObservation, observationInstant, rejectFutureObservations } from "../engine/evidence.ts";
+import { assertUpdatedEvidenceTimelines, evaluateH10ObservationStatus, evidenceCanConfirmGate, h10Timing, isFutureObservation, observationInstant, rejectFutureObservations } from "../engine/evidence.ts";
 import { copyForwardSnapshot } from "../engine/snapshot.ts";
 import {
   evaluateFundingGate,
@@ -243,9 +243,10 @@ test("incomplete funding data cannot certify calm", () => {
 });
 
 test("combined treasury_fails fact stays inactive when only the one-year leg is available", () => {
-  const history = Array.from({ length: 250 }, (_, index) => ({
-    date: new Date(Date.UTC(2025, 0, 2 + index)).toISOString().slice(0, 10),
-    value: index < 245 ? 10_000_000_000 : 100_000_000_000,
+  const startMs = Date.parse("2024-08-27T00:00:00.000Z");
+  const history = Array.from({ length: 310 }, (_, index) => ({
+    date: new Date(startMs + index * 86_400_000).toISOString().slice(0, 10),
+    value: index < 305 ? 10_000_000_000 : 100_000_000_000,
   }));
   const oneYear = qualifiesTreasuryFailsOneYear(history);
   assert.equal(oneYear.active, true);
@@ -560,10 +561,54 @@ test("Signal 3 does not treat retained stale DTCC history as valid current treas
   assert.notEqual(signal.state_vote, "Waiting for data");
   assert.match(signal.current_value, /SOFR/i);
   assert.equal(dtccStatus, "STALE");
-  assert.notEqual(signal.freshness, "CURRENT");
-  assert.equal(signal.freshness, "STALE");
+  assert.equal(signal.freshness, "CURRENT");
+  assert.equal(evidenceCanConfirmGate(signal, expiredNow), true);
   assert.match(signal.explanation, /DTCC fails and dealer\/prime evidence remain incomplete/i);
   assert.doesNotMatch(signal.explanation, /DTCC one-year components are valid/i);
+});
+
+test("Signal 3 funding yellow with stale retained DTCC keeps gate-confirming freshness", async () => {
+  const firstNow = "2026-08-25T21:00:00.000Z";
+  const first = copyForwardSnapshot(structuredClone(seedSnapshot), firstNow);
+  await refreshFastFundingSignals(first, fundingCollectorDependencies(firstNow));
+
+  const expiredNow = "2026-08-29T21:00:00.000Z";
+  const second = copyForwardSnapshot(first, expiredNow);
+  const stressedDays = [
+    { date: "2026-08-28", sofr: 3.90, tgcr: 3.88, iorb: 3.65, sofr25: 3.38, sofr99: 4.00 },
+    { date: "2026-08-29", sofr: 3.91, tgcr: 3.89, iorb: 3.65, sofr25: 3.38, sofr99: 4.01 },
+  ];
+  await refreshFastFundingSignals(second, {
+    ...fundingCollectorDependencies(expiredNow),
+    fetchDtccTreasuryFails: async () => { throw new Error("DTCC unavailable"); },
+    fetchFredSeries: async (series: string) => {
+      const deps = fundingCollectorDependencies(expiredNow);
+      if (series === "DEXJPUS" || series === "VIXCLS") {
+        return deps.fetchFredSeries(series);
+      }
+      const fieldBySeries: Record<string, "sofr" | "sofr25" | "sofr99" | "tgcr" | "iorb"> = {
+        SOFR: "sofr",
+        SOFR25: "sofr25",
+        SOFR99: "sofr99",
+        TGCRRATE: "tgcr",
+        IORB: "iorb",
+      };
+      const field = fieldBySeries[series] ?? "sofr";
+      return fredSeries(series, stressedDays.map((row) => ({ date: row.date, value: row[field] })), expiredNow);
+    },
+    fetchRecentRepoOperations: async () => [{
+      operationDate: "2026-08-28",
+      operationType: "Standing Repo Facility",
+      totalAmountBillions: 6,
+      sourceUrl: "https://markets.newyorkfed.org/api/rp/all/all/results/lastTwoWeeks.json",
+    }],
+  });
+  const signal = second.signals.find((item) => item.signal_id === 3)!;
+
+  assert.equal(signal.status, "YELLOW");
+  assert.equal(signal.freshness, "CURRENT");
+  assert.equal(evidenceCanConfirmGate(signal, expiredNow), true);
+  assert.match(signal.explanation, /DTCC fails and dealer\/prime evidence remain incomplete|repo stress facts/i);
 });
 
 test("Signal 3 preserves an unexpired DTCC component after a failed refresh", async () => {
