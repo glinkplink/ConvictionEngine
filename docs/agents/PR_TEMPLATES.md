@@ -1,6 +1,6 @@
 # PR templates
 
-Fill-in skeletons only. Protocol authority remains `docs/agents/PR_PROTOCOL.md`.
+Fill-in skeletons only. Protocol authority remains `docs/agents/PR_PROTOCOL.md`. Fill each skeleton in the fewest words that satisfy the protocol. Prefer bullets, YES/NO, checkboxes, and `file:line` evidence. Do not write essays.
 
 | Skeleton | Owner | When |
 |----------|-------|------|
@@ -60,8 +60,8 @@ Files changed:
 
 
 PLAN fidelity:
-- Deviations from PLAN: none |
-- Rationale for each deviation:
+- Deviations from PLAN: YES | NO
+- If YES, each deviation and rationale:
 
 
 Commands / tests actually run:
