@@ -50,6 +50,22 @@ test("parseDtccTreasuryFailsCsv reads Treasury column and validates TRAILER coun
   assert.equal(rows.at(-1)!.value, 14_000_000_000);
 });
 
+test("parseDtccTreasuryFailsCsv rejects duplicate settlement dates fail-closed", () => {
+  const releasedAt = "2026-08-27T12:00:00.000Z";
+  const duplicateDateCsv = `Date,Treasury Fails Amount,Agency Fails Amount
+01/02/2025,10000000000.00,5000000000.00
+01/03/2025,11000000000.00,5100000000.00
+01/06/2025,12000000000.00,5200000000.00
+01/07/2025,13000000000.00,5300000000.00
+01/07/2025,15000000000.00,5400000000.00
+TRAILER,5,,,,,
+`;
+  assert.throws(
+    () => parseDtccTreasuryFailsCsv(duplicateDateCsv, releasedAt),
+    /duplicate settlement date/i,
+  );
+});
+
 test("parseDtccTreasuryFailsCsv rejects trailer count mismatch and missing trailer", () => {
   const releasedAt = "2026-08-27T12:00:00.000Z";
   const tooLow = SAMPLE_CSV.replace("TRAILER,5", "TRAILER,3");

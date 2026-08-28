@@ -53,6 +53,7 @@ export function parseDtccTreasuryFailsCsv(text: string, sourceReleasedAt: string
   if (lines.length < 2) throw new Error("DTCC Treasury fails unavailable: no trailer record");
 
   const rows: DatedValue[] = [];
+  const seenDates = new Set<string>();
   let trailerCount: number | null = null;
   for (const line of lines.slice(1)) {
     if (!line.trim()) continue;
@@ -64,6 +65,10 @@ export function parseDtccTreasuryFailsCsv(text: string, sourceReleasedAt: string
     }
     const isoDate = parseDtccDate(rawDate);
     if (!isoDate) continue;
+    if (seenDates.has(isoDate)) {
+      throw new Error("DTCC Treasury fails unavailable: duplicate settlement date");
+    }
+    seenDates.add(isoDate);
     const treasury = parseDtccTreasuryAmount(parts[1] ?? "");
     rows.push({ date: isoDate, value: treasury });
   }
