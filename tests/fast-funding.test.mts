@@ -560,12 +560,10 @@ test("Signal 3 does not treat retained stale DTCC history as valid current treas
   assert.notEqual(signal.state_vote, "Waiting for data");
   assert.match(signal.current_value, /SOFR/i);
   assert.equal(dtccStatus, "STALE");
-  const gate = fundingInput({ treasuryFails: hotHistory });
-  const treasuryFact = gate.facts.find((fact) => fact.id === "treasury_fails")!;
-  assert.equal(treasuryFact.available, true);
-  assert.equal(treasuryFact.active, false);
-  const unavailableGate = fundingInput();
-  assert.equal(unavailableGate.facts.find((fact) => fact.id === "treasury_fails")!.available, false);
+  assert.notEqual(signal.freshness, "CURRENT");
+  assert.equal(signal.freshness, "STALE");
+  assert.match(signal.explanation, /DTCC fails and dealer\/prime evidence remain incomplete/i);
+  assert.doesNotMatch(signal.explanation, /DTCC one-year components are valid/i);
 });
 
 test("Signal 3 preserves an unexpired DTCC component after a failed refresh", async () => {

@@ -322,9 +322,10 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
     });
     const spreadBp = (sofr.value - iorb.value) * 100;
     const activeFacts = evaluation.facts.filter((fact) => fact.active).map((fact) => fact.label).join("; ");
+    const dtccIsValid = dtccComponentStatus === "VALID";
     signal.current_value = `SOFR ${sofr.value.toFixed(2)}% · TGCR ${tgcr.value.toFixed(2)}% · IORB ${iorb.value.toFixed(2)}% · ${spreadBp >= 0 ? "+" : ""}${spreadBp.toFixed(0)} bp SOFR–IORB · ${evaluation.activeFactCount} repo fact(s)`;
     signal.source = "FRED SOFR/SOFR25/SOFR99/TGCRRATE/IORB + NY Fed repo/SRF + DTCC Treasury fails";
-    signal.freshness = "CURRENT";
+    signal.freshness = dtccComponentStatus === "STALE" ? "STALE" : "CURRENT";
     signal.coverage = aggregation.coverage;
     if (evaluation.red) {
       signal.status = "RED";
@@ -337,7 +338,7 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
     } else {
       signal.status = "PARTIAL — NO YELLOW";
       signal.state_vote = `${evaluation.activeFactCount} repo fact(s); two required for yellow`;
-      signal.explanation = treasuryFailsPayload
+      signal.explanation = dtccIsValid
         ? "Current rate, facility, and DTCC one-year components are valid, but three-year fails and dealer/prime evidence remain deferred. Partial evidence cannot certify calm."
         : "Current rate and facility components are valid, but DTCC fails and dealer/prime evidence remain incomplete. Partial evidence cannot certify calm.";
     }
@@ -347,7 +348,7 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
       state: evaluation.yellow || evaluation.red ? "SATISFIED" : "MISSING",
       nearest: evaluation.yellow || evaluation.red
         ? `${evaluation.activeFactCount} qualifying repo facts`
-        : `${spreadBp.toFixed(0)} bp SOFR–IORB; ${treasuryFailsPayload ? "three-year fails" : "DTCC fails"} and dealer/prime coverage remain incomplete`,
+        : `${spreadBp.toFixed(0)} bp SOFR–IORB; ${dtccIsValid ? "three-year fails" : "DTCC fails"} and dealer/prime coverage remain incomplete`,
     };
     next.what_changed.push({
       kind: evaluation.yellow || evaluation.red ? "worse" : "neutral",
