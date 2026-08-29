@@ -161,6 +161,104 @@ export function evaluateSignal9(input: {
   };
 }
 
+export type Signal9ReviewIntakeInput = {
+  issuers: WarehouseIssuerCoverage[];
+  observationDate: string;
+  checkedDate: string;
+  reviewDate: string;
+  conclusion: ManualEvidenceEntry["conclusion"];
+  supportingFact: string;
+  verificationStatus: ManualEvidenceEntry["verificationStatus"];
+  evidenceStatus?: ManualEvidenceEntry["evidenceStatus"];
+  notes?: string;
+  sourceUrl?: string;
+  id?: string;
+};
+
+export type Signal9ReviewIntakeResult =
+  | {
+      accepted: true;
+      entry: ManualEvidenceEntry;
+      evaluation: Signal9Evaluation;
+    }
+  | {
+      accepted: false;
+      reason: "missing_issuer" | "invalid_url";
+      missingIssuers: string[];
+      evaluation: Signal9Evaluation;
+    };
+
+export function warehouseReviewFromIssuerUrls(
+  urls: Partial<Record<Signal9CoveredIssuer, string>>,
+): WarehouseRevolverReview {
+  return {
+    issuers: SIGNAL_9_COVERED_ISSUERS
+      .map((ticker) => ({ ticker, sourceUrl: (urls[ticker] ?? "").trim() }))
+      .filter((item) => item.sourceUrl !== ""),
+  };
+}
+
+function normalizeIntakeIssuers(issuers: WarehouseIssuerCoverage[] | undefined): WarehouseIssuerCoverage[] {
+  if (!Array.isArray(issuers)) return [];
+  return issuers.flatMap((item) => {
+    const ticker = (item.ticker ?? "").trim().toUpperCase();
+    const sourceUrl = (item.sourceUrl ?? "").trim();
+    if (!ticker || !sourceUrl) return [];
+    return [{ ticker, sourceUrl }];
+  });
+}
+
+export function acceptSignal9ReviewIntake(input: Signal9ReviewIntakeInput): Signal9ReviewIntakeResult {
+  const review: WarehouseRevolverReview = { issuers: normalizeIntakeIssuers(input.issuers) };
+  const evaluation = evaluateSignal9({
+    review,
+    conclusion: input.conclusion,
+    supportingFact: input.supportingFact,
+    verificationStatus: input.verificationStatus,
+    evidenceStatus: input.evidenceStatus ?? "CURRENT",
+  });
+
+  const invalidUrl = review.issuers.some((item) => {
+    const url = (item.sourceUrl ?? "").trim();
+    return Boolean((item.ticker ?? "").trim()) && url !== "" && !validUrl(url);
+  });
+  if (invalidUrl) {
+    return {
+      accepted: false,
+      reason: "invalid_url",
+      missingIssuers: evaluation.missingIssuers,
+      evaluation: { ...evaluation, applyToSnapshot: false },
+    };
+  }
+
+  if (input.conclusion === "NO_EVENT" && !issuerCoverageComplete(review).complete) {
+    return {
+      accepted: false,
+      reason: "missing_issuer",
+      missingIssuers: evaluation.missingIssuers,
+      evaluation: { ...evaluation, applyToSnapshot: false },
+    };
+  }
+
+  return {
+    accepted: true,
+    entry: toSignal9ManualEntry(review, {
+      observationDate: input.observationDate,
+      checkedDate: input.checkedDate,
+      reviewDate: input.reviewDate,
+      conclusion: input.conclusion,
+      supportingFact: input.supportingFact,
+      verificationStatus: input.verificationStatus,
+      evidenceStatus: input.evidenceStatus ?? "CURRENT",
+      evaluation,
+      sourceUrl: input.sourceUrl,
+      id: input.id,
+      notes: input.notes,
+    }),
+    evaluation,
+  };
+}
+
 export function toSignal9ManualEntry(
   review: WarehouseRevolverReview,
   meta: {

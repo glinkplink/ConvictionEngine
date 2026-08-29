@@ -9,6 +9,7 @@ const userFacingSources = [
   "components/PerpRiskConcentration.tsx",
   "components/PerpsPerformanceSummary.tsx",
   "components/FinraMonthlyReview.tsx",
+  "components/Signal9WarehouseReview.tsx",
   "data/canonical.ts",
   "data/cockpit.ts",
   "collectors/registry.ts",

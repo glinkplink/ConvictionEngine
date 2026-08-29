@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { seedSnapshot, type Snapshot } from "../data/canonical.ts";
 import { mergeVerifiedManualEvidence } from "../engine/manual-evidence-merge.ts";
@@ -6,9 +7,11 @@ import { copyForwardSnapshot } from "../engine/snapshot.ts";
 import type { ManualEvidenceEntry } from "../manual-evidence/model.ts";
 import {
   SIGNAL_9_COVERED_ISSUERS,
+  acceptSignal9ReviewIntake,
   evaluateSignal9,
   issuerCoverageComplete,
   toSignal9ManualEntry,
+  type WarehouseIssuerCoverage,
   type WarehouseRevolverReview,
 } from "../engine/warehouse-revolver.ts";
 
@@ -169,4 +172,134 @@ test("toSignal9ManualEntry preserves structured issuer coverage", () => {
 
   assert.equal(entry.warehouseReview?.issuers.length, SIGNAL_9_COVERED_ISSUERS.length);
   assert.equal(entry.sourceUrl, issuerUrl("ORCL"));
+});
+
+function intakeInput(overrides: {
+  issuers?: WarehouseIssuerCoverage[];
+  conclusion?: ManualEvidenceEntry["conclusion"];
+  supportingFact?: string;
+  verificationStatus?: ManualEvidenceEntry["verificationStatus"];
+} = {}) {
+  return {
+    issuers: overrides.issuers ?? completeReview().issuers,
+    observationDate: "2026-08-21",
+    checkedDate: "2026-08-22",
+    reviewDate: "2026-08-29",
+    conclusion: overrides.conclusion ?? "NO_EVENT" as const,
+    supportingFact: overrides.supportingFact ?? "Structured seven-issuer review recorded.",
+    verificationStatus: overrides.verificationStatus ?? "DRAFT" as const,
+    evidenceStatus: "CURRENT" as const,
+  };
+}
+
+test("Signal 9 intake rejects NO_EVENT when a covered issuer is missing", () => {
+  const result = acceptSignal9ReviewIntake(intakeInput({
+    issuers: completeReview("IREN").issuers,
+    verificationStatus: "VERIFIED",
+  }));
+
+  assert.equal(result.accepted, false);
+  if (result.accepted) throw new Error("expected rejection");
+  assert.equal(result.reason, "missing_issuer");
+  assert.deepEqual(result.missingIssuers, ["IREN"]);
+  assert.equal(result.evaluation.applyToSnapshot, false);
+  assert.notEqual(result.evaluation.status, "NO EVENT");
+});
+
+test("Signal 9 intake rejects a missing or invalid issuer source URL", () => {
+  const missingUrl = acceptSignal9ReviewIntake(intakeInput({
+    issuers: completeReview().issuers.map((item) => (
+      item.ticker === "EQIX" ? { ...item, sourceUrl: "" } : item
+    )),
+  }));
+  assert.equal(missingUrl.accepted, false);
+  if (missingUrl.accepted) throw new Error("expected rejection");
+  assert.equal(missingUrl.reason, "missing_issuer");
+  assert.deepEqual(missingUrl.missingIssuers, ["EQIX"]);
+  assert.equal(missingUrl.evaluation.applyToSnapshot, false);
+
+  const invalidUrl = acceptSignal9ReviewIntake(intakeInput({
+    issuers: completeReview().issuers.map((item) => (
+      item.ticker === "ORCL" ? { ...item, sourceUrl: "not-a-url" } : item
+    )),
+    conclusion: "WATCH",
+  }));
+  assert.equal(invalidUrl.accepted, false);
+  if (invalidUrl.accepted) throw new Error("expected rejection");
+  assert.equal(invalidUrl.reason, "invalid_url");
+  assert.equal(invalidUrl.evaluation.applyToSnapshot, false);
+});
+
+test("Signal 9 intake accepts a complete structured review as a data shape", () => {
+  const result = acceptSignal9ReviewIntake(intakeInput());
+
+  assert.equal(result.accepted, true);
+  if (!result.accepted) throw new Error("expected acceptance");
+  assert.equal(result.entry.signalId, 9);
+  assert.equal(result.entry.observationDate, "2026-08-21");
+  assert.equal(result.entry.checkedDate, "2026-08-22");
+  assert.equal(result.entry.reviewDate, "2026-08-29");
+  assert.equal(result.entry.conclusion, "NO_EVENT");
+  assert.equal(result.entry.verificationStatus, "DRAFT");
+  assert.equal(result.entry.warehouseReview?.issuers.length, SIGNAL_9_COVERED_ISSUERS.length);
+  for (const ticker of SIGNAL_9_COVERED_ISSUERS) {
+    const issuer = result.entry.warehouseReview?.issuers.find((item) => item.ticker === ticker);
+    assert.ok(issuer, `missing ${ticker}`);
+    assert.match(issuer.sourceUrl, /^https:\/\//);
+  }
+});
+
+test("Signal 9 intake still accepts THRESHOLD_MET without issuer URLs", () => {
+  const result = acceptSignal9ReviewIntake(intakeInput({
+    issuers: SIGNAL_9_COVERED_ISSUERS.map((ticker) => ({ ticker, sourceUrl: "" })),
+    conclusion: "THRESHOLD_MET",
+    supportingFact: "Borrower disclosed a material nonrenewal of the warehouse line.",
+    verificationStatus: "VERIFIED",
+  }));
+
+  assert.equal(result.accepted, true);
+  if (!result.accepted) throw new Error("expected acceptance");
+  assert.equal(result.evaluation.applyToSnapshot, true);
+  assert.equal(result.entry.warehouseReview?.issuers.length, 0);
+});
+
+test("Signal 9 DRAFT intake does not apply a snapshot conclusion", () => {
+  const snapshot = copyForwardSnapshot(cloneSnapshot(), NOW);
+  const priorValue = signal(snapshot, 9).current_value;
+  const priorStatus = signal(snapshot, 9).status;
+  const result = acceptSignal9ReviewIntake(intakeInput({ verificationStatus: "DRAFT" }));
+
+  assert.equal(result.accepted, true);
+  if (!result.accepted) throw new Error("expected acceptance");
+  assert.equal(result.evaluation.applyToSnapshot, false);
+
+  const merged = mergeVerifiedManualEvidence(snapshot, [result.entry], NOW);
+  assert.equal(merged.applied, 0);
+  assert.equal(merged.awaiting_verification, 1);
+  assert.equal(signal(snapshot, 9).current_value, priorValue);
+  assert.equal(signal(snapshot, 9).status, priorStatus);
+});
+
+test("Signal 9 review form captures the seven-issuer intake fields", () => {
+  const source = readFileSync(new URL("../components/Signal9WarehouseReview.tsx", import.meta.url), "utf8");
+  assert.match(source, /acceptSignal9ReviewIntake/);
+  assert.match(source, /warehouseReviewFromIssuerUrls/);
+  assert.match(source, /observationDate/);
+  assert.match(source, /checkedDate/);
+  assert.match(source, /reviewDate/);
+  assert.match(source, /supportingFact/);
+  assert.match(source, /verificationStatus/);
+  assert.match(source, /NO_EVENT/);
+  assert.match(source, /WATCH/);
+  assert.match(source, /THRESHOLD_MET/);
+  assert.match(source, /UNCLEAR/);
+  assert.match(source, /DRAFT/);
+  assert.match(source, /VERIFIED/);
+  for (const ticker of SIGNAL_9_COVERED_ISSUERS) {
+    assert.match(source, new RegExp(ticker));
+  }
+
+  const dashboard = readFileSync(new URL("../components/Dashboard.tsx", import.meta.url), "utf8");
+  assert.match(dashboard, /Signal9WarehouseReview/);
+  assert.match(dashboard, /signal\.signal_id !== 9/);
 });
