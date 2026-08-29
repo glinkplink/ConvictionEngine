@@ -156,8 +156,14 @@ export function evaluateSignal9(input: {
     conclusion,
     supportingFact: supporting,
     currentValue: fact,
-    applyToSnapshot: !draft && !stale,
-    skipReason: draft ? "awaiting verification" : stale ? "stale" : undefined,
+    applyToSnapshot: !draft && !stale && conclusion !== "UNCLEAR",
+    skipReason: draft
+      ? "awaiting verification"
+      : stale
+        ? "stale"
+        : conclusion === "UNCLEAR"
+          ? "unclear"
+          : undefined,
   };
 }
 
@@ -183,7 +189,7 @@ export type Signal9ReviewIntakeResult =
     }
   | {
       accepted: false;
-      reason: "missing_issuer" | "invalid_url";
+      reason: "missing_issuer" | "missing_source" | "invalid_url";
       missingIssuers: string[];
       evaluation: Signal9Evaluation;
     };
@@ -226,6 +232,19 @@ export function acceptSignal9ReviewIntake(input: Signal9ReviewIntakeInput): Sign
     return {
       accepted: false,
       reason: "invalid_url",
+      missingIssuers: evaluation.missingIssuers,
+      evaluation: { ...evaluation, applyToSnapshot: false },
+    };
+  }
+
+  if (
+    (input.conclusion === "WATCH" || input.conclusion === "THRESHOLD_MET")
+    && review.issuers.length === 0
+    && !(input.sourceUrl && validUrl(input.sourceUrl))
+  ) {
+    return {
+      accepted: false,
+      reason: "missing_source",
       missingIssuers: evaluation.missingIssuers,
       evaluation: { ...evaluation, applyToSnapshot: false },
     };

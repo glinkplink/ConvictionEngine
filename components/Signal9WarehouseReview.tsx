@@ -94,6 +94,8 @@ export function Signal9WarehouseReview({
       setError(
         result.reason === "missing_issuer"
           ? `NO_EVENT requires all covered issuers with a filing or credit-exhibit URL. Missing: ${result.missingIssuers.join(", ")}.`
+          : result.reason === "missing_source"
+            ? "Watch and threshold conclusions require at least one covered issuer source URL."
           : "Each provided issuer source must be a valid http or https URL.",
       );
       return;

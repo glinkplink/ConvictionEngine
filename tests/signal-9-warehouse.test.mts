@@ -249,9 +249,23 @@ test("Signal 9 intake accepts a complete structured review as a data shape", () 
   }
 });
 
-test("Signal 9 intake still accepts THRESHOLD_MET without issuer URLs", () => {
+test("Signal 9 intake rejects an unsourced THRESHOLD_MET conclusion", () => {
   const result = acceptSignal9ReviewIntake(intakeInput({
     issuers: SIGNAL_9_COVERED_ISSUERS.map((ticker) => ({ ticker, sourceUrl: "" })),
+    conclusion: "THRESHOLD_MET",
+    supportingFact: "Borrower disclosed a material nonrenewal of the warehouse line.",
+    verificationStatus: "VERIFIED",
+  }));
+
+  assert.equal(result.accepted, false);
+  if (result.accepted) throw new Error("expected rejection");
+  assert.equal(result.reason, "missing_source");
+  assert.equal(result.evaluation.applyToSnapshot, false);
+});
+
+test("Signal 9 intake accepts a sourced THRESHOLD_MET without a full survey", () => {
+  const result = acceptSignal9ReviewIntake(intakeInput({
+    issuers: [{ ticker: "CRWV", sourceUrl: issuerUrl("CRWV") }],
     conclusion: "THRESHOLD_MET",
     supportingFact: "Borrower disclosed a material nonrenewal of the warehouse line.",
     verificationStatus: "VERIFIED",
@@ -260,7 +274,20 @@ test("Signal 9 intake still accepts THRESHOLD_MET without issuer URLs", () => {
   assert.equal(result.accepted, true);
   if (!result.accepted) throw new Error("expected acceptance");
   assert.equal(result.evaluation.applyToSnapshot, true);
-  assert.equal(result.entry.warehouseReview?.issuers.length, 0);
+  assert.equal(result.entry.warehouseReview?.issuers.length, 1);
+});
+
+test("Signal 9 UNCLEAR evidence cannot overwrite the snapshot", () => {
+  const evaluation = evaluateSignal9({
+    review: { issuers: [{ ticker: "ORCL", sourceUrl: issuerUrl("ORCL") }] },
+    conclusion: "UNCLEAR",
+    supportingFact: "The filing does not disclose enough information to classify the terms.",
+    verificationStatus: "VERIFIED",
+    evidenceStatus: "CURRENT",
+  });
+
+  assert.equal(evaluation.applyToSnapshot, false);
+  assert.equal(evaluation.skipReason, "unclear");
 });
 
 test("Signal 9 DRAFT intake does not apply a snapshot conclusion", () => {
