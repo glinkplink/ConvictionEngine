@@ -287,27 +287,40 @@ test("total collector failure is UNKNOWN and does not invent a calm or clear con
   assert.equal(result.completeBasket, false);
 });
 
-test("default TRACE fetch fails closed on the public FINRA HTML page", async () => {
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => {
-    assert.equal(String(input), FINRA_FIXED_INCOME_URL);
-    return new Response("<html>Fixed Income Data</html>", {
-      status: 200,
-      headers: { "content-type": "text/html" },
-    });
-  };
-  try {
-    const result = await collectTraceBasket({
-      map: [liveRow("ORCL")],
-      checkedAt: "2026-08-27T22:00:00.000Z",
-    });
-    assert.equal(result.coverage, "UNKNOWN");
-    assert.equal(result.conclusion, "WAITING_FOR_DATA");
-    assert.equal(result.observations.length, 0);
-    assert.deepEqual(result.missingLiveIssuers, ["ORCL"]);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+test("collector fails closed when no dated-input provider is configured", async () => {
+  const result = await collectTraceBasket({
+    map: [liveRow("ORCL")],
+    checkedAt: "2026-08-27T22:00:00.000Z",
+  });
+  assert.equal(result.coverage, "UNKNOWN");
+  assert.equal(result.conclusion, "WAITING_FOR_DATA");
+  assert.equal(result.observations.length, 0);
+  assert.deepEqual(result.missingLiveIssuers, ["ORCL"]);
+});
+
+test("collector retains provider release time and rejects conflicting payload metadata", async () => {
+  const retained = await collectTraceBasket({
+    map: [liveRow("ORCL")],
+    checkedAt: "2026-08-27T22:00:00.000Z",
+    fetchIssuer: async () => ({
+      body: issuerDocument({ releasedAt: undefined }),
+      sourceUrl: FINRA_FIXED_INCOME_URL,
+      releasedAt: "2026-08-27T21:00:00.000Z",
+    }),
+  });
+  assert.equal(retained.observations[0]?.releasedAt, "2026-08-27T21:00:00.000Z");
+
+  const rejected = await collectTraceBasket({
+    map: [liveRow("ORCL")],
+    checkedAt: "2026-08-27T22:00:00.000Z",
+    fetchIssuer: async () => ({
+      body: issuerDocument({ releasedAt: "2026-08-27T20:00:00.000Z" }),
+      sourceUrl: FINRA_FIXED_INCOME_URL,
+      releasedAt: "2026-08-27T21:00:00.000Z",
+    }),
+  });
+  assert.equal(rejected.coverage, "UNKNOWN");
+  assert.deepEqual(rejected.missingLiveIssuers, ["ORCL"]);
 });
 
 test("registry Signal 7 describes the frozen TRACE collector and is not marked FULL", () => {

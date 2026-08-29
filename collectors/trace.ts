@@ -156,18 +156,6 @@ export function parseTraceIssuerDocument(
   });
 }
 
-export async function fetchTraceIssuerDocument(
-  _instrument: Signal7LiveInstrument,
-  fetchImpl: typeof fetch = fetch,
-): Promise<TraceIssuerFetchResult> {
-  const sourceUrl = FINRA_FIXED_INCOME_URL;
-  const response = await fetchImpl(sourceUrl);
-  if (!response.ok) throw new Error("TRACE observation unavailable");
-  const body = await response.text();
-  validateTraceResponse(response.headers.get("content-type"), body);
-  return { body, sourceUrl };
-}
-
 export async function collectTraceBasket(options?: {
   map?: readonly Signal7MapRow[];
   checkedAt?: string;
@@ -182,16 +170,27 @@ export async function collectTraceBasket(options?: {
 
   for (const instrument of live) {
     try {
-      const fetched = options?.fetchIssuer
-        ? await options.fetchIssuer(instrument)
-        : await fetchTraceIssuerDocument(instrument);
+      if (!options?.fetchIssuer) {
+        throw new Error("TRACE observation unavailable: no dated-input provider configured");
+      }
+      const fetched = await options.fetchIssuer(instrument);
       const rows = parseTraceIssuerDocument(fetched.body, checkedAt, instrument.ticker);
       const matched = rows.filter((row) => row.instrumentId === instrument.cusip);
       if (!matched.length) {
         throw new Error("TRACE observation unavailable: instrument mismatch");
       }
+      if (fetched.releasedAt) {
+        const releasedAt = parseInstant(fetched.releasedAt, "released_at");
+        for (const row of matched) {
+          if (row.releasedAt && row.releasedAt !== releasedAt) {
+            throw new Error("TRACE observation unavailable: conflicting release time");
+          }
+          validateTraceTimeline({ ...row, releasedAt });
+        }
+      }
       observations.push(...matched.map((row) => ({
         ...row,
+        ...(fetched.releasedAt ? { releasedAt: parseInstant(fetched.releasedAt, "released_at") } : {}),
         ticker: instrument.ticker,
         sourceUrl: fetched.sourceUrl || row.sourceUrl,
       })));
