@@ -4,6 +4,7 @@ import {
   evaluateH10ObservationStatus,
   evaluateObservationStatus,
   evaluateVixSessionObservationStatus,
+  firstUsSettlementSessionOnOrAfter,
   freshnessFromObservationStatus,
   type DatedValue,
   type ObservationStatus,
@@ -158,7 +159,9 @@ function trailingOneYearTreasuryFailsHistory(history: DatedValue[]) {
   }
   const latest = sorted.at(-1)!;
   const windowStart = trailingCalendarYearStart(latest.date);
-  if (!windowStart || sorted[0]!.date > windowStart) return null;
+  if (!windowStart) return null;
+  const firstRequiredSession = firstUsSettlementSessionOnOrAfter(windowStart);
+  if (!firstRequiredSession || sorted[0]!.date > firstRequiredSession) return null;
   return sorted.filter((row) => row.date >= windowStart && row.date <= latest.date);
 }
 

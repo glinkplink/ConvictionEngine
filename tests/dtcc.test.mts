@@ -300,8 +300,8 @@ test("a Labor Day-gapped official one-year DTCC file remains available for the t
   const result = qualifiesTreasuryFailsOneYear(history);
   assert.equal(result.available, true);
   const median = treasuryFailsOneYearMedian(history);
+  assert.equal(typeof median, "number");
   assert.equal(Number.isFinite(median), true);
-  assert.notEqual(median, null);
 });
 
 test("qualifiesTreasuryFailsOneYear compares latest 5-day avg to 3× 12-month daily median on ~1y product history", () => {
