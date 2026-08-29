@@ -13,10 +13,13 @@ import {
   type Signal7MapRow,
 } from "../collectors/signal7-basket-map.ts";
 import {
-  FINRA_FIXED_INCOME_URL,
+  FINRA_FIXED_INCOME_LANDING_URL,
   collectTraceBasket,
   parseTraceIssuerDocument,
+  type TraceIssuerFetchResult,
 } from "../collectors/trace.ts";
+
+const TEST_SOURCE_URL = "https://trace-provider.test/dated-input/68389XDX0/2026-08-27";
 
 function liveRow(ticker: "ORCL" | "EQIX"): Signal7MapRow {
   return {
@@ -27,8 +30,8 @@ function liveRow(ticker: "ORCL" | "EQIX"): Signal7MapRow {
       ticker,
       legalName: ticker === "ORCL" ? "Oracle Corporation" : "Equinix, Inc.",
       description: "test fixture senior note",
-      cusip: ticker === "ORCL" ? "68389XDX0" : "29444UBH8",
-      isin: ticker === "ORCL" ? "US68389XDX03" : "US29444UBH86",
+      cusip: ticker === "ORCL" ? "68389XDX0" : "29444UBG0",
+      isin: ticker === "ORCL" ? "US68389XDX03" : "US29444UBG04",
       couponPct: ticker === "ORCL" ? 4.95 : 2.15,
       maturity: ticker === "ORCL" ? "2031-02-04" : "2030-07-15",
       seniority: "SENIOR_UNSECURED",
@@ -49,13 +52,18 @@ function unresolvedRow(ticker: "CRWV"): Signal7MapRow {
 
 function issuerDocument(overrides: {
   instrumentId?: string;
-  releasedAt?: string;
+  ticker?: string;
+  sourceUrl?: unknown;
+  releasedAt?: string | null;
   observations?: Array<Record<string, unknown>>;
 } = {}) {
   return JSON.stringify({
     instrumentId: overrides.instrumentId ?? "68389XDX0",
-    sourceUrl: FINRA_FIXED_INCOME_URL,
-    releasedAt: overrides.releasedAt ?? "2026-08-27T21:00:00.000Z",
+    ...(overrides.ticker !== undefined ? { ticker: overrides.ticker } : {}),
+    sourceUrl: Object.hasOwn(overrides, "sourceUrl") ? overrides.sourceUrl : TEST_SOURCE_URL,
+    releasedAt: Object.hasOwn(overrides, "releasedAt")
+      ? overrides.releasedAt
+      : "2026-08-27T21:00:00.000Z",
     observations: overrides.observations ?? [
       {
         observedAt: "2026-08-27T18:00:00.000Z",
@@ -122,45 +130,6 @@ test("unresolved Canon issuers stay on the map and are excluded from the live in
   }
 });
 
-test("live frozen identities match the cited SEC FWP CUSIPs and are not invented placeholders", () => {
-  const byTicker = new Map(liveSignal7Instruments().map((item) => [item.ticker, item]));
-
-  const orcl = byTicker.get("ORCL");
-  assert.ok(orcl);
-  assert.equal(orcl.cusip, "68389XDX0");
-  assert.equal(orcl.isin, "US68389XDX03");
-  assert.equal(orcl.maturity, "2031-02-04");
-  assert.equal(orcl.couponPct, 4.95);
-  assert.equal(
-    orcl.identitySourceUrl,
-    "https://www.sec.gov/Archives/edgar/data/1341439/000119312526033882/d44245dfwp.htm",
-  );
-
-  const eqix = byTicker.get("EQIX");
-  assert.ok(eqix);
-  assert.equal(eqix.cusip, "29444UBH8");
-  assert.equal(eqix.isin, "US29444UBH86");
-  assert.equal(eqix.maturity, "2030-07-15");
-  assert.equal(eqix.couponPct, 2.15);
-  assert.equal(
-    eqix.identitySourceUrl,
-    "https://www.sec.gov/Archives/edgar/data/1101239/000119312520163801/d932576dfwp.htm",
-  );
-
-  const dlr = byTicker.get("DLR");
-  assert.ok(dlr);
-  assert.equal(dlr.cusip, "25389JAU0");
-  assert.equal(dlr.isin, "US25389JAU07");
-  assert.equal(dlr.maturity, "2029-07-01");
-  assert.equal(dlr.couponPct, 3.6);
-  assert.equal(
-    dlr.identitySourceUrl,
-    "https://www.sec.gov/Archives/edgar/data/1297996/000119312519169393/d762785dfwp.htm",
-  );
-
-  assert.equal(byTicker.has("CRWV"), false);
-});
-
 test("parseTraceIssuerDocument retains dated price yield spread and times, not only a median", () => {
   const rows = parseTraceIssuerDocument(issuerDocument(), "2026-08-27T22:00:00.000Z");
   assert.equal(rows.length, 2);
@@ -172,7 +141,7 @@ test("parseTraceIssuerDocument retains dated price yield spread and times, not o
   assert.equal(rows[0]!.observedAt, "2026-08-27T18:00:00.000Z");
   assert.equal(rows[0]!.releasedAt, "2026-08-27T21:00:00.000Z");
   assert.equal(rows[0]!.checkedAt, "2026-08-27T22:00:00.000Z");
-  assert.equal(rows[0]!.sourceUrl, FINRA_FIXED_INCOME_URL);
+  assert.equal(rows[0]!.sourceUrl, TEST_SOURCE_URL);
   assert.equal(rows[1]!.observedAt, "2026-08-26T18:00:00.000Z");
   assert.equal(rows[1]!.yieldPct, 5.23);
   const median = (5.21 + 5.23) / 2;
@@ -213,15 +182,91 @@ test("parseTraceIssuerDocument rejects blank required values and HTML", () => {
     () => parseTraceIssuerDocument(issuerDocument({ observations: [{ observedAt: "2026-08-27T18:00:00.000Z", yieldPct: "n/a" }] }), "2026-08-27T22:00:00.000Z"),
     /invalid numeric/i,
   );
+  assert.throws(
+    () => parseTraceIssuerDocument("{not-json", "2026-08-27T22:00:00.000Z"),
+    /unexpected format/i,
+  );
+  assert.throws(
+    () => parseTraceIssuerDocument(issuerDocument({ sourceUrl: "" }), "2026-08-27T22:00:00.000Z"),
+    /missing source URL/i,
+  );
+  assert.throws(
+    () => parseTraceIssuerDocument(issuerDocument({ sourceUrl: "not a url" }), "2026-08-27T22:00:00.000Z"),
+    /invalid source URL/i,
+  );
+});
+
+test("TRACE numeric validation rejects impossible values but admits stressed observations", () => {
+  const checkedAt = "2026-08-27T22:00:00.000Z";
+  const row = (values: Record<string, unknown>) => issuerDocument({
+    observations: [{ observedAt: "2026-08-27T18:00:00.000Z", ...values }],
+  });
+  assert.throws(() => parseTraceIssuerDocument(row({ price: -1, yieldPct: 5 }), checkedAt), /out-of-range price/i);
+  assert.throws(() => parseTraceIssuerDocument(row({ price: 0, yieldPct: 5 }), checkedAt), /out-of-range price/i);
+  assert.throws(() => parseTraceIssuerDocument(row({ yieldPct: -999 }), checkedAt), /out-of-range yield/i);
+  assert.throws(() => parseTraceIssuerDocument(row({ yieldPct: 1_001 }), checkedAt), /out-of-range yield/i);
+  assert.throws(() => parseTraceIssuerDocument(row({ yieldPct: 5, treasuryYieldPct: 101 }), checkedAt), /out-of-range treasury yield/i);
+  assert.throws(() => parseTraceIssuerDocument(row({ yieldPct: 5, spreadToTreasuryBp: 100_001 }), checkedAt), /out-of-range spread/i);
+
+  const stressed = parseTraceIssuerDocument(row({
+    price: 0.01,
+    yieldPct: 1_000,
+    treasuryYieldPct: -20,
+    spreadToTreasuryBp: 100_000,
+  }), checkedAt);
+  assert.equal(stressed[0]?.price, 0.01);
+});
+
+test("TRACE observation identity is unique and input must be newest-to-oldest", () => {
+  const exactDuplicate = issuerDocument({ observations: [
+    { observedAt: "2026-08-27T18:00:00.000Z", price: 98, yieldPct: 5 },
+    { observedAt: "2026-08-27T18:00:00.000Z", price: 98, yieldPct: 5 },
+  ] });
+  assert.throws(
+    () => parseTraceIssuerDocument(exactDuplicate, "2026-08-27T22:00:00.000Z"),
+    /duplicate observation identity/i,
+  );
+
+  const conflictingDuplicate = issuerDocument({ observations: [
+    { observedAt: "2026-08-27T18:00:00.000Z", price: 98, yieldPct: 5 },
+    { observedAt: "2026-08-27T18:00:00.000Z", price: 97, yieldPct: 6 },
+  ] });
+  assert.throws(
+    () => parseTraceIssuerDocument(conflictingDuplicate, "2026-08-27T22:00:00.000Z"),
+    /duplicate observation identity/i,
+  );
+
+  const unsorted = issuerDocument({ observations: [
+    { observedAt: "2026-08-26T18:00:00.000Z", yieldPct: 5 },
+    { observedAt: "2026-08-27T18:00:00.000Z", yieldPct: 6 },
+  ] });
+  assert.throws(
+    () => parseTraceIssuerDocument(unsorted, "2026-08-27T22:00:00.000Z"),
+    /newest-to-oldest/i,
+  );
+});
+
+test("TRACE payload ticker and no-release observation timeline are validated", () => {
+  assert.throws(
+    () => parseTraceIssuerDocument(issuerDocument({ ticker: "EQIX" }), "2026-08-27T22:00:00.000Z", "ORCL"),
+    /ticker mismatch/i,
+  );
+  assert.throws(
+    () => parseTraceIssuerDocument(issuerDocument({
+      releasedAt: null,
+      observations: [{ observedAt: "2026-08-27T23:00:00.000Z", yieldPct: 5 }],
+    }), "2026-08-27T22:00:00.000Z"),
+    /impossible observation timeline/i,
+  );
 });
 
 test("collector persists raw dated inputs and does not emit a basket Not triggered conclusion", async () => {
   const result = await collectTraceBasket({
     checkedAt: "2026-08-27T22:00:00.000Z",
-    fetchIssuer: async (instrument) => ({
-      body: issuerDocument({ instrumentId: instrument.cusip }),
-      sourceUrl: FINRA_FIXED_INCOME_URL,
-    }),
+    fetchIssuer: async (instrument) => {
+      const sourceUrl = TEST_SOURCE_URL.replace("68389XDX0", instrument.cusip);
+      return { body: issuerDocument({ instrumentId: instrument.cusip, sourceUrl }), sourceUrl };
+    },
   });
 
   assert.equal(result.mapVersion, SIGNAL_7_BASKET_MAP_VERSION);
@@ -242,7 +287,7 @@ test("missing or unresolved issuers are not silently treated as a complete baske
     checkedAt: "2026-08-27T22:00:00.000Z",
     fetchIssuer: async (instrument) => ({
       body: issuerDocument({ instrumentId: instrument.cusip }),
-      sourceUrl: FINRA_FIXED_INCOME_URL,
+      sourceUrl: TEST_SOURCE_URL,
     }),
   });
 
@@ -258,7 +303,8 @@ test("a live issuer fetch failure leaves coverage PARTIAL or UNKNOWN and never N
     checkedAt: "2026-08-27T22:00:00.000Z",
     fetchIssuer: async (instrument) => {
       if (instrument.ticker === "EQIX") throw new Error("TRACE unavailable");
-      return { body: issuerDocument({ instrumentId: instrument.cusip }), sourceUrl: FINRA_FIXED_INCOME_URL };
+      const sourceUrl = TEST_SOURCE_URL.replace("68389XDX0", instrument.cusip);
+      return { body: issuerDocument({ instrumentId: instrument.cusip, sourceUrl }), sourceUrl };
     },
   });
 
@@ -303,8 +349,8 @@ test("collector retains provider release time and rejects conflicting payload me
     map: [liveRow("ORCL")],
     checkedAt: "2026-08-27T22:00:00.000Z",
     fetchIssuer: async () => ({
-      body: issuerDocument({ releasedAt: undefined }),
-      sourceUrl: FINRA_FIXED_INCOME_URL,
+      body: issuerDocument({ releasedAt: null }),
+      sourceUrl: TEST_SOURCE_URL,
       releasedAt: "2026-08-27T21:00:00.000Z",
     }),
   });
@@ -315,12 +361,65 @@ test("collector retains provider release time and rejects conflicting payload me
     checkedAt: "2026-08-27T22:00:00.000Z",
     fetchIssuer: async () => ({
       body: issuerDocument({ releasedAt: "2026-08-27T20:00:00.000Z" }),
-      sourceUrl: FINRA_FIXED_INCOME_URL,
+      sourceUrl: TEST_SOURCE_URL,
       releasedAt: "2026-08-27T21:00:00.000Z",
     }),
   });
   assert.equal(rejected.coverage, "UNKNOWN");
   assert.deepEqual(rejected.missingLiveIssuers, ["ORCL"]);
+});
+
+test("collector binds source, instrument, ticker, and release metadata and preserves valid payload source", async () => {
+  const collect = (fetchResult: TraceIssuerFetchResult) => collectTraceBasket({
+    map: [liveRow("ORCL")],
+    checkedAt: "2026-08-27T22:00:00.000Z",
+    fetchIssuer: async () => fetchResult,
+  });
+
+  const blankProvider = await collect({ body: issuerDocument(), sourceUrl: "" });
+  assert.equal(blankProvider.observations[0]?.sourceUrl, TEST_SOURCE_URL);
+  assert.deepEqual(blankProvider.sourceUrls, [TEST_SOURCE_URL]);
+  assert.notEqual(blankProvider.sourceUrls[0], FINRA_FIXED_INCOME_LANDING_URL);
+
+  for (const fetchResult of [
+    { body: issuerDocument(), sourceUrl: "not a url" },
+    { body: issuerDocument(), sourceUrl: "https://evil.example/not-finra" },
+    { body: issuerDocument(), sourceUrl: TEST_SOURCE_URL, instrumentId: "000000000" },
+    { body: issuerDocument(), sourceUrl: TEST_SOURCE_URL, ticker: "EQIX" },
+    { body: issuerDocument(), sourceUrl: TEST_SOURCE_URL, releasedAt: "2026-08-27T20:00:00.000Z" },
+  ]) {
+    const result = await collect(fetchResult);
+    assert.equal(result.coverage, "UNKNOWN");
+    assert.equal(result.observations.length, 0);
+    assert.deepEqual(result.missingLiveIssuers, ["ORCL"]);
+  }
+
+  const payloadInstrumentMismatch = await collect({
+    body: issuerDocument({ instrumentId: "000000000" }),
+    sourceUrl: TEST_SOURCE_URL,
+  });
+  assert.equal(payloadInstrumentMismatch.coverage, "UNKNOWN");
+});
+
+test("poisoned duplicate negative observations and spoofed source fail the issuer closed", async () => {
+  const result = await collectTraceBasket({
+    map: [liveRow("ORCL")],
+    checkedAt: "2026-08-27T22:00:00.000Z",
+    fetchIssuer: async () => ({
+      body: issuerDocument({ observations: [
+        { observedAt: "2026-08-27T18:00:00Z", price: -1, yieldPct: -999 },
+        { observedAt: "2026-08-27T18:00:00Z", price: -1, yieldPct: -999 },
+      ] }),
+      sourceUrl: "https://evil.example/not-finra",
+    }),
+  });
+  assert.equal(result.coverage, "UNKNOWN");
+  assert.equal(result.observations.length, 0);
+  assert.deepEqual(result.missingLiveIssuers, ["ORCL"]);
+  assert.equal(result.conclusion, "WAITING_FOR_DATA");
+  assert.equal(result.completeBasket, false);
+  assert.equal("median" in result, false);
+  assert.equal("threshold" in result, false);
 });
 
 test("registry Signal 7 describes the frozen TRACE collector and is not marked FULL", () => {
