@@ -54,8 +54,17 @@ function freshChecked(snapshot: Snapshot, ids: number[], at = NOW) {
 
 test("VERIFIED current manual evidence merges on snapshot refresh", () => {
   const snapshot = copyForwardSnapshot(cloneSnapshot(), NOW);
-  const result = mergeVerifiedManualEvidence(snapshot, [manualEntry()], NOW);
-  const updated = signal(snapshot, 9);
+  const result = mergeVerifiedManualEvidence(
+    snapshot,
+    [
+      manualEntry({
+        signalId: 6,
+        signalName: "Broad credit",
+      }),
+    ],
+    NOW,
+  );
+  const updated = signal(snapshot, 6);
 
   assert.equal(result.applied, 1);
   assert.equal(result.awaiting_verification, 0);

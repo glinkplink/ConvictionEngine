@@ -13,6 +13,16 @@ export const SIGNAL_9_COVERED_ISSUERS = [
 
 export type Signal9CoveredIssuer = typeof SIGNAL_9_COVERED_ISSUERS[number];
 
+const SIGNAL_9_SEC_CIK: Record<Signal9CoveredIssuer, string> = {
+  ORCL: "1341439",
+  CRWV: "1769628",
+  APLD: "1144879",
+  NBIS: "1513845",
+  IREN: "1878848",
+  EQIX: "1101239",
+  DLR: "1297996",
+};
+
 export type WarehouseIssuerCoverage = {
   ticker: string;
   sourceUrl: string;
@@ -34,13 +44,51 @@ export type Signal9Evaluation = {
   skipReason?: string;
 };
 
-function validUrl(value: string) {
+type Signal9ReviewIssue =
+  | "missing_review"
+  | "blank_row"
+  | "unknown_issuer"
+  | "duplicate_issuer"
+  | "invalid_url"
+  | "unapproved_source"
+  | "duplicate_source";
+
+type Signal9SourceValidation =
+  | { valid: true; sourceUrl: string; identity: string }
+  | { valid: false; issue: Extract<Signal9ReviewIssue, "invalid_url" | "unapproved_source"> };
+
+function validateIssuerSource(ticker: Signal9CoveredIssuer, value: string): Signal9SourceValidation {
+  const sourceUrl = value.trim();
+  if (!sourceUrl) return { valid: false, issue: "invalid_url" };
+  let url: URL;
   try {
-    const url = new URL(value);
-    return url.protocol === "http:" || url.protocol === "https:";
+    url = new URL(sourceUrl);
   } catch {
-    return false;
+    return { valid: false, issue: "invalid_url" };
   }
+
+  // Current intake supports the primary-source path we can bind without inference:
+  // an HTTPS SEC EDGAR archive document filed under the covered issuer's CIK.
+  // Official issuer/lender domains can be added later only with an explicit audited
+  // issuer/domain contract; arbitrary HTTP(S) pages never qualify by syntax alone.
+  if (
+    url.protocol !== "https:"
+    || url.hostname.toLowerCase() !== "www.sec.gov"
+    || url.username
+    || url.password
+    || url.port
+    || url.search
+    || url.hash
+  ) {
+    return { valid: false, issue: "unapproved_source" };
+  }
+  const match = url.pathname.match(
+    /^\/Archives\/edgar\/data\/0*(\d+)\/\d{18}\/[^/]+\.(?:htm|html|txt|xml|pdf)$/i,
+  );
+  if (!match || match[1] !== SIGNAL_9_SEC_CIK[ticker]) {
+    return { valid: false, issue: "unapproved_source" };
+  }
+  return { valid: true, sourceUrl, identity: url.href };
 }
 
 function normalizeTicker(value: string) {
@@ -48,15 +96,65 @@ function normalizeTicker(value: string) {
 }
 
 export function issuerCoverageComplete(review: WarehouseRevolverReview | null | undefined) {
-  if (!review || !Array.isArray(review.issuers)) return { complete: false, missing: [...SIGNAL_9_COVERED_ISSUERS] };
+  if (!review || !Array.isArray(review.issuers)) {
+    return {
+      complete: false,
+      missing: [...SIGNAL_9_COVERED_ISSUERS],
+      covered: new Map<string, string>(),
+      validIssuers: [] as WarehouseIssuerCoverage[],
+      issues: ["missing_review"] as Signal9ReviewIssue[],
+    };
+  }
   const covered = new Map<string, string>();
+  const validIssuers: WarehouseIssuerCoverage[] = [];
+  const issues: Signal9ReviewIssue[] = [];
+  const sourceIdentities = new Set<string>();
   for (const item of review.issuers) {
     const ticker = normalizeTicker(item.ticker ?? "");
-    if (!ticker || !validUrl(item.sourceUrl ?? "")) continue;
-    covered.set(ticker, item.sourceUrl);
+    const sourceUrl = (item.sourceUrl ?? "").trim();
+    if (!ticker || !sourceUrl) {
+      issues.push("blank_row");
+      continue;
+    }
+    if (!SIGNAL_9_COVERED_ISSUERS.includes(ticker as Signal9CoveredIssuer)) {
+      issues.push("unknown_issuer");
+      continue;
+    }
+    if (covered.has(ticker)) {
+      issues.push("duplicate_issuer");
+      continue;
+    }
+    let candidateIdentity: string | undefined;
+    try {
+      candidateIdentity = new URL(sourceUrl).href;
+    } catch {
+      // The source validator below reports the malformed URL.
+    }
+    if (candidateIdentity && sourceIdentities.has(candidateIdentity)) {
+      issues.push("duplicate_source");
+      continue;
+    }
+    const source = validateIssuerSource(ticker as Signal9CoveredIssuer, sourceUrl);
+    if (!source.valid) {
+      issues.push(source.issue);
+      continue;
+    }
+    if (sourceIdentities.has(source.identity)) {
+      issues.push("duplicate_source");
+      continue;
+    }
+    sourceIdentities.add(source.identity);
+    covered.set(ticker, source.sourceUrl);
+    validIssuers.push({ ticker, sourceUrl: source.sourceUrl });
   }
   const missing = SIGNAL_9_COVERED_ISSUERS.filter((ticker) => !covered.has(ticker));
-  return { complete: missing.length === 0, missing, covered };
+  return {
+    complete: missing.length === 0 && issues.length === 0 && review.issuers.length === SIGNAL_9_COVERED_ISSUERS.length,
+    missing,
+    covered,
+    validIssuers,
+    issues,
+  };
 }
 
 export function evaluateSignal9(input: {
@@ -78,6 +176,20 @@ export function evaluateSignal9(input: {
   const coverageCheck = issuerCoverageComplete(review);
   const needsFullCoverage = conclusion === "NO_EVENT";
 
+  if (coverageCheck.issues.length > 0) {
+    return {
+      completeness: draft ? "DRAFT" : "MALFORMED",
+      missingIssuers: coverageCheck.missing,
+      coverage: "PARTIAL",
+      status: "UNKNOWN",
+      conclusion: "UNCLEAR",
+      supportingFact: "Signal 9 issuer rows require unique covered issuers and issuer-bound SEC EDGAR filing or exhibit URLs.",
+      currentValue: supportingFact.trim() || "Warehouse / revolver review malformed",
+      applyToSnapshot: false,
+      skipReason: "malformed source coverage",
+    };
+  }
+
   if (needsFullCoverage && !coverageCheck.complete) {
     const missingText = coverageCheck.missing.join(", ");
     return {
@@ -93,31 +205,17 @@ export function evaluateSignal9(input: {
     };
   }
 
-  if (!review || !Array.isArray(review.issuers)) {
-    if (needsFullCoverage) {
-      return {
-        completeness: "MALFORMED",
-        missingIssuers: [...SIGNAL_9_COVERED_ISSUERS],
-        coverage: "PARTIAL",
-        status: "UNKNOWN",
-        conclusion: "UNCLEAR",
-        supportingFact: "Signal 9 NO_EVENT requires a structured seven-issuer warehouse/revolver review.",
-        currentValue: supportingFact.trim() || "Warehouse / revolver review missing",
-        applyToSnapshot: false,
-        skipReason: "malformed",
-      };
-    }
-  } else if (review.issuers.some((item) => item.ticker && !validUrl(item.sourceUrl ?? ""))) {
+  if (coverageCheck.validIssuers.length === 0) {
     return {
-      completeness: "MALFORMED",
+      completeness: draft ? "DRAFT" : "INCOMPLETE",
       missingIssuers: coverageCheck.missing,
       coverage: "PARTIAL",
       status: "UNKNOWN",
       conclusion: "UNCLEAR",
-      supportingFact: "Warehouse / revolver issuer entries require a valid filing or credit-exhibit source URL.",
-      currentValue: supportingFact.trim() || "Warehouse / revolver review malformed",
+      supportingFact: "Signal 9 requires at least one structured covered-issuer primary source.",
+      currentValue: supportingFact.trim() || "Warehouse / revolver review missing",
       applyToSnapshot: false,
-      skipReason: "malformed",
+      skipReason: draft ? "awaiting verification" : "missing issuer source",
     };
   }
 
@@ -156,9 +254,134 @@ export function evaluateSignal9(input: {
     conclusion,
     supportingFact: supporting,
     currentValue: fact,
-    applyToSnapshot: !draft && !stale,
-    skipReason: draft ? "awaiting verification" : stale ? "stale" : undefined,
+    applyToSnapshot: !draft && !stale && conclusion !== "UNCLEAR" && coverageCheck.validIssuers.length > 0,
+    skipReason: draft
+      ? "awaiting verification"
+      : stale
+        ? "stale"
+        : conclusion === "UNCLEAR"
+          ? "unclear"
+          : undefined,
   };
+}
+
+export type Signal9ReviewIntakeInput = {
+  issuers?: WarehouseIssuerCoverage[];
+  observationDate: string;
+  checkedDate: string;
+  reviewDate: string;
+  conclusion: ManualEvidenceEntry["conclusion"];
+  supportingFact: string;
+  verificationStatus: ManualEvidenceEntry["verificationStatus"];
+  evidenceStatus?: ManualEvidenceEntry["evidenceStatus"];
+  notes?: string;
+  sourceUrl?: string;
+  id?: string;
+};
+
+export type Signal9ReviewIntakeResult =
+  | {
+      accepted: true;
+      entry: ManualEvidenceEntry;
+      evaluation: Signal9Evaluation;
+    }
+  | {
+      accepted: false;
+      reason:
+        | "missing_issuer"
+        | "missing_source"
+        | "blank_row"
+        | "unknown_issuer"
+        | "duplicate_issuer"
+        | "invalid_url"
+        | "unapproved_source"
+        | "duplicate_source";
+      missingIssuers: string[];
+      evaluation: Signal9Evaluation;
+    };
+
+export function warehouseReviewFromIssuerUrls(
+  urls: Partial<Record<Signal9CoveredIssuer, string>>,
+): WarehouseRevolverReview {
+  return {
+    issuers: SIGNAL_9_COVERED_ISSUERS
+      .map((ticker) => ({ ticker, sourceUrl: (urls[ticker] ?? "").trim() }))
+      .filter((item) => item.sourceUrl !== ""),
+  };
+}
+
+function normalizeIntakeIssuers(issuers: WarehouseIssuerCoverage[] | undefined): WarehouseIssuerCoverage[] {
+  if (!Array.isArray(issuers)) return [];
+  return issuers.map((item) => ({
+    ticker: (item?.ticker ?? "").trim().toUpperCase(),
+    sourceUrl: (item?.sourceUrl ?? "").trim(),
+  }));
+}
+
+export function acceptSignal9ReviewIntake(input: Signal9ReviewIntakeInput): Signal9ReviewIntakeResult {
+  const review: WarehouseRevolverReview = { issuers: normalizeIntakeIssuers(input.issuers) };
+  const evaluation = evaluateSignal9({
+    review,
+    conclusion: input.conclusion,
+    supportingFact: input.supportingFact,
+    verificationStatus: input.verificationStatus,
+    evidenceStatus: input.evidenceStatus ?? "CURRENT",
+  });
+  const coverageCheck = issuerCoverageComplete(review);
+  const issue = coverageCheck.issues[0];
+  if (issue) {
+    return {
+      accepted: false,
+      reason: issue === "missing_review" ? "missing_source" : issue,
+      missingIssuers: evaluation.missingIssuers,
+      evaluation: { ...evaluation, applyToSnapshot: false },
+    };
+  }
+
+  if (coverageCheck.validIssuers.length === 0) {
+    return {
+      accepted: false,
+      reason: input.conclusion === "NO_EVENT" ? "missing_issuer" : "missing_source",
+      missingIssuers: evaluation.missingIssuers,
+      evaluation: { ...evaluation, applyToSnapshot: false },
+    };
+  }
+
+  if (input.conclusion === "NO_EVENT" && !coverageCheck.complete) {
+    return {
+      accepted: false,
+      reason: "missing_issuer",
+      missingIssuers: evaluation.missingIssuers,
+      evaluation: { ...evaluation, applyToSnapshot: false },
+    };
+  }
+
+  return {
+    accepted: true,
+    entry: toSignal9ManualEntry(review, {
+      observationDate: input.observationDate,
+      checkedDate: input.checkedDate,
+      reviewDate: input.reviewDate,
+      conclusion: input.conclusion,
+      supportingFact: input.supportingFact,
+      verificationStatus: input.verificationStatus,
+      evidenceStatus: input.evidenceStatus ?? "CURRENT",
+      evaluation,
+      id: input.id,
+      notes: input.notes,
+    }),
+    evaluation,
+  };
+}
+
+export function signal9PrimarySourceUrl(
+  review: WarehouseRevolverReview | null | undefined,
+): string | undefined {
+  const coverage = issuerCoverageComplete(review);
+  if (coverage.issues.length > 0) return undefined;
+  return SIGNAL_9_COVERED_ISSUERS
+    .map((ticker) => coverage.covered.get(ticker))
+    .find((sourceUrl) => sourceUrl !== undefined);
 }
 
 export function toSignal9ManualEntry(
@@ -172,14 +395,11 @@ export function toSignal9ManualEntry(
     verificationStatus: ManualEvidenceEntry["verificationStatus"];
     evidenceStatus: ManualEvidenceEntry["evidenceStatus"];
     evaluation: Signal9Evaluation;
-    sourceUrl?: string;
     id?: string;
     notes?: string;
   },
 ): ManualEvidenceEntry {
-  const primaryUrl = meta.sourceUrl
-    ?? review.issuers.find((item) => validUrl(item.sourceUrl))?.sourceUrl
-    ?? "";
+  const primaryUrl = signal9PrimarySourceUrl(review) ?? "";
   return {
     id: meta.id ?? "signal-9-warehouse",
     signalId: 9,

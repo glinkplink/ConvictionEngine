@@ -12,7 +12,7 @@ import {
   equityStructureBreakPresent,
   evaluateSignal1,
 } from "./runnable-leverage.ts";
-import { evaluateSignal9 } from "./warehouse-revolver.ts";
+import { evaluateSignal9, signal9PrimarySourceUrl } from "./warehouse-revolver.ts";
 
 export type ManualEvidenceMergeResult = {
   applied: number;
@@ -206,10 +206,15 @@ export function mergeVerifiedManualEvidence(
         skip(result, entry, now, evaluation.skipReason ?? "incomplete");
         continue;
       }
+      const primarySourceUrl = signal9PrimarySourceUrl(entry.warehouseReview);
+      if (!primarySourceUrl || entry.sourceUrl.trim() !== primarySourceUrl) {
+        skip(result, entry, now, "mismatched Signal 9 primary source");
+        continue;
+      }
       target.current_value = evaluation.currentValue;
       target.explanation = evaluation.supportingFact;
       target.source = `${entry.signalName} · human verified`;
-      target.source_url = entry.sourceUrl;
+      target.source_url = primarySourceUrl;
       target.status = evaluation.status;
       target.state_vote = entry.conclusion === "THRESHOLD_MET"
         ? "Human-verified threshold"
