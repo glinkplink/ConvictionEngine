@@ -64,10 +64,10 @@ Two PRs. **P1-1** is code; **P1-2** is the first live review that proves the gat
 
 Three PRs. **P2-1** and **P2-2** can proceed in parallel; **P2-3** depends on both plus P0-3.
 
-### PR P2-1 — DTCC one-year Treasury-fails fact
+### ~~PR P2-1 — DTCC one-year Treasury-fails fact~~ ✅ merged ([#36](https://github.com/glinkplink/ConvictionEngine/pull/36))
 
-- [ ] Add a DTCC Treasury-fails adapter for the public CSV and retain raw date, Treasury value, source URL, release/availability time when available, and check time. [DTCC Treasury fails](https://www.dtcc.com/charts/daily-total-us-treasury-trade-fails?s=09)
-- [ ] Calculate only the supported Canon fact from that source: five-day Treasury fails versus its one-year median.
+- [x] Add a DTCC Treasury-fails adapter for the public CSV and retain raw date, Treasury value, source URL, release/availability time when available, and check time. [DTCC Treasury fails](https://www.dtcc.com/charts/daily-total-us-treasury-trade-fails?s=09)
+- [x] Calculate only the supported Canon fact from that source: five-day Treasury fails versus its one-year median.
 
 ### PR P2-2 — Three-year fails source decision
 
