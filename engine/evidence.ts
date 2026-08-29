@@ -64,22 +64,24 @@ export function expiresAt(observedAt: string, cadence: string) {
 
 // DTCC/FICC does not document a daily publication clock. Canon lag is
 // "same day to T+1". A 2014 NY Fed note describes business-day morning
-// publication of the prior day's fails; that is not treated as an hour.
-// Convention: the last valid settlement observation remains usable through
-// the next US settlement/business day after that observation, until Eastern
-// midnight ending that day, plus this HTTP/CDN grace. This is not an
-// equity-market close and does not invent a 7:00 a.m. clock.
+// publication of the prior day's fails; that is not treated as a published hour.
+// Convention: expire at the next expected publication of the subsequent
+// settlement — T+1 US settlement/business day after the next settlement
+// following observedDay — at Eastern business morning (09:00) plus this
+// HTTP/CDN grace. Last-Modified is timeline evidence, not the expiry clock.
 export const DTCC_PUBLICATION_GRACE_MS = 90 * 60 * 1_000;
+const DTCC_PUBLICATION_HOUR_ET = 9;
 
 export function dtccTreasuryFailsExpiresAt(observedAt: string, releasedAt: string): string {
   const observed = new Date(observedAt);
   const released = new Date(releasedAt);
   if (Number.isNaN(observed.getTime()) || Number.isNaN(released.getTime())) return "";
   const observedDay = new Date(dateAtUtc(observed.getUTCFullYear(), observed.getUTCMonth(), observed.getUTCDate()));
-  const nextPublicationDay = nextUsSettlementBusinessDate(observedDay);
-  const dayAfter = new Date(nextPublicationDay);
-  dayAfter.setUTCDate(dayAfter.getUTCDate() + 1);
-  return new Date(easternTimeAt(dayAfter, 0).getTime() + DTCC_PUBLICATION_GRACE_MS).toISOString();
+  const nextSettlement = nextUsSettlementBusinessDate(observedDay);
+  const publicationDay = nextUsSettlementBusinessDate(nextSettlement);
+  return new Date(
+    easternTimeAt(publicationDay, DTCC_PUBLICATION_HOUR_ET).getTime() + DTCC_PUBLICATION_GRACE_MS,
+  ).toISOString();
 }
 
 export function observationInstant(date: string) {
@@ -198,6 +200,22 @@ function nextUsSettlementBusinessDate(date: Date) {
     next.setUTCDate(next.getUTCDate() + 1);
   }
   return next;
+}
+
+function utcDateOnly(date: Date) {
+  return `${String(date.getUTCFullYear()).padStart(4, "0")}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
+}
+
+export function firstUsSettlementSessionOnOrAfter(isoDate: string): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(dateAtUtc(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  if (date.getUTCDay() !== 0 && date.getUTCDay() !== 6 && !isUsSettlementHoliday(date)) return isoDate;
+  return utcDateOnly(nextUsSettlementBusinessDate(date));
 }
 
 function observedFixedHoliday(year: number, month: number, day: number) {

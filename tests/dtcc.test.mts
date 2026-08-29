@@ -8,7 +8,7 @@ import {
   rejectFutureDtccRows,
   validateDtccResponse,
 } from "../collectors/dtcc.ts";
-import { dtccTreasuryFailsExpiresAt, expiresAt } from "../engine/evidence.ts";
+import { dtccTreasuryFailsExpiresAt, expiresAt, firstUsSettlementSessionOnOrAfter } from "../engine/evidence.ts";
 import {
   qualifiesTreasuryFailsOneYear,
   treasuryFailsFiveDayAverage,
@@ -24,6 +24,23 @@ const SAMPLE_CSV = `Date,Treasury Fails Amount,Agency Fails Amount
 01/08/2025,14000000000.00,5400000000.00
 TRAILER,5,,,,,
 `;
+
+function weekdayTreasuryCsv(firstDate: string, lastDate: string, value: number) {
+  const lines = ["Date,Treasury Fails Amount,Agency Fails Amount"];
+  let count = 0;
+  for (let instant = Date.parse(`${firstDate}T00:00:00.000Z`); instant <= Date.parse(`${lastDate}T00:00:00.000Z`); instant += 86_400_000) {
+    const date = new Date(instant);
+    if (date.getUTCDay() === 0 || date.getUTCDay() === 6) continue;
+    const iso = date.toISOString().slice(0, 10);
+    const month = Number(iso.slice(5, 7));
+    const day = Number(iso.slice(8, 10));
+    const year = iso.slice(0, 4);
+    lines.push(`${month}/${day}/${year},${value.toFixed(2)},0.00`);
+    count += 1;
+  }
+  lines.push(`TRAILER,${count},,,,,`);
+  return `${lines.join("\n")}\n`;
+}
 
 function historyFromValues(values: number[], start = "2025-01-02") {
   const startMs = Date.parse(`${start}T00:00:00.000Z`);
@@ -273,6 +290,20 @@ test("a structurally valid five-row DTCC CSV leaves the combined one-year compar
   assert.match(result.detail, /trailing one-year/i);
 });
 
+test("a Labor Day-gapped official one-year DTCC file remains available for the trailing median", () => {
+  assert.equal(firstUsSettlementSessionOnOrAfter("2025-09-01"), "2025-09-02");
+  const csv = weekdayTreasuryCsv("2025-09-02", "2026-09-01", 10_000_000_000);
+  const history = parseDtccTreasuryFailsCsv(csv, "2026-09-01T21:00:00.000Z");
+  assert.equal(history[0]!.date, "2025-09-02");
+  assert.equal(history.at(-1)!.date, "2026-09-01");
+  assert.equal(history.some((row) => row.date === "2025-09-01"), false);
+  const result = qualifiesTreasuryFailsOneYear(history);
+  assert.equal(result.available, true);
+  const median = treasuryFailsOneYearMedian(history);
+  assert.equal(Number.isFinite(median), true);
+  assert.notEqual(median, null);
+});
+
 test("qualifiesTreasuryFailsOneYear compares latest 5-day avg to 3× 12-month daily median on ~1y product history", () => {
   const calm = qualifiesTreasuryFailsOneYear(oneYearProductHistory(10_000_000_000, 10_000_000_000));
   assert.equal(calm.available, true);
@@ -415,23 +446,24 @@ function dtccComponent(overrides: Partial<FundingComponentObservation> = {}): Fu
   };
 }
 
-test("a weekday DTCC observation stays valid through the next settlement publication day, then goes stale after grace", () => {
+test("a weekday DTCC observation stays valid through the subsequent settlement's morning publication, then goes stale after grace", () => {
   const observedAt = "2026-08-26T00:00:00.000Z";
   const releasedAt = "2026-08-26T21:00:00.000Z";
   const expiresAtDedicated = dtccTreasuryFailsExpiresAt(observedAt, releasedAt);
-  assert.equal(expiresAtDedicated, "2026-08-28T05:30:00.000Z");
+  assert.equal(expiresAtDedicated, "2026-08-28T14:30:00.000Z");
   assert.ok(Date.parse(expiresAtDedicated) < Date.parse(expiresAt(observedAt, "Daily")));
 
   const component = dtccComponent({ expires_at: expiresAt(observedAt, "Daily") });
   assert.equal(evaluateFundingComponentStatus(component, "2026-08-27T20:00:00.000Z"), "VALID");
-  assert.equal(evaluateFundingComponentStatus(component, "2026-08-28T05:30:00.000Z"), "VALID");
-  assert.equal(evaluateFundingComponentStatus(component, "2026-08-28T05:30:00.001Z"), "STALE");
+  assert.equal(evaluateFundingComponentStatus(component, "2026-08-28T13:00:00.000Z"), "VALID");
+  assert.equal(evaluateFundingComponentStatus(component, "2026-08-28T14:30:00.000Z"), "VALID");
+  assert.equal(evaluateFundingComponentStatus(component, "2026-08-28T14:30:00.001Z"), "STALE");
 });
 
-test("a Friday DTCC observation stays valid across a normal weekend until the Monday publication window", () => {
+test("a Friday DTCC observation stays valid across a normal weekend until Tuesday morning publication of the subsequent Monday settlement", () => {
   const observedAt = "2026-08-21T00:00:00.000Z";
   const releasedAt = "2026-08-21T21:00:00.000Z";
-  assert.equal(dtccTreasuryFailsExpiresAt(observedAt, releasedAt), "2026-08-25T05:30:00.000Z");
+  assert.equal(dtccTreasuryFailsExpiresAt(observedAt, releasedAt), "2026-08-25T14:30:00.000Z");
 
   const component = dtccComponent({
     observed_at: observedAt,
@@ -441,14 +473,16 @@ test("a Friday DTCC observation stays valid across a normal weekend until the Mo
   });
   assert.equal(evaluateFundingComponentStatus(component, "2026-08-22T18:00:00.000Z"), "VALID");
   assert.equal(evaluateFundingComponentStatus(component, "2026-08-23T18:00:00.000Z"), "VALID");
+  assert.equal(evaluateFundingComponentStatus(component, "2026-08-24T13:00:00.000Z"), "VALID");
   assert.equal(evaluateFundingComponentStatus(component, "2026-08-24T20:00:00.000Z"), "VALID");
-  assert.equal(evaluateFundingComponentStatus(component, "2026-08-25T05:30:00.001Z"), "STALE");
+  assert.equal(evaluateFundingComponentStatus(component, "2026-08-25T14:30:00.000Z"), "VALID");
+  assert.equal(evaluateFundingComponentStatus(component, "2026-08-25T14:30:00.001Z"), "STALE");
 });
 
-test("a DTCC observation before a settlement holiday does not go stale before the next business publication", () => {
+test("a DTCC observation before a settlement holiday does not go stale before the next business morning after the gap", () => {
   const laborDayFriday = "2026-09-04T00:00:00.000Z";
   const laborDayFridayRelease = "2026-09-04T21:00:00.000Z";
-  assert.equal(dtccTreasuryFailsExpiresAt(laborDayFriday, laborDayFridayRelease), "2026-09-09T05:30:00.000Z");
+  assert.equal(dtccTreasuryFailsExpiresAt(laborDayFriday, laborDayFridayRelease), "2026-09-09T14:30:00.000Z");
 
   const laborDayComponent = dtccComponent({
     observed_at: laborDayFriday,
@@ -457,12 +491,14 @@ test("a DTCC observation before a settlement holiday does not go stale before th
     expires_at: expiresAt(laborDayFriday, "Daily"),
   });
   assert.equal(evaluateFundingComponentStatus(laborDayComponent, "2026-09-07T20:00:00.000Z"), "VALID");
+  assert.equal(evaluateFundingComponentStatus(laborDayComponent, "2026-09-08T13:00:00.000Z"), "VALID");
   assert.equal(evaluateFundingComponentStatus(laborDayComponent, "2026-09-08T20:00:00.000Z"), "VALID");
-  assert.equal(evaluateFundingComponentStatus(laborDayComponent, "2026-09-09T05:30:00.001Z"), "STALE");
+  assert.equal(evaluateFundingComponentStatus(laborDayComponent, "2026-09-09T14:30:00.000Z"), "VALID");
+  assert.equal(evaluateFundingComponentStatus(laborDayComponent, "2026-09-09T14:30:00.001Z"), "STALE");
 
   const goodFridayThursday = "2026-04-02T00:00:00.000Z";
   const goodFridayRelease = "2026-04-02T21:00:00.000Z";
-  assert.equal(dtccTreasuryFailsExpiresAt(goodFridayThursday, goodFridayRelease), "2026-04-07T05:30:00.000Z");
+  assert.equal(dtccTreasuryFailsExpiresAt(goodFridayThursday, goodFridayRelease), "2026-04-07T14:30:00.000Z");
   const goodFridayComponent = dtccComponent({
     observed_at: goodFridayThursday,
     checked_at: goodFridayRelease,
@@ -471,4 +507,24 @@ test("a DTCC observation before a settlement holiday does not go stale before th
   });
   assert.equal(evaluateFundingComponentStatus(goodFridayComponent, "2026-04-03T20:00:00.000Z"), "VALID");
   assert.equal(evaluateFundingComponentStatus(goodFridayComponent, "2026-04-04T18:00:00.000Z"), "VALID");
+  assert.equal(evaluateFundingComponentStatus(goodFridayComponent, "2026-04-06T13:00:00.000Z"), "VALID");
+});
+
+test("a Thursday DTCC observation stays valid through Monday morning publication of the subsequent Friday settlement", () => {
+  const observedAt = "2026-08-27T00:00:00.000Z";
+  const releasedAt = "2026-08-28T01:47:23.000Z";
+  const dedicated = dtccTreasuryFailsExpiresAt(observedAt, releasedAt);
+  assert.equal(dedicated, "2026-08-31T14:30:00.000Z");
+  assert.ok(Date.parse(dedicated) > Date.parse(expiresAt(observedAt, "Daily")));
+
+  const component = dtccComponent({
+    observed_at: observedAt,
+    checked_at: releasedAt,
+    released_at: releasedAt,
+    expires_at: expiresAt(observedAt, "Daily"),
+  });
+  assert.equal(evaluateFundingComponentStatus(component, "2026-08-29T16:00:00.000Z"), "VALID");
+  assert.equal(evaluateFundingComponentStatus(component, "2026-08-31T13:00:00.000Z"), "VALID");
+  assert.equal(evaluateFundingComponentStatus(component, "2026-08-31T14:30:00.000Z"), "VALID");
+  assert.equal(evaluateFundingComponentStatus(component, "2026-08-31T14:30:00.001Z"), "STALE");
 });

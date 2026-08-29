@@ -789,7 +789,7 @@ test("a stale retained DTCC component is not passed into evaluateFundingGate as 
     }),
   });
 
-  const laterNow = "2026-08-28T12:00:00.000Z";
+  const laterNow = "2026-08-28T15:00:00.000Z";
   assert.ok(Date.parse(laterNow) < Date.parse(expiresAt("2026-08-26T00:00:00.000Z", "Daily")));
   const second = copyForwardSnapshot(first, laterNow);
   await refreshFastFundingSignals(second, {
