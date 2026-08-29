@@ -4,7 +4,7 @@ import { FRED_TGCR_SERIES, refreshFastFundingSignals } from "../collectors/fast-
 import { DTCC_TREASURY_FAILS_URL, fetchDtccTreasuryFails } from "../collectors/dtcc.ts";
 import { fetchFredSeries, type FredSeries } from "../collectors/fred.ts";
 import { SIGNAL_3_CADENCE, seedSnapshot } from "../data/canonical.ts";
-import { assertUpdatedEvidenceTimelines, evaluateH10ObservationStatus, evidenceCanConfirmGate, h10Timing, isFutureObservation, observationInstant, rejectFutureObservations } from "../engine/evidence.ts";
+import { assertUpdatedEvidenceTimelines, dtccTreasuryFailsExpiresAt, evaluateH10ObservationStatus, evidenceCanConfirmGate, expiresAt, h10Timing, isFutureObservation, observationInstant, rejectFutureObservations } from "../engine/evidence.ts";
 import { copyForwardSnapshot } from "../engine/snapshot.ts";
 import {
   evaluateFundingGate,
@@ -762,4 +762,90 @@ test("Signal 3 incomplete refresh restamps a poisoned parent check without inven
   assert.equal(signal.checked_at, now);
   assert.equal(signal.retrieved_at, now);
   assert.doesNotThrow(() => assertUpdatedEvidenceTimelines(next, refreshed.updatedSignals));
+});
+
+function hotDtccHistory(now: string) {
+  const history = dtccHistory(now);
+  for (let index = 1; index <= 5; index += 1) history[history.length - index]!.value = 100_000_000_000;
+  return history;
+}
+
+test("a stale retained DTCC component is not passed into evaluateFundingGate as usable Treasury-fails history", async () => {
+  const firstNow = "2026-08-26T21:00:00.000Z";
+  const first = copyForwardSnapshot(structuredClone(seedSnapshot), firstNow);
+  const hotHistory = hotDtccHistory(firstNow);
+  assert.equal(qualifiesTreasuryFailsOneYear(hotHistory).available, true);
+
+  await refreshFastFundingSignals(first, {
+    ...fundingCollectorDependencies(firstNow),
+    fetchDtccTreasuryFails: async () => ({
+      value: 100_000_000_000,
+      observedAt: "2026-08-26T00:00:00.000Z",
+      checkedAt: firstNow,
+      releasedAt: firstNow,
+      sourceUrl: DTCC_TREASURY_FAILS_URL,
+      history: hotHistory,
+      units: "USD",
+    }),
+  });
+
+  const laterNow = "2026-08-28T12:00:00.000Z";
+  assert.ok(Date.parse(laterNow) < Date.parse(expiresAt("2026-08-26T00:00:00.000Z", "Daily")));
+  const second = copyForwardSnapshot(first, laterNow);
+  await refreshFastFundingSignals(second, {
+    ...fundingCollectorDependencies(laterNow),
+    fetchDtccTreasuryFails: async () => { throw new Error("DTCC unavailable"); },
+  });
+  const signal = second.signals.find((item) => item.signal_id === 3)!;
+  const dtccComponent = signal.funding_components?.find((component) => component.id === "treasury_fails_one_year");
+  const dtccStatus = evaluateFundingComponentStatus(dtccComponent!, laterNow);
+  const retainedHistory = dtccComponent?.payload.kind === "DTCC_TREASURY_FAILS" ? dtccComponent.payload.history : [];
+
+  assert.equal(dtccStatus, "STALE");
+  assert.equal(qualifiesTreasuryFailsOneYear(retainedHistory).available, true);
+  assert.equal(fundingInput({ treasuryFails: retainedHistory }).facts.find((fact) => fact.id === "treasury_fails")!.available, true);
+  assert.equal(signal.coverage, "PARTIAL");
+  assert.notEqual(signal.status, "CLEAR");
+  assert.match(signal.explanation, /DTCC fails and dealer\/prime evidence remain incomplete/i);
+  assert.doesNotMatch(signal.explanation, /DTCC one-year components are valid/i);
+  assert.doesNotMatch(signal.explanation, /3× 12-month daily median/i);
+});
+
+test("a newly refreshed valid DTCC component replaces the older retained component", async () => {
+  const firstNow = "2026-08-26T21:00:00.000Z";
+  const first = copyForwardSnapshot(structuredClone(seedSnapshot), firstNow);
+  await refreshFastFundingSignals(first, fundingCollectorDependencies(firstNow));
+  const firstDtcc = first.signals.find((item) => item.signal_id === 3)!
+    .funding_components?.find((component) => component.id === "treasury_fails_one_year");
+
+  const secondNow = "2026-08-27T21:00:00.000Z";
+  const second = copyForwardSnapshot(first, secondNow);
+  await refreshFastFundingSignals(second, fundingCollectorDependencies(secondNow));
+  const secondDtcc = second.signals.find((item) => item.signal_id === 3)!
+    .funding_components?.find((component) => component.id === "treasury_fails_one_year");
+
+  assert.equal(firstDtcc?.observed_at, "2026-08-26T00:00:00.000Z");
+  assert.equal(secondDtcc?.observed_at, "2026-08-27T00:00:00.000Z");
+  assert.equal(secondDtcc?.released_at, secondNow);
+  assert.equal(secondDtcc?.expires_at, dtccTreasuryFailsExpiresAt(secondDtcc!.observed_at, secondDtcc!.released_at!));
+  assert.notEqual(secondDtcc?.expires_at, expiresAt(secondDtcc!.observed_at, "Daily"));
+  assert.equal(evaluateFundingComponentStatus(secondDtcc!, secondNow), "VALID");
+});
+
+test("DTCC component impossible timelines still fail closed", () => {
+  const now = "2026-08-26T21:00:00.000Z";
+  assert.equal(evaluateFundingComponentStatus(componentFixture({
+    id: "treasury_fails_one_year",
+    observed_at: "2026-08-26T00:00:00.000Z",
+    released_at: "2026-08-25T21:00:00.000Z",
+    checked_at: now,
+    expires_at: dtccTreasuryFailsExpiresAt("2026-08-26T00:00:00.000Z", now),
+  }), now), "UNKNOWN");
+  assert.equal(evaluateFundingComponentStatus(componentFixture({
+    id: "treasury_fails_one_year",
+    observed_at: "2026-08-26T00:00:00.000Z",
+    released_at: "2026-08-26T22:00:00.000Z",
+    checked_at: now,
+    expires_at: dtccTreasuryFailsExpiresAt("2026-08-26T00:00:00.000Z", now),
+  }), now), "UNKNOWN");
 });

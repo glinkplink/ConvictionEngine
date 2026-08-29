@@ -1,4 +1,4 @@
-import type { DatedValue, ObservationStatus } from "./evidence.ts";
+import { dtccTreasuryFailsExpiresAt, type DatedValue, type ObservationStatus } from "./evidence.ts";
 
 export type FundingComponentId =
   | "sofr"
@@ -85,11 +85,18 @@ export function evaluateFundingComponentStatus(component: FundingComponentObserv
   const observed = time(component.observed_at);
   const checked = time(component.checked_at);
   const released = component.released_at ? time(component.released_at) : null;
-  const expires = time(component.expires_at);
   const asOf = time(now);
-  if (![observed, checked, expires, asOf].every(Number.isFinite)) return "UNKNOWN";
-  if (observed > checked || checked > asOf || expires < observed) return "UNKNOWN";
+  if (![observed, checked, asOf].every(Number.isFinite)) return "UNKNOWN";
+  if (observed > checked || checked > asOf) return "UNKNOWN";
   if (released !== null && (!Number.isFinite(released) || observed > released || released > checked)) return "UNKNOWN";
+  if (component.id === "treasury_fails_one_year") {
+    if (!component.released_at || released === null) return "UNKNOWN";
+    const expires = time(dtccTreasuryFailsExpiresAt(component.observed_at, component.released_at));
+    if (!Number.isFinite(expires) || expires < observed) return "UNKNOWN";
+    return asOf > expires ? "STALE" : "VALID";
+  }
+  const expires = time(component.expires_at);
+  if (!Number.isFinite(expires) || expires < observed) return "UNKNOWN";
   return asOf > expires ? "STALE" : "VALID";
 }
 

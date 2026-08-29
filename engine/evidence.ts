@@ -62,6 +62,26 @@ export function expiresAt(observedAt: string, cadence: string) {
   return new Date(new Date(observedAt).getTime() + hours * 3_600_000).toISOString();
 }
 
+// DTCC/FICC does not document a daily publication clock. Canon lag is
+// "same day to T+1". A 2014 NY Fed note describes business-day morning
+// publication of the prior day's fails; that is not treated as an hour.
+// Convention: the last valid settlement observation remains usable through
+// the next US settlement/business day after that observation, until Eastern
+// midnight ending that day, plus this HTTP/CDN grace. This is not an
+// equity-market close and does not invent a 7:00 a.m. clock.
+export const DTCC_PUBLICATION_GRACE_MS = 90 * 60 * 1_000;
+
+export function dtccTreasuryFailsExpiresAt(observedAt: string, releasedAt: string): string {
+  const observed = new Date(observedAt);
+  const released = new Date(releasedAt);
+  if (Number.isNaN(observed.getTime()) || Number.isNaN(released.getTime())) return "";
+  const observedDay = new Date(dateAtUtc(observed.getUTCFullYear(), observed.getUTCMonth(), observed.getUTCDate()));
+  const nextPublicationDay = nextUsSettlementBusinessDate(observedDay);
+  const dayAfter = new Date(nextPublicationDay);
+  dayAfter.setUTCDate(dayAfter.getUTCDate() + 1);
+  return new Date(easternTimeAt(dayAfter, 0).getTime() + DTCC_PUBLICATION_GRACE_MS).toISOString();
+}
+
 export function observationInstant(date: string) {
   return `${date}T20:00:00.000Z`;
 }
@@ -158,6 +178,23 @@ function nextUsBusinessSessionDate(date: Date) {
   const next = new Date(dateAtUtc(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
   next.setUTCDate(next.getUTCDate() + 1);
   while (next.getUTCDay() === 0 || next.getUTCDay() === 6 || isUsFederalHoliday(next)) {
+    next.setUTCDate(next.getUTCDate() + 1);
+  }
+  return next;
+}
+
+function isUsSettlementHoliday(date: Date) {
+  if (isUsFederalHoliday(date)) return true;
+  const year = date.getUTCFullYear();
+  const goodFriday = easterSunday(year);
+  goodFriday.setUTCDate(goodFriday.getUTCDate() - 2);
+  return dateAtUtc(year, date.getUTCMonth(), date.getUTCDate()) === goodFriday.getTime();
+}
+
+function nextUsSettlementBusinessDate(date: Date) {
+  const next = new Date(dateAtUtc(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  next.setUTCDate(next.getUTCDate() + 1);
+  while (next.getUTCDay() === 0 || next.getUTCDay() === 6 || isUsSettlementHoliday(next)) {
     next.setUTCDate(next.getUTCDate() + 1);
   }
   return next;

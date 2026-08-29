@@ -2,7 +2,7 @@ import { fetchFredSeries, type FredSeries } from "./fred.ts";
 import { fetchRecentRepoOperations, recentSrfStress } from "./nyfed.ts";
 import { fetchDtccTreasuryFails } from "./dtcc.ts";
 import type { CollectorAttempt } from "../engine/evidence.ts";
-import { expiresAt, h10Timing, observationInstant, type DatedValue } from "../engine/evidence.ts";
+import { dtccTreasuryFailsExpiresAt, expiresAt, h10Timing, observationInstant, type DatedValue } from "../engine/evidence.ts";
 import { evaluateFundingGate, evaluateYenVolatilityGate } from "../engine/fast-funding.ts";
 import { aggregateFundingComponentCoverage, evaluateFundingComponentStatus, FUNDING_COMPONENT_REQUIREMENTS, FUNDING_GATE_REQUIRED_COMPONENT_IDS, retainFundingComponent, type FundingComponentId, type FundingComponentObservation, type FundingDtccPayload, type FundingFredPayload, type FundingRepoPayload } from "../engine/funding-components.ts";
 import { SIGNAL_3_CADENCE, type Signal, type Snapshot } from "../data/canonical.ts";
@@ -234,7 +234,7 @@ export async function refreshFastFundingSignals(next: Snapshot, dependencies: Fa
       observed_at: dtccResult.value.observedAt,
       checked_at: dtccResult.value.checkedAt,
       released_at: dtccResult.value.releasedAt,
-      expires_at: expiresAt(dtccResult.value.observedAt, signal.cadence),
+      expires_at: dtccTreasuryFailsExpiresAt(dtccResult.value.observedAt, dtccResult.value.releasedAt),
       source_url: dtccResult.value.sourceUrl,
       payload: {
         kind: "DTCC_TREASURY_FAILS",
