@@ -1,4 +1,4 @@
-import type { DatedValue, ObservationStatus } from "./evidence.ts";
+import { dtccTreasuryFailsExpiresAt, type DatedValue, type ObservationStatus } from "./evidence.ts";
 
 export type FundingComponentId =
   | "sofr"
@@ -30,6 +30,13 @@ export type FundingRepoPayload = {
   operations: FundingRepoOperation[];
 };
 
+export type FundingDtccPayload = {
+  kind: "DTCC_TREASURY_FAILS";
+  value: number;
+  history: DatedValue[];
+  units: "USD";
+};
+
 export type FundingComponentObservation = {
   id: FundingComponentId;
   label: string;
@@ -38,7 +45,7 @@ export type FundingComponentObservation = {
   released_at?: string;
   expires_at: string;
   source_url: string;
-  payload: FundingFredPayload | FundingRepoPayload;
+  payload: FundingFredPayload | FundingRepoPayload | FundingDtccPayload;
 };
 
 export type FundingComponentRequirement = {
@@ -54,9 +61,19 @@ export const FUNDING_COMPONENT_REQUIREMENTS: readonly FundingComponentRequiremen
   { id: "tgcr", label: "TGCR", implemented: true },
   { id: "iorb", label: "IORB", implemented: true },
   { id: "srf_facility", label: "NY Fed facility operations", implemented: true },
-  { id: "treasury_fails_one_year", label: "DTCC one-year Treasury fails", implemented: false },
+  { id: "treasury_fails_one_year", label: "DTCC one-year Treasury fails", implemented: true },
   { id: "treasury_fails_three_year", label: "Three-year Treasury-fails comparison", implemented: false },
   { id: "dealer_prime", label: "Dealer/prime reduction review", implemented: false },
+];
+
+/** Rate and facility components that must be current before Signal 3 can evaluate repo facts. */
+export const FUNDING_GATE_REQUIRED_COMPONENT_IDS: readonly FundingComponentId[] = [
+  "sofr",
+  "sofr25",
+  "sofr99",
+  "tgcr",
+  "iorb",
+  "srf_facility",
 ];
 
 function time(value?: string): number {
@@ -68,11 +85,18 @@ export function evaluateFundingComponentStatus(component: FundingComponentObserv
   const observed = time(component.observed_at);
   const checked = time(component.checked_at);
   const released = component.released_at ? time(component.released_at) : null;
-  const expires = time(component.expires_at);
   const asOf = time(now);
-  if (![observed, checked, expires, asOf].every(Number.isFinite)) return "UNKNOWN";
-  if (observed > checked || checked > asOf || expires < observed) return "UNKNOWN";
+  if (![observed, checked, asOf].every(Number.isFinite)) return "UNKNOWN";
+  if (observed > checked || checked > asOf) return "UNKNOWN";
   if (released !== null && (!Number.isFinite(released) || observed > released || released > checked)) return "UNKNOWN";
+  if (component.id === "treasury_fails_one_year") {
+    if (!component.released_at || released === null) return "UNKNOWN";
+    const expires = time(dtccTreasuryFailsExpiresAt(component.observed_at, component.released_at));
+    if (!Number.isFinite(expires) || expires < observed) return "UNKNOWN";
+    return asOf > expires ? "STALE" : "VALID";
+  }
+  const expires = time(component.expires_at);
+  if (!Number.isFinite(expires) || expires < observed) return "UNKNOWN";
   return asOf > expires ? "STALE" : "VALID";
 }
 
@@ -107,12 +131,15 @@ export function aggregateFundingComponentCoverage(
       status: component ? evaluateFundingComponentStatus(component, now) : "MISSING" as const,
     };
   });
-  const implementedIncomplete = statuses.some((item) =>
-    item.status === "MISSING" || item.status === "STALE" || item.status === "UNKNOWN"
+  const unusable = (status: ObservationStatus | "MISSING" | "DEFERRED") =>
+    status === "MISSING" || status === "STALE" || status === "UNKNOWN";
+  const gateBlockingIncomplete = statuses.some((item) =>
+    FUNDING_GATE_REQUIRED_COMPONENT_IDS.includes(item.id) && unusable(item.status)
   );
-  if (implementedIncomplete) return { coverage: "UNKNOWN", statuses };
+  if (gateBlockingIncomplete) return { coverage: "UNKNOWN", statuses };
+  const incompleteCoverage = statuses.some((item) => item.status === "DEFERRED" || unusable(item.status));
   return {
-    coverage: statuses.some((item) => item.status === "DEFERRED") ? "PARTIAL" : "FULL",
+    coverage: incompleteCoverage ? "PARTIAL" : "FULL",
     statuses,
   };
 }

@@ -55,6 +55,12 @@ const YEN_RED_SESSIONS = 20;
 const RATE_SPREAD_BP = 20;
 const DISPERSION_BP = 25;
 const PERSISTENCE_DAYS = 3;
+const TREASURY_FAILS_ONE_YEAR_MULTIPLIER = 3;
+const TREASURY_FAILS_FIVE_DAY_SESSIONS = 5;
+
+function sortedTreasuryFailsHistory(history: DatedValue[]) {
+  return [...history].sort((left, right) => left.date.localeCompare(right.date));
+}
 
 export function yenAppreciationPct(history: DatedValue[], sessions = YEN_SESSIONS) {
   if (history.length < sessions + 1) return null;
@@ -108,6 +114,98 @@ function qualifiesRateSpread(spreads: DatedValue[]) {
     detail: active
       ? `Spread ${latest.toFixed(0)} bp${twoDay ? " for two sessions" : ""}${extreme ? " at/above 99th percentile" : ""}`
       : `Spread ${latest.toFixed(0)} bp below ${RATE_SPREAD_BP} bp trigger`,
+  };
+}
+
+function median(values: number[]): number | null {
+  if (!values.length) return null;
+  const sorted = [...values].sort((left, right) => left - right);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1]! + sorted[mid]!) / 2 : sorted[mid]!;
+}
+
+function isLeapYear(year: number) {
+  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+}
+
+function calendarDaysInMonth(year: number, month: number) {
+  if (month === 2) return isLeapYear(year) ? 29 : 28;
+  return [4, 6, 9, 11].includes(month) ? 30 : 31;
+}
+
+function parseCalendarDate(value: string) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year <= 0 || month < 1 || month > 12 || day < 1 || day > calendarDaysInMonth(year, month)) return null;
+  return { year, month, day };
+}
+
+function trailingCalendarYearStart(latestDate: string) {
+  const latest = parseCalendarDate(latestDate);
+  if (!latest || latest.year <= 1) return null;
+  const year = latest.year - 1;
+  const day = Math.min(latest.day, calendarDaysInMonth(year, latest.month));
+  return `${String(year).padStart(4, "0")}-${String(latest.month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function trailingOneYearTreasuryFailsHistory(history: DatedValue[]) {
+  const sorted = sortedTreasuryFailsHistory(history);
+  if (!sorted.length || sorted.some((row) => !parseCalendarDate(row.date) || !Number.isFinite(row.value) || row.value < 0)) {
+    return null;
+  }
+  const latest = sorted.at(-1)!;
+  const windowStart = trailingCalendarYearStart(latest.date);
+  if (!windowStart || sorted[0]!.date > windowStart) return null;
+  return sorted.filter((row) => row.date >= windowStart && row.date <= latest.date);
+}
+
+/** DTCC FiFailsStore rolling 5-day Treasury average on the latest date (USD). */
+export function treasuryFailsFiveDayAverage(history: DatedValue[]) {
+  const sorted = sortedTreasuryFailsHistory(history);
+  if (sorted.length < TREASURY_FAILS_FIVE_DAY_SESSIONS) return null;
+  const window: number[] = [];
+  let latestFiveDay: number | null = null;
+  for (const row of sorted) {
+    if (window.length >= TREASURY_FAILS_FIVE_DAY_SESSIONS) window.shift();
+    window.push(row.value);
+    if (window.length === TREASURY_FAILS_FIVE_DAY_SESSIONS) {
+      latestFiveDay = window.reduce((sum, value) => sum + value, 0) / TREASURY_FAILS_FIVE_DAY_SESSIONS;
+    }
+  }
+  return latestFiveDay;
+}
+
+/** Median of the source-complete trailing calendar year of daily Treasury fails (USD). */
+export function treasuryFailsOneYearMedian(history: DatedValue[]) {
+  const trailingYear = trailingOneYearTreasuryFailsHistory(history);
+  return trailingYear ? median(trailingYear.map((row) => row.value)) : null;
+}
+
+function formatTreasuryFailsUsd(value: number) {
+  return `$${(value / 1_000_000_000).toFixed(2)}B`;
+}
+
+export function qualifiesTreasuryFailsOneYear(history: DatedValue[]) {
+  const fiveDay = treasuryFailsFiveDayAverage(history);
+  const oneYearMedian = treasuryFailsOneYearMedian(history);
+  if (fiveDay === null || oneYearMedian === null) {
+    return {
+      active: false,
+      available: false,
+      detail: "Insufficient DTCC Treasury fails history for trailing one-year median comparison",
+    };
+  }
+  const threshold = TREASURY_FAILS_ONE_YEAR_MULTIPLIER * oneYearMedian;
+  const active = fiveDay > threshold;
+  return {
+    active,
+    available: true,
+    detail: active
+      ? `5-day avg ${formatTreasuryFailsUsd(fiveDay)} above ${TREASURY_FAILS_ONE_YEAR_MULTIPLIER}× 12-month daily median (${formatTreasuryFailsUsd(threshold)})`
+      : `5-day avg ${formatTreasuryFailsUsd(fiveDay)} below ${TREASURY_FAILS_ONE_YEAR_MULTIPLIER}× 12-month daily median (${formatTreasuryFailsUsd(threshold)})`,
   };
 }
 
@@ -172,6 +270,7 @@ export function evaluateFundingGate(input: {
   sofr25: DatedValue[];
   sofr99: DatedValue[];
   iorb: DatedValue[];
+  treasuryFails?: DatedValue[];
   observedAt: string;
   checkedAt: string;
   cadence: string;
@@ -188,12 +287,16 @@ export function evaluateFundingGate(input: {
   const rateSpreadActive = sofrRate.active || tgcrRate.active;
   const rateSpreadDetail = [sofrRate.detail, tgcrRate.detail].filter((detail, index, all) => all.indexOf(detail) === index).join(" · ");
   const dispersion = qualifiesDispersion(dispersionHistoryBp(input.sofr99, input.sofr25));
+  const oneYearTreasuryFails = qualifiesTreasuryFailsOneYear(input.treasuryFails ?? []);
   const treasuryFails: FundingFact = {
     id: "treasury_fails",
     label: "DTCC Treasury fails",
+    // Canon requires both one-year and three-year legs; three-year remains DEFERRED.
     active: false,
-    available: false,
-    detail: "Unavailable — manual inbox coverage required; no proxy substituted",
+    available: oneYearTreasuryFails.available,
+    detail: oneYearTreasuryFails.available
+      ? `${oneYearTreasuryFails.detail}; three-year 95th percentile unavailable (DEFERRED)`
+      : oneYearTreasuryFails.detail,
   };
   const srfFact: FundingFact = {
     id: "srf_facility",
