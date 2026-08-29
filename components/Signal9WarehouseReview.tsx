@@ -96,7 +96,13 @@ export function Signal9WarehouseReview({
           ? `NO_EVENT requires all covered issuers with a filing or credit-exhibit URL. Missing: ${result.missingIssuers.join(", ")}.`
           : result.reason === "missing_source"
             ? "Watch and threshold conclusions require at least one covered issuer source URL."
-          : "Each provided issuer source must be a valid http or https URL.",
+          : result.reason === "duplicate_issuer"
+            ? "Each covered issuer may appear only once."
+            : result.reason === "duplicate_source"
+              ? "Each issuer needs its own source document; one URL cannot be relabeled across issuers."
+              : result.reason === "unknown_issuer" || result.reason === "blank_row"
+                ? "Every row needs one of the seven covered tickers and its matching source."
+                : "Each source must be an issuer-bound SEC EDGAR archive filing or exhibit URL.",
       );
       return;
     }
@@ -116,7 +122,7 @@ export function Signal9WarehouseReview({
         <div className="summary-actions"><Pill>Human filing review</Pill><b>＋</b></div>
       </summary>
       <div className="manual-body">
-        <p className="section-intro">Record a sourced review for ORCL, CRWV, APLD, NBIS, IREN, EQIX, and DLR. Each issuer needs its own credit-agreement, 8-K, or exhibit URL. A blank or partial NO_EVENT review cannot certify calm. Draft entries stay out of the snapshot until a human verifies them and runs a manual refresh. This form does not perform the filing review.</p>
+        <p className="section-intro">Record a sourced review for ORCL, CRWV, APLD, NBIS, IREN, EQIX, and DLR. Each issuer needs its own SEC EDGAR credit-agreement, 8-K, or exhibit URL filed under that issuer. A blank, reused, unrelated, or partial NO_EVENT review cannot certify calm. Draft entries stay out of the snapshot until a human verifies them and runs a manual refresh. This form does not perform the filing review.</p>
         <form className="evidence-form" onSubmit={add}>
           {SIGNAL_9_COVERED_ISSUERS.map((ticker) => (
             <label className="wide" key={ticker}>
