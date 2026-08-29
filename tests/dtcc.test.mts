@@ -32,13 +32,16 @@ function historyFromValues(values: number[], start = "2025-01-02") {
 }
 
 function oneYearProductHistory(medianValue: number, tailValue = medianValue) {
-  const startMs = Date.parse("2024-08-27T00:00:00.000Z");
-  const values = Array.from({ length: 305 }, () => medianValue);
-  for (let index = 0; index < 5; index += 1) values.push(tailValue);
-  return values.map((value, index) => ({
-    date: new Date(startMs + index * 86_400_000).toISOString().slice(0, 10),
-    value,
-  }));
+  const start = Date.parse("2025-08-27T00:00:00.000Z");
+  const end = Date.parse("2026-08-27T00:00:00.000Z");
+  const rows: Array<{ date: string; value: number }> = [];
+  for (let instant = start; instant <= end; instant += 86_400_000) {
+    const date = new Date(instant);
+    if (date.getUTCDay() === 0 || date.getUTCDay() === 6) continue;
+    rows.push({ date: date.toISOString().slice(0, 10), value: medianValue });
+  }
+  for (let index = 1; index <= 5; index += 1) rows[rows.length - index]!.value = tailValue;
+  return rows;
 }
 
 test("parseDtccTreasuryFailsCsv reads Treasury column and validates TRAILER count", () => {
@@ -174,6 +177,18 @@ test("parseDtccTreasuryFailsCsv rejects invalid settlement date components fail-
   );
 });
 
+test("parseDtccTreasuryFailsCsv rejects impossible calendar settlement dates", () => {
+  const releasedAt = "2026-08-27T12:00:00.000Z";
+  for (const impossibleDate of ["02/29/2025", "02/30/2024", "02/31/2025", "04/31/2025"]) {
+    assert.throws(
+      () => parseDtccTreasuryFailsCsv(SAMPLE_CSV.replace("01/02/2025", impossibleDate), releasedAt),
+      /invalid settlement date/i,
+    );
+  }
+  const leapDayRows = parseDtccTreasuryFailsCsv(SAMPLE_CSV.replace("01/02/2025", "02/29/2024"), releasedAt);
+  assert.equal(leapDayRows[0]!.date, "2024-02-29");
+});
+
 test("parseDtccTreasuryFailsCsv rejects records after TRAILER fail-closed", () => {
   const releasedAt = "2026-08-27T12:00:00.000Z";
   const footnoteAfterTrailer = `${SAMPLE_CSV}footnote,comment\n`;
@@ -240,25 +255,20 @@ test("treasuryFailsFiveDayAverage requires five settlement sessions", () => {
   assert.equal(treasuryFailsFiveDayAverage(unsorted), 30);
 });
 
-test("treasuryFailsOneYearMedian uses all valid daily rows in the download", () => {
+test("treasuryFailsOneYearMedian requires the DTCC source horizon to reach the trailing calendar year", () => {
   const short = historyFromValues([10_000_000_000, 12_000_000_000, 14_000_000_000]);
-  assert.equal(treasuryFailsOneYearMedian(short), 12_000_000_000);
+  assert.equal(treasuryFailsOneYearMedian(short), null);
   const long = oneYearProductHistory(10_000_000_000);
   assert.equal(treasuryFailsOneYearMedian(long), 10_000_000_000);
   assert.equal(treasuryFailsOneYearMedian([]), null);
 });
 
-test("five-session DTCC history compares five-day vs all-row median without span proxies", () => {
-  const fiveSessions = historyFromValues([10_000_000_000, 11_000_000_000, 12_000_000_000, 13_000_000_000, 14_000_000_000]);
-  const result = qualifiesTreasuryFailsOneYear(fiveSessions);
-  assert.equal(result.available, true);
-  assert.match(result.detail, /12-month daily median/i);
-
-  const short = historyFromValues([10_000_000_000, 11_000_000_000, 12_000_000_000, 13_000_000_000]);
-  const insufficient = qualifiesTreasuryFailsOneYear(short);
-  assert.equal(insufficient.available, false);
-  assert.doesNotMatch(insufficient.detail, /five-day/i);
-  assert.doesNotMatch(insufficient.detail, /12-month/i);
+test("a structurally valid five-row DTCC CSV leaves the combined one-year comparison unavailable", () => {
+  const shortHistory = parseDtccTreasuryFailsCsv(SAMPLE_CSV, "2025-01-08T01:40:18.000Z");
+  assert.equal(treasuryFailsFiveDayAverage(shortHistory), 12_000_000_000);
+  const result = qualifiesTreasuryFailsOneYear(shortHistory);
+  assert.equal(result.available, false);
+  assert.match(result.detail, /trailing one-year/i);
 });
 
 test("qualifiesTreasuryFailsOneYear compares latest 5-day avg to 3× 12-month daily median on ~1y product history", () => {
@@ -271,6 +281,16 @@ test("qualifiesTreasuryFailsOneYear compares latest 5-day avg to 3× 12-month da
   assert.equal(hot.available, true);
   assert.equal(hot.active, true);
   assert.match(hot.detail, /above 3× 12-month daily median/i);
+});
+
+test("treasuryFailsOneYearMedian excludes observations older than the trailing calendar year", () => {
+  const fullHistory = oneYearProductHistory(10_000_000_000);
+  const historyWithOlderRows = [
+    { date: "2024-08-26", value: 1_000_000_000_000 },
+    { date: "2024-08-27", value: 1_000_000_000_000 },
+    ...fullHistory,
+  ];
+  assert.equal(treasuryFailsOneYearMedian(historyWithOlderRows), 10_000_000_000);
 });
 
 test("fetchDtccTreasuryFails rejects malformed HTML responses", async () => {
@@ -305,7 +325,7 @@ test("fetchDtccTreasuryFails rejects missing Last-Modified", async () => {
   }
 });
 
-test("fetchDtccTreasuryFails binds observed_at to Last-Modified and validates trailer", async () => {
+test("fetchDtccTreasuryFails keeps settlement observation, release, and completed check times separate", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input) => {
     assert.equal(String(input), DTCC_TREASURY_FAILS_URL);
@@ -313,7 +333,7 @@ test("fetchDtccTreasuryFails binds observed_at to Last-Modified and validates tr
       status: 200,
       headers: {
         "content-type": "application/octet-stream",
-        "last-modified": "Wed, 27 Aug 2026 15:30:00 GMT",
+        "last-modified": "Wed, 27 Aug 2025 01:40:18 GMT",
       },
     });
   };
@@ -321,9 +341,35 @@ test("fetchDtccTreasuryFails binds observed_at to Last-Modified and validates tr
     const series = await fetchDtccTreasuryFails();
     assert.equal(series.units, "USD");
     assert.equal(series.value, 12_000_000_000);
-    assert.equal(series.observedAt, "2026-08-27T15:30:00.000Z");
-    assert.equal(series.releasedAt, "2026-08-27T15:30:00.000Z");
+    assert.equal(series.observedAt, "2025-01-08T00:00:00.000Z");
+    assert.equal(series.releasedAt, "2025-08-27T01:40:18.000Z");
     assert.equal(series.history.length, 5);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("same-day settlement row remains a valid timeline when DTCC releases early UTC", async () => {
+  const originalFetch = globalThis.fetch;
+  const sameDayCsv = `Date,Treasury Fails Amount,Agency Fails Amount
+08/25/2025,10000000000.00,5000000000.00
+08/26/2025,11000000000.00,5100000000.00
+08/27/2025,12000000000.00,5200000000.00
+TRAILER,3,,,,,
+`;
+  globalThis.fetch = async () => new Response(sameDayCsv, {
+    status: 200,
+    headers: {
+      "content-type": "application/octet-stream",
+      "last-modified": "Wed, 27 Aug 2025 01:40:18 GMT",
+    },
+  });
+  try {
+    const series = await fetchDtccTreasuryFails();
+    assert.equal(series.observedAt, "2025-08-27T00:00:00.000Z");
+    assert.equal(series.releasedAt, "2025-08-27T01:40:18.000Z");
+    assert.ok(Date.parse(series.observedAt) <= Date.parse(series.releasedAt));
+    assert.ok(Date.parse(series.releasedAt) <= Date.parse(series.checkedAt));
   } finally {
     globalThis.fetch = originalFetch;
   }

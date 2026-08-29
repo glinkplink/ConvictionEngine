@@ -244,11 +244,8 @@ test("incomplete funding data cannot certify calm", () => {
 });
 
 test("combined treasury_fails fact stays inactive when only the one-year leg is available", () => {
-  const startMs = Date.parse("2024-08-27T00:00:00.000Z");
-  const history = Array.from({ length: 310 }, (_, index) => ({
-    date: new Date(startMs + index * 86_400_000).toISOString().slice(0, 10),
-    value: index < 305 ? 10_000_000_000 : 100_000_000_000,
-  }));
+  const history = dtccHistory("2026-08-27T21:00:00.000Z");
+  for (let index = 1; index <= 5; index += 1) history[history.length - index]!.value = 100_000_000_000;
   const oneYear = qualifiesTreasuryFailsOneYear(history);
   assert.equal(oneYear.active, true);
   const gate = fundingInput({ treasuryFails: history });
@@ -441,11 +438,15 @@ test("missing DTCC one-year marks coverage PARTIAL without blocking gate-require
 });
 
 function dtccHistory(now: string) {
-  const end = new Date(now);
-  return Array.from({ length: 250 }, (_, index) => ({
-    date: new Date(end.getTime() - (249 - index) * 86_400_000).toISOString().slice(0, 10),
-    value: 12_000_000_000,
-  }));
+  const latest = new Date(`${now.slice(0, 10)}T00:00:00.000Z`);
+  const start = new Date(Date.UTC(latest.getUTCFullYear() - 1, latest.getUTCMonth(), latest.getUTCDate()));
+  const history: Array<{ date: string; value: number }> = [];
+  for (let instant = start.getTime(); instant <= latest.getTime(); instant += 86_400_000) {
+    const date = new Date(instant);
+    if (date.getUTCDay() === 0 || date.getUTCDay() === 6) continue;
+    history.push({ date: date.toISOString().slice(0, 10), value: 12_000_000_000 });
+  }
+  return history;
 }
 
 function fundingCollectorDependencies(now: string, failedSeries?: string, checkedAt = now, rateDate = now.slice(0, 10)) {
@@ -478,7 +479,7 @@ function fundingCollectorDependencies(now: string, failedSeries?: string, checke
       const latest = history.at(-1)!;
       return {
         value: latest.value,
-        observedAt: checkedAt,
+        observedAt: `${latest.date}T00:00:00.000Z`,
         checkedAt,
         releasedAt: checkedAt,
         sourceUrl: "https://www.dtcc.com/data/failsdata.csv",

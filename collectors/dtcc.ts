@@ -19,8 +19,18 @@ function parseDtccDate(raw: string): string | null {
   const month = Number(match[1]);
   const day = Number(match[2]);
   const year = Number(match[3]);
-  if (year <= 0 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (year <= 0 || month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return null;
   return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function daysInMonth(year: number, month: number) {
+  if (month === 2) return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28;
+  return [4, 6, 9, 11].includes(month) ? 30 : 31;
+}
+
+/** DTCC settlement rows are date-only, so represent the observation at UTC day start. */
+function dtccObservedAt(settlementDate: string) {
+  return `${settlementDate}T00:00:00.000Z`;
 }
 
 function utcCalendarDay(value: string) {
@@ -131,7 +141,6 @@ export function validateDtccResponse(contentType: string | null, body: string): 
 export async function fetchDtccTreasuryFails(): Promise<DtccTreasuryFails> {
   const response = await fetch(DTCC_TREASURY_FAILS_URL);
   if (!response.ok) throw new Error("DTCC Treasury fails unavailable");
-  const checkedAt = new Date().toISOString();
   const contentType = response.headers.get("content-type");
   const text = await response.text();
   validateDtccResponse(contentType, text);
@@ -139,10 +148,17 @@ export async function fetchDtccTreasuryFails(): Promise<DtccTreasuryFails> {
   const history = parseDtccTreasuryFailsCsv(text, releasedAt);
   if (!history.length) throw new Error("DTCC Treasury fails incomplete");
   const latest = history.at(-1)!;
+  const observedAt = dtccObservedAt(latest.date);
+  // Capture this only after the body has passed all validation, not when the
+  // HTTP response first arrived.
+  const checkedAt = new Date().toISOString();
+  if (Date.parse(observedAt) > Date.parse(releasedAt) || Date.parse(releasedAt) > Date.parse(checkedAt)) {
+    throw new Error("DTCC Treasury fails unavailable: impossible observation timeline");
+  }
   const fiveDayAverage = treasuryFailsFiveDayAverage(history);
   return {
     value: fiveDayAverage ?? latest.value,
-    observedAt: releasedAt,
+    observedAt,
     checkedAt,
     releasedAt,
     sourceUrl: DTCC_TREASURY_FAILS_URL,

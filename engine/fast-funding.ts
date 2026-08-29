@@ -124,6 +124,44 @@ function median(values: number[]): number | null {
   return sorted.length % 2 === 0 ? (sorted[mid - 1]! + sorted[mid]!) / 2 : sorted[mid]!;
 }
 
+function isLeapYear(year: number) {
+  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+}
+
+function calendarDaysInMonth(year: number, month: number) {
+  if (month === 2) return isLeapYear(year) ? 29 : 28;
+  return [4, 6, 9, 11].includes(month) ? 30 : 31;
+}
+
+function parseCalendarDate(value: string) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year <= 0 || month < 1 || month > 12 || day < 1 || day > calendarDaysInMonth(year, month)) return null;
+  return { year, month, day };
+}
+
+function trailingCalendarYearStart(latestDate: string) {
+  const latest = parseCalendarDate(latestDate);
+  if (!latest || latest.year <= 1) return null;
+  const year = latest.year - 1;
+  const day = Math.min(latest.day, calendarDaysInMonth(year, latest.month));
+  return `${String(year).padStart(4, "0")}-${String(latest.month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function trailingOneYearTreasuryFailsHistory(history: DatedValue[]) {
+  const sorted = sortedTreasuryFailsHistory(history);
+  if (!sorted.length || sorted.some((row) => !parseCalendarDate(row.date) || !Number.isFinite(row.value) || row.value < 0)) {
+    return null;
+  }
+  const latest = sorted.at(-1)!;
+  const windowStart = trailingCalendarYearStart(latest.date);
+  if (!windowStart || sorted[0]!.date > windowStart) return null;
+  return sorted.filter((row) => row.date >= windowStart && row.date <= latest.date);
+}
+
 /** DTCC FiFailsStore rolling 5-day Treasury average on the latest date (USD). */
 export function treasuryFailsFiveDayAverage(history: DatedValue[]) {
   const sorted = sortedTreasuryFailsHistory(history);
@@ -140,11 +178,10 @@ export function treasuryFailsFiveDayAverage(history: DatedValue[]) {
   return latestFiveDay;
 }
 
-/** Median of daily Treasury fails over all valid rows in the supplied download (USD). */
+/** Median of the source-complete trailing calendar year of daily Treasury fails (USD). */
 export function treasuryFailsOneYearMedian(history: DatedValue[]) {
-  const sorted = sortedTreasuryFailsHistory(history);
-  if (!sorted.length) return null;
-  return median(sorted.map((row) => row.value));
+  const trailingYear = trailingOneYearTreasuryFailsHistory(history);
+  return trailingYear ? median(trailingYear.map((row) => row.value)) : null;
 }
 
 function formatTreasuryFailsUsd(value: number) {
@@ -158,7 +195,7 @@ export function qualifiesTreasuryFailsOneYear(history: DatedValue[]) {
     return {
       active: false,
       available: false,
-      detail: "Insufficient DTCC Treasury fails history for daily median comparison",
+      detail: "Insufficient DTCC Treasury fails history for trailing one-year median comparison",
     };
   }
   const threshold = TREASURY_FAILS_ONE_YEAR_MULTIPLIER * oneYearMedian;
