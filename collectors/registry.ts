@@ -15,7 +15,7 @@ export const collectorRegistry: CollectorRegistryEntry[] = [
   { signalId: 4, targetCadence: "Daily; Friday sequence freeze", currentRefreshMethod: "Manual refresh", evidencePath: "AUTOMATED", implementation: "Portable QQQ/SOXX OHLCV calculator" },
   { signalId: 5, targetCadence: "Daily; weekly confirmation", currentRefreshMethod: "Manual refresh", evidencePath: "AUTOMATED", implementation: "Portable 13/26-week RSP/SPY calculator" },
   { signalId: 6, targetCadence: "Daily, T+1", currentRefreshMethod: "Manual refresh", evidencePath: "AUTOMATED", implementation: "FRED credit-series adapter" },
-  { signalId: 7, targetCadence: "Daily and event-driven", currentRefreshMethod: "Human verification", evidencePath: "PARTIAL", implementation: "Frozen issuer panel not yet complete" },
+  { signalId: 7, targetCadence: "Daily and event-driven", currentRefreshMethod: "Human verification", evidencePath: "PARTIAL", implementation: "Frozen 2026-Q3-v1 TRACE panel · dated inputs retained · CRWV APLD NBIS IREN unresolved" },
   { signalId: 8, targetCadence: "Event, monthly and quarterly", currentRefreshMethod: "Human verification", evidencePath: "HUMAN_VERIFIED", implementation: "Structured filing/tender review" },
   { signalId: 9, targetCadence: "Event and quarterly", currentRefreshMethod: "Human verification", evidencePath: "HUMAN_VERIFIED", implementation: "Structured credit-agreement review" },
   { signalId: 10, targetCadence: "Weekly and event-driven", currentRefreshMethod: "Human verification", evidencePath: "PARTIAL", implementation: "Second comparable dataset still required" },
