@@ -40,7 +40,9 @@ These values are this user's machine. Seeing them in source does not mean they e
 | Default SQLite path (also `db/config.ts` `DEFAULT_DB_PATH`) | `/home/q/Documents/Data/conviction-engine-v4/db/conviction.sqlite` |
 | Default imports path (also `importers/config.ts`) | `/home/q/Documents/Data/conviction-engine-v4/imports/` |
 | Always-on service | User systemd unit `conviction-engine.service` from `deploy/conviction-engine.service` |
+| Boot persistence | `systemctl --user enable conviction-engine` plus `loginctl enable-linger q` (linger already on) |
 | Service bind | port `3000`, `0.0.0.0`, `CE_PERSISTENCE=sqlite` |
+| Startup bootstrap | `deploy/start-production.sh` runs `npm ci`, native rebuild, and `build:local` when artifacts are missing |
 | Hostnames in Vite `allowedHosts` | `theimp`, `TheImp`, `terminal.local` |
 | Production-local URL | `http://theimp:3000/` |
 | Working directory in the unit | `/home/q/Documents/Projects/conviction-engine-v4` |

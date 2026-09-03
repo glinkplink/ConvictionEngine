@@ -47,5 +47,17 @@
     "wrangler": "4.92.0"
   },
   "type": "module",
-  "displayName": "Conviction Engine"
+  "displayName": "Conviction Engine",
+  "allowScripts": {
+    "better-sqlite3@13.0.3": true,
+    "esbuild@0.18.20": true,
+    "esbuild@0.25.12": true,
+    "esbuild@0.28.0": true,
+    "esbuild@0.27.3": true,
+    "sharp@0.34.5": true,
+    "workerd@1.20260515.1": true,
+    "unrs-resolver@1.11.1": true,
+    "@esbuild-kit/core-utils@3.3.2": true,
+    "@esbuild-kit/esm-loader@2.6.5": true
+  }
 }

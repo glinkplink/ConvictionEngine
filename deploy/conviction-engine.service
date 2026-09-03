@@ -11,7 +11,7 @@ Environment=CE_PERSISTENCE=sqlite
 Environment=NODE_ENV=production
 Environment=WRANGLER_LOG_PATH=/home/q/Documents/Projects/conviction-engine-v4/.wrangler/wrangler.log
 Environment=PATH=/usr/bin:/home/q/.npm-global/bin:/usr/local/bin:/bin
-ExecStart=/usr/bin/node /home/q/Documents/Projects/conviction-engine-v4/node_modules/vinext/dist/cli.js start -p 3000 -H 0.0.0.0
+ExecStart=/home/q/Documents/Projects/conviction-engine-v4/deploy/start-production.sh
 Restart=always
 RestartSec=5
 KillMode=mixed
