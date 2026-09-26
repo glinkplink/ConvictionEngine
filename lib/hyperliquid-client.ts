@@ -20,8 +20,8 @@ import {
 } from "@/data/hyperliquid";
 import {
   normalizeAbstractionMode,
-  parseDelegatedHype,
   parseLatestDayAccountValue,
+  parseStakingHype,
   parseUsdcAvailableAfterMaintenance,
   resolveHyperliquidAccountSummary,
   usesSharedUnifiedCollateral,
@@ -398,8 +398,12 @@ export class HyperliquidClient {
     return this.info({ type: "userAbstraction", user: normalizeHyperliquidAddress(address) });
   }
 
+  async getSpotClearinghouseState(address: string): Promise<unknown> {
+    return this.info({ type: "spotClearinghouseState", user: normalizeHyperliquidAddress(address) });
+  }
+
   async getSpotUsdc(address: string, accountId: string): Promise<HyperliquidSpotUsdc> {
-    return normalizeUsdc(await this.info({ type: "spotClearinghouseState", user: normalizeHyperliquidAddress(address) }), accountId);
+    return normalizeUsdc(await this.getSpotClearinghouseState(address), accountId);
   }
 
   async getDelegatorSummary(address: string): Promise<unknown> {
@@ -445,12 +449,15 @@ export class HyperliquidClient {
     const [accounts, dexes] = await Promise.all([this.getAccounts(masterAddress), this.getPerpDexes()]);
     const [states, equitySettled] = await Promise.all([
       Promise.allSettled(accounts.flatMap((account) => dexes.map(async (dex) => ({ account, dex, state: await this.getAccountState(account.address, dex.id) })))),
-      Promise.allSettled(accounts.map(async (account) => ({
-        accountId: account.id,
-        abstraction: await this.getUserAbstraction(account.address),
-        spot: await this.getSpotUsdc(account.address, account.id),
-        delegator: await this.getDelegatorSummary(account.address),
-      }))),
+      Promise.allSettled(accounts.map(async (account) => {
+        const spotState = await this.getSpotClearinghouseState(account.address);
+        return {
+          accountId: account.id,
+          abstraction: await this.getUserAbstraction(account.address),
+          spot: normalizeUsdc(spotState, account.id),
+          delegator: await this.getDelegatorSummary(account.address),
+        };
+      })),
     ]);
     const successfulStates = states.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
     if (!successfulStates.length) throw new HyperliquidApiError("Hyperliquid returned no usable account state.");
@@ -499,8 +506,8 @@ export class HyperliquidClient {
     }));
     const abstractionByAccount = new Map(equity.map((item) => [item.accountId, normalizeAbstractionMode(item.abstraction)]));
     const spotUsdc = equity.map((item) => item.spot);
-    const delegatedByAccount = new Map(equity.map((item) => [item.accountId, parseDelegatedHype(item.delegator)]));
-    const needsHypeMark = [...delegatedByAccount.values()].some((amount) => amount > 0);
+    const stakingHypeByAccount = new Map(equity.map((item) => [item.accountId, parseStakingHype(item.delegator)]));
+    const needsHypeMark = [...stakingHypeByAccount.values()].some((amount) => amount > 0);
     if (needsHypeMark && !contexts.has("HYPE")) {
       try {
         const fallback = await this.getMarketContexts("");
@@ -524,7 +531,7 @@ export class HyperliquidClient {
         accountId: account.id,
         abstractionMode,
         dayAccountValue: history?.dayAccountValue ?? null,
-        delegatedHype: delegatedByAccount.get(account.id) ?? 0,
+        stakingHype: stakingHypeByAccount.get(account.id) ?? 0,
         hypeMark,
         usdcTotal: usdc?.total ?? 0,
         availableAfterMaintenance: usdc?.availableAfterMaintenance ?? null,

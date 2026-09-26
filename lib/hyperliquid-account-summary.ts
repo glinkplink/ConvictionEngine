@@ -38,9 +38,13 @@ export function parseUsdcAvailableAfterMaintenance(spotState: unknown): number |
   return null;
 }
 
-export function parseDelegatedHype(delegatorSummary: unknown): number {
+/** HYPE in the staking account: delegated, undelegated, and in-flight withdrawals to spot. */
+export function parseStakingHype(delegatorSummary: unknown): number {
   if (!delegatorSummary || typeof delegatorSummary !== "object" || Array.isArray(delegatorSummary)) return 0;
-  return finiteNumber((delegatorSummary as { delegated?: unknown }).delegated) ?? 0;
+  const summary = delegatorSummary as { delegated?: unknown; undelegated?: unknown; totalPendingWithdrawal?: unknown };
+  return (finiteNumber(summary.delegated) ?? 0)
+    + (finiteNumber(summary.undelegated) ?? 0)
+    + (finiteNumber(summary.totalPendingWithdrawal) ?? 0);
 }
 
 export function parseLatestDayAccountValue(portfolio: unknown): number | null {
@@ -57,7 +61,7 @@ export function resolveHyperliquidAccountSummary({
   accountId,
   abstractionMode,
   dayAccountValue,
-  delegatedHype,
+  stakingHype,
   hypeMark,
   usdcTotal,
   availableAfterMaintenance,
@@ -71,7 +75,7 @@ export function resolveHyperliquidAccountSummary({
   accountId: string;
   abstractionMode: HyperliquidAbstractionMode;
   dayAccountValue: number | null;
-  delegatedHype: number;
+  stakingHype: number;
   hypeMark: number | null;
   usdcTotal: number;
   availableAfterMaintenance: number | null;
@@ -84,14 +88,15 @@ export function resolveHyperliquidAccountSummary({
 }): HyperliquidAccountSummary {
   if (usesSharedUnifiedCollateral(abstractionMode)) {
     if (dayAccountValue === null) throw new Error("Shared-collateral Account Value requires current portfolio-day history.");
-    const stakedUsd = delegatedHype && hypeMark !== null ? delegatedHype * hypeMark : 0;
+    const stakingHypeUsd = stakingHype > 0 && hypeMark !== null ? stakingHype * hypeMark : 0;
     const availableBalance = availableAfterMaintenance ?? (usdcTotal === 0 ? 0 : null);
     return {
       accountId,
       abstractionMode,
-      // Unified Account Summary "Portfolio Value": portfolio day account value minus staked HYPE.
+      // Unified portfolio day equity minus staking-account HYPE only. Spot HYPE stays included
+      // so Account Value tracks Hyperliquid Portfolio Value for the tradable spot balance.
       // Includes unrealized perp P/L. Do not sum per-DEX marginSummary.accountValue.
-      accountValue: dayAccountValue - stakedUsd,
+      accountValue: dayAccountValue - stakingHypeUsd,
       usdcBalance: usdcTotal,
       availableBalance,
       availableBalanceSource: availableAfterMaintenance === null && usdcTotal !== 0 ? null : USDC_AVAILABLE_AFTER_MAINTENANCE_SOURCE,
