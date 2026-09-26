@@ -58,13 +58,13 @@ test("normalizes long, short, subaccount, standard, and HIP-3 positions without 
   assert.equal(snapshot.histories[`master:${fixture.master}`].perpDayPnl, 20);
 });
 
-test("unified-account overview uses portfolio day equity minus staked HYPE, not USDC+P/L or summed DEX account values", async () => {
+test("unified-account overview uses portfolio day equity minus staking HYPE, not USDC+P/L or summed DEX account values", async () => {
   const snapshot = await new HyperliquidClient(fixtureFetch()).getAccountSnapshot(fixture.master);
   const dexAccountValues = snapshot.accountStates
     .filter((state) => state.accountId === `master:${fixture.master}`)
     .reduce((total, state) => total + (state.accountValue ?? 0), 0);
   assert.equal(snapshot.overview.abstractionMode, "unifiedAccount");
-  // day accountValueHistory 2505 − 10 HYPE × $10 mark. Includes unrealized perp P/L.
+  // day accountValueHistory 2505 − 10 staking HYPE × $10 mark. Spot HYPE remains included. Includes unrealized perp P/L.
   assert.equal(snapshot.overview.accountValue, 2405);
   assert.notEqual(snapshot.overview.accountValue, 2000 + 5);
   assert.notEqual(snapshot.overview.accountValue, dexAccountValues);
@@ -164,6 +164,17 @@ test("portfolio-margin mode stays distinct from unified account and does not inv
   assert.equal(snapshot.overview.usdcBalance, 2000);
   assert.equal(snapshot.overview.availableBalance, 1880);
   assert.equal(snapshot.accountSummaries?.[0]?.abstractionMode, "portfolioMargin");
+});
+
+test("unified account excludes in-flight staking-to-spot HYPE without inflating account value", async () => {
+  const baseline = await new HyperliquidClient(fixtureFetch()).getAccountSnapshot(fixture.master);
+  const masterId = `master:${fixture.master}`;
+  const baselineMaster = baseline.accountSummaries?.find((item) => item.accountId === masterId)?.accountValue;
+  const delegatorSummary = { delegated: "5", undelegated: "0.0", totalPendingWithdrawal: "5.0", nPendingWithdrawals: 1 };
+  const snapshot = await new HyperliquidClient(fixtureFetch({ delegatorSummary })).getAccountSnapshot(fixture.master);
+  const masterSummary = snapshot.accountSummaries?.find((item) => item.accountId === masterId);
+  // Same staking HYPE excluded (5 delegated + 5 pending) whether locked or in-flight; spot HYPE stays included.
+  assert.equal(masterSummary?.accountValue, baselineMaster);
 });
 
 test("Perps account summary exposes Account Value, USDC Balance, and Available Balance", () => {

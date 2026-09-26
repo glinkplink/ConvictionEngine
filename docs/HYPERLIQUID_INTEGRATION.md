@@ -46,8 +46,9 @@ Each account is queried across the standard perp DEX and every DEX named by
 `perpDexs` so HIP-3 **positions** keep a namespaced market identity. Overview
 equity does **not** sum HIP-3 DEX clearinghouse balances. Unified and
 portfolio-margin accounts use Hyperliquid's portfolio-day `accountValueHistory`
-minus staked HYPE as Account Value (the Unified Account Summary portfolio
-value, which includes unrealized perp P/L). USDC Balance is
+minus staking-account HYPE (delegated, undelegated, and pending-to-spot
+balances) as Account Value. Spot HYPE remains included so Account Value tracks
+Hyperliquid Portfolio Value for the tradable spot balance. USDC Balance is
 `spotClearinghouseState` USDC `total`. Available Balance is
 `tokenToAvailableAfterMaintenance` for USDC — not `withdrawable` and not
 USDC `total - hold`. Non-USDC spot tokens are not treated as USDC perp
@@ -153,7 +154,7 @@ append-only collector can retain their history without changing
 
 - Manual refresh is HTTP, not WebSocket, so numbers can move between refreshes.
 - Portfolio P/L history is retained per actual account. Overview Account Value
-  uses portfolio-day equity minus staked HYPE rather than summed HIP-3 DEX
+  uses portfolio-day equity minus staking-account HYPE rather than summed HIP-3 DEX
   clearinghouse states or USDC-plus-reconstructed-P/L. Available Balance uses
   `tokenToAvailableAfterMaintenance`, not `withdrawable`.
 - The current page queries open orders for DEX/account pairs with non-zero
