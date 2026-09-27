@@ -14,7 +14,7 @@ try {
   const db = new Database(input.file);
   try {
     const service = createLabService(openSqliteLabStore(db), { now: () => new Date("2026-09-26T18:30:00.000Z") });
-    await service.arm(input.campaignId, { checkId: input.checkId, confirmation: input.confirmation, idempotencyKey: input.key });
+    await service.arm(input.campaignId, { checkId: input.checkId, confirmation: input.confirmation, idempotencyKey: input.key, acknowledged: true });
     result = { ok: true };
   } catch (error) {
     result = { ok: false, error: error instanceof Error ? (error.message || error.name) : String(error) };

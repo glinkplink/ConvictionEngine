@@ -21,6 +21,7 @@ import {
   reconstructCurrentPerpCampaign,
   sortPerpPositions,
   totalDisplayedNotional,
+  resolvePerpActionTheme,
   resolvePerpPosturePositionPct,
   resolvePerpPostureThemePct,
   type PerpRiskPosture,
@@ -1390,6 +1391,37 @@ test("posture theme badge uses theme aggregate pct, not account pct", () => {
   assert.ok(total.riskPctOfAccount !== null && total.riskPctOfAccount > 11);
 });
 
+test("native STX posture keeps Crypto when namespaced STX sorts Memory first", () => {
+  const native = position({
+    id: "STX:native", displaySymbol: "STX", marketId: "STX", coin: "STX", dex: "",
+    size: 2, entryPrice: 100, markPrice: 100, positionValue: 200, unrealizedPnl: 0,
+    historicalFills: [fill("stx-native", "BUY", 2, 0)],
+    orders: [stop("stx-native-stop", 90, 1, "SELL", "STX", false)],
+  });
+  const memory = downsidePosition("STX", 20, 1_000, 0, "xyz");
+  const total = calculatePerpPortfolioRisk([native, memory], 1_000);
+  assert.equal(total.posture.symbol, "STX");
+  assert.equal(total.posture.dex, "");
+  assert.equal(total.posture.reason, "PROTECTION_GAP");
+  assert.equal(total.themes[0]?.theme, "Memory");
+  const crypto = total.themes.find((theme) => theme.theme === "Crypto");
+  const memoryTheme = total.themes.find((theme) => theme.theme === "Memory");
+  const actionTheme = resolvePerpActionTheme(total.posture);
+  const themePct = resolvePerpPostureThemePct(actionTheme, total.themes);
+  assert.equal(actionTheme, "Crypto");
+  assert.equal(themePct, crypto?.riskPctOfAccount ?? null);
+  assert.notEqual(themePct, memoryTheme?.riskPctOfAccount);
+  assert.equal(resolvePerpActionTheme({ symbol: "STX", dex: "", theme: "Memory" }), "Memory");
+});
+
+test("native STX stays Crypto when the book dex is empty", () => {
+  const total = calculatePerpPortfolioRisk([downsidePosition("STX", 7, 1_000, 0, "")], 1_000);
+  assert.equal(total.posture.symbol, "STX");
+  assert.equal(total.posture.dex, "");
+  assert.equal(classifyPerpTheme("STX", ""), "Crypto");
+  assert.equal(classifyPerpTheme("STX"), "Memory");
+});
+
 test("Perps open positions use a four-tier card layout and keep separated risk labels", () => {
   const dashboard = readFileSync(new URL("../components/Dashboard.tsx", import.meta.url), "utf8");
   const positions = readFileSync(new URL("../components/PerpOpenPositions.tsx", import.meta.url), "utf8");
@@ -1420,6 +1452,8 @@ test("Perps open positions use a four-tier card layout and keep separated risk l
   assert.match(panel, /STOP PROTECTION/);
   assert.match(panel, /ACTION REQUIRED/);
   assert.match(panel, /THEME RISK/);
+  assert.match(panel, /resolvePerpActionTheme\(risk\.posture\)/);
+  assert.doesNotMatch(panel, /symbols\.includes\(risk\.posture\.symbol/);
   assert.match(panel, /Risk-to-stops/);
   assert.match(panel, />GIVEBACK</);
   assert.match(panel, />POSITION</);

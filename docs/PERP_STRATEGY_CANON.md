@@ -437,8 +437,7 @@ Live position / book monitoring thresholds are adopted separately in **§15A**. 
 
 ## 15A. Adopted live position and book risk policy (`ce-perps-live-risk-v5`)
 
-**Adopted:** 2026-08-26
-**Policy version:** `ce-perps-live-risk-v5` (originally adopted as `ce-perps-live-risk-v1`)
+**Adopted:** 2026-08-26 as `ce-perps-live-risk-v1`. Current version `ce-perps-live-risk-v5` was adopted 2026-09-27.
 **Scope:** Current live-position risk, current book downside at stops, correlated theme concentration, and deterministic risk-posture labels on the Perps risk surface.
 
 This section does **not** resolve entry-attempt sizing (OPQ-1), campaign-risk caps (OPQ-2), macro→risk mapping (OPQ-12), or ADD NOW veto wiring beyond naming measurable live-risk facts. Historical reviews/replays produced under `ce-perps-v1` / `ce-perps-v1-open-policy` must continue to treat those as `POLICY OPEN` unless recomputed under a later strategy version.
@@ -881,8 +880,8 @@ Changelog for this version:
 | 2026-08-24 | Adopted live position/book/theme risk monitoring as `ce-perps-live-risk-v1` (§15A). Does not change historical `ce-perps-v1` review grading of still-open entry/campaign OPQs. |
 | 2026-08-26 | Live-risk `ce-perps-live-risk-v3`: book/position/theme severity uses max planned stop-path downside, measured from entry basis. Campaign floor remains realized + remaining stop P&L and is not live book downside. Threshold percentages unchanged. |
 | 2026-08-26 | Live-risk `ce-perps-live-risk-v4`: recalibrates single-position labels for the aggressive mandate (`LOW` / `NORMAL` / `ASSERTIVE` / `ELEVATED` / `HIGH` / `EXTREME`). Aggregate and theme thresholds unchanged. Giveback and correlation remain separate. |
-| 2026-09-27 | Live-risk `ce-perps-live-risk-v5`: native Hyperliquid perp markets are Crypto. Memory, Metals, AI / Compute, and Energy apply to namespaced markets. Unmapped HIP-3 symbols stay `UNCLASSIFIED` and are not one correlated theme. Thresholds unchanged. |
 | 2026-08-27 | Clarified current Decision Journal, replay, Trade Review, and analysis implementation status. No trading behavior or open policy question changed. |
+| 2026-09-27 | Live-risk `ce-perps-live-risk-v5`: native Hyperliquid perp markets are Crypto. Memory, Metals, AI / Compute, and Energy apply to namespaced markets. Unmapped HIP-3 symbols stay `UNCLASSIFIED` and are not one correlated theme. Thresholds unchanged. |
 
 ---
 

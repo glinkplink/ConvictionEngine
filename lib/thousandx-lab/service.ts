@@ -6,9 +6,9 @@ import { ARM_FACTS_SERIALIZER_VERSION, ARM_SERIALIZER_VERSION, canonicalJson, sh
 import { buildHandoffPacket } from "@/lib/thousandx-lab/handoff";
 import { assembleLabSnapshot, labDisplaySymbol, labMarketId, readLabMarket, type LabMarketFacts, type LabReadRequest, type LabSnapshotPayload } from "@/lib/thousandx-lab/snapshot";
 import { classifyPerpTheme } from "@/engine/perp-risk";
-import { cooldownReasons, fresh4h, rollWeekOpen, type Attempt } from "@/engine/thousandx-lab/cooldowns";
+import { cooldownReasons, fresh4h, isoWeek, rollWeekOpen, weeklyLockUntil, type Attempt } from "@/engine/thousandx-lab/cooldowns";
 import { LAB_MACRO_VETO_REASON, labMacroPermission, type LabMacroFact, type LabMacroPermission } from "@/engine/thousandx-lab/macro";
-import { cashPosition, equityAfterCashflow, type CashflowKind } from "@/engine/thousandx-lab/milestones";
+import { cashPosition, equityAfterCashflow, evaluateMilestones, type CashflowKind } from "@/engine/thousandx-lab/milestones";
 import { cancellationReasons, predicatesFor } from "@/engine/thousandx-lab/cancellations";
 import { assessLabMarket, narrativeEnvelope, type AssessmentEvidence, type LabAssessment } from "@/engine/thousandx-lab/assessment";
 import { claimCatalog, operatorEnvelope, verifyModelOutput, verifyNarrative } from "@/engine/thousandx-lab/echo";
@@ -82,9 +82,13 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       if (other.id === exceptId || other.reserved !== 1 || !RESERVED_STATES.has(other.state)) continue;
       const receipt = store.receiptForCampaign(other.id);
       const envelope = receipt ? verifiedEnvelope(receipt) : null;
-      const notional = envelope && typeof envelope.ticket.totalNotional === "number" ? envelope.ticket.totalNotional : null;
+      const originalNotional = envelope && typeof envelope.ticket.totalNotional === "number" ? envelope.ticket.totalNotional : null;
       const leverage = envelope && typeof envelope.ticket.leverage === "number" ? envelope.ticket.leverage : null;
-      const plannedLoss = envelope && typeof envelope.assessment.r0 === "number" ? envelope.assessment.r0 : null;
+      const originalLoss = envelope && typeof envelope.assessment.r0 === "number" ? envelope.assessment.r0 : null;
+      const originalQty = envelope?.ticket.quantities?.reduce((sum, qty) => sum + qty, 0) ?? null;
+      const scale = originalQty !== null && originalQty > 0 && other.quantity !== null ? Math.min(1, Math.max(0, other.quantity / originalQty)) : 1;
+      const notional = originalNotional === null ? null : originalNotional * scale;
+      const plannedLoss = originalLoss === null ? null : originalLoss * scale;
       if (plannedLoss === null || notional === null || leverage === null) {
         unknown = true;
         continue;
@@ -99,29 +103,56 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     return { risks, unknown, unclassifiedMaterial };
   }
 
+  function receiptR0(campaign: CampaignRow): number | null {
+    const receipt = store.receiptForCampaign(campaign.id);
+    const envelope = receipt ? verifiedEnvelope(receipt) : null;
+    const r0 = envelope?.assessment.r0;
+    if (typeof r0 !== "number" || !Number.isFinite(r0) || !(r0 > 0)) return null;
+    return r0;
+  }
+
+  function originalQuantity(campaign: CampaignRow): number | null {
+    const receipt = store.receiptForCampaign(campaign.id);
+    const envelope = receipt ? verifiedEnvelope(receipt) : null;
+    const quantities = envelope?.ticket.quantities;
+    if (!quantities?.length) return null;
+    const total = quantities.reduce((sum, qty) => sum + qty, 0);
+    return Number.isFinite(total) && total > 0 ? total : null;
+  }
+
+  function completionQualifies(campaign: CampaignRow): boolean {
+    const scope = store.getScope(campaign.scopeId);
+    if (!scope) return false;
+    const paper = scope.mode === "paper" ? 1 : 0;
+    if (campaign.paper !== paper || campaign.state !== "CLOSED") return false;
+    if (campaign.actualNetPnl === null || !Number.isFinite(campaign.actualNetPnl) || campaign.actualNetPnl === 0) return false;
+    if (campaign.exitReason !== "stopout" && campaign.exitReason !== "simulated_close") return false;
+    return originalQuantity(campaign) !== null;
+  }
+
   function attemptsFor(scopeId: string, thesisId: string, exceptId: string): { attempts: Attempt[]; priorCandle: number | null; stopouts: Date[] } {
     const attempts: Attempt[] = [];
     let priorCandle: number | null = null;
     const stopouts: Date[] = [];
     for (const other of store.listCampaigns(scopeId)) {
       if (other.id === exceptId) continue;
-      if (other.thesisId === thesisId && other.armedAt && other.authorizedR0 !== null) {
+      if (other.thesisId === thesisId && other.armedAt) {
         if (priorCandle === null || (other.signalCandleMs ?? 0) > priorCandle) priorCandle = other.signalCandleMs;
+        const knownPnl = other.actualNetPnl !== null && Number.isFinite(other.actualNetPnl);
         attempts.push({
           thesisId,
           at: new Date(other.armedAt),
-          realizedLoss: other.actualNetPnl === null ? null : Math.max(0, -other.actualNetPnl),
-          originalR0: other.authorizedR0,
+          realizedLoss: knownPnl ? Math.max(0, -(other.actualNetPnl ?? 0)) : null,
+          originalR0: receiptR0(other),
         });
       }
-      if (other.exitReason === "stopout" && other.closedAt && other.actualNetPnl !== null) stopouts.push(new Date(other.closedAt));
+      if (other.exitReason === "stopout" && other.closedAt && other.actualNetPnl !== null && Number.isFinite(other.actualNetPnl)) stopouts.push(new Date(other.closedAt));
     }
     return { attempts, priorCandle, stopouts };
   }
 
   function completedCount(scopeId: string): number {
-    const paper = store.getScope(scopeId)?.mode === "paper" ? 1 : 0;
-    return store.listCampaigns(scopeId).filter((item) => item.paper === paper && item.state === "CLOSED" && item.actualNetPnl !== null && (item.exitReason === "stopout" || item.exitReason === "simulated_close") && (item.quantity ?? 0) > 0).length;
+    return store.listCampaigns(scopeId).filter((item) => completionQualifies(item)).length;
   }
 
   function boundSnapshot(scope: ScopeRow, marketId: string, snapshotId: unknown): SnapshotRow | null {
@@ -207,7 +238,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
   }
 
   function evidenceTime(snapshot: SnapshotRow): Date {
-    const parsed = Date.parse(snapshot.asOf);
+    const parsed = snapshot.asOf === null ? Number.NaN : Date.parse(snapshot.asOf);
     if (!Number.isFinite(parsed)) throw new LabServiceError("snapshot evidence time is missing");
     return new Date(parsed);
   }
@@ -250,6 +281,21 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       }
     }
     throw new LabServiceError("plan facts are missing or do not match this plan", 409, "integrity");
+  }
+
+  function planSnapshot(scope: ScopeRow, campaign: CampaignRow, plan: { id: string; campaignId: string; revision: number; proposalHash: string }): SnapshotRow | null {
+    if (scope.policyId === LAB_POLICY_V2_ID) {
+      const sealed = sealedFacts(scope, plan);
+      if (!sealed) return null;
+      const bound = store.getSnapshot(sealed.facts.snapshotId);
+      if (!bound || bound.scopeId !== scope.id || bound.marketId !== campaign.marketId) return null;
+      return bound;
+    }
+    const check = store.latestCheck(campaign.id);
+    if (!check || check.planId !== plan.id) return null;
+    const snapshot = store.getSnapshot(check.snapshotId);
+    if (!snapshot || snapshot.scopeId !== scope.id || snapshot.marketId !== campaign.marketId) return null;
+    return snapshot;
   }
 
   function evaluate(campaign: CampaignRow, proposal: PlannerProposal, snapshot: SnapshotRow, scope: ScopeRow, account: AccountStateRow, plan: { id: string; campaignId: string; revision: number; proposalHash: string }) {
@@ -390,6 +436,16 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     return true;
   }
 
+  function previewTicketText(scope: ScopeRow, campaign: CampaignRow, proposal: PlannerProposal, evaluated: ReturnType<typeof evaluate>): string | null {
+    const assessment = evaluated.assessment;
+    if (!assessment.allowed || evaluated.payload.szDecimals === null || assessment.leverage === null || assessment.displayedStop === null) return null;
+    return formatTicket({
+      paper: scope.mode === "paper", network: scope.network, symbol: campaign.displaySymbol, marketId: campaign.marketId, dex: campaign.dex, side: proposal.side,
+      leverage: assessment.leverage, quantities: assessment.quantities, prices: assessment.displayedRungPrices, stop: assessment.displayedStop,
+      takeProfits: assessment.takeProfits, szDecimals: evaluated.payload.szDecimals, estimates: true,
+    });
+  }
+
   function ticketBody(assessment: Assessment) {
     return {
       leverage: assessment.leverage,
@@ -408,14 +464,51 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     store.insertViolation({ id: randomUUID(), scopeId, campaignId, rule, command, detail, createdAt: stamp() });
   }
 
+  function applyPaperBook(scopeId: string, nextEquity: number) {
+    if (!Number.isFinite(nextEquity)) throw new LabServiceError("paper equity is not finite");
+    const account = store.getAccount(scopeId);
+    if (!account) throw new LabServiceError("account state is missing", 404, "not_found");
+    const flows = cashPosition(store.listCashflows(scopeId).map((row) => ({ kind: row.kind as CashflowKind, amount: row.amount })));
+    const rolled = rollWeekOpen(account.weekId, account.weekOpenTradingEquity, now(), account.paperTradingEquity);
+    const milestoneState = evaluateMilestones(nextEquity, flows.reserve, flows.external, account.lockedMilestone);
+    const nav = milestoneState.campaignNav;
+    const highWater = account.highWaterNav === null ? nav : Math.max(account.highWaterNav, nav);
+    const weekly = weeklyLockUntil(
+      rolled.equity,
+      nextEquity,
+      now(),
+      account.weeklyLockUntil ? new Date(account.weeklyLockUntil) : null,
+      account.weeklyBreachWeek,
+    );
+    const next = {
+      ...account,
+      paperTradingEquity: nextEquity,
+      highWaterNav: highWater,
+      lockedMilestone: milestoneState.milestone,
+      weekId: rolled.week,
+      weekOpenTradingEquity: rolled.equity,
+      weeklyLockUntil: weekly.until ? weekly.until.toISOString() : account.weeklyLockUntil,
+      weeklyBreachWeek: weekly.breachWeek,
+      revision: account.revision + 1,
+      updatedAt: stamp(),
+    };
+    if (!store.updateAccount(next, account.revision)) throw new LabServiceError("account state changed; retry", 409, "conflict");
+    const milestone = milestoneState.milestone;
+    if (milestone !== null && milestoneState.protectedFloor !== null && !store.listMilestones(scopeId).some((row) => row.milestone === milestone)) {
+      store.insertMilestone({
+        id: randomUUID(), scopeId, milestone, lockedAt: stamp(),
+        protectedFloor: milestoneState.protectedFloor,
+        milestoneBasis: milestoneState.milestoneBasis,
+        campaignNav: milestoneState.campaignNav,
+      });
+    }
+  }
+
   function addPaperEquity(scopeId: string, delta: number) {
     if (delta === 0) return;
     const account = store.getAccount(scopeId);
     if (!account) throw new LabServiceError("account state is missing", 404, "not_found");
-    const nextEquity = account.paperTradingEquity + delta;
-    if (!Number.isFinite(nextEquity)) throw new LabServiceError("paper equity is not finite");
-    const next = { ...account, paperTradingEquity: nextEquity, revision: account.revision + 1, updatedAt: stamp() };
-    if (!store.updateAccount(next, account.revision)) throw new LabServiceError("account state changed; retry", 409, "conflict");
+    applyPaperBook(scopeId, account.paperTradingEquity + delta);
   }
 
   function marketCampaigns(scopeId: string, marketId: string): CampaignRow[] {
@@ -511,7 +604,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     return { narrative: { ...verified.narrative, source: "codex" as const }, status: "AVAILABLE" as const, reason: null, invoked: true, promptVersion: LAB_NARRATIVE_PROMPT_VERSION };
   }
 
-  function evidenceIsStale(snapshot: SnapshotRow, account: AccountStateRow, scope: ScopeRow): boolean {
+  function evidenceIsStale(snapshot: SnapshotRow, scope: ScopeRow): boolean {
     const current = now().getTime();
     const asOf = snapshot.asOf === null ? Number.NaN : Date.parse(snapshot.asOf);
     const staleMs = LAB_POLICY.staleAccountSeconds * 1000;
@@ -521,8 +614,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       const accountAsOf = accountStamp === null ? Number.NaN : Date.parse(accountStamp);
       return !Number.isFinite(accountAsOf) || accountAsOf > current || current - accountAsOf > staleMs;
     }
-    const updated = Date.parse(account.updatedAt);
-    return !Number.isFinite(updated) || updated > current || current - updated > staleMs;
+    return false;
   }
 
   function legalTransition(scopeId: string, campaign: CampaignRow, action: string): string | { error: LabServiceError } {
@@ -569,7 +661,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       };
       store.transaction(() => {
         store.insertScope(scope);
-        store.insertAccount({ scopeId: scope.id, highWaterNav: null, lockedMilestone: null, dayLatchDay: null, dayLatchFraction: null, dayLatchDollarCeiling: null, weekId: null, weekOpenTradingEquity: null, weeklyLockUntil: null, weeklyBreachWeek: null, protectionAckMilestone: null, humanRecovery: 0, paperTradingEquity: LAB_POLICY.dryRunTradingEquity, revision: 1, updatedAt: created });
+        store.insertAccount({ scopeId: scope.id, highWaterNav: null, lockedMilestone: null, dayLatchDay: null, dayLatchFraction: null, dayLatchDollarCeiling: null, weekId: isoWeek(now()), weekOpenTradingEquity: LAB_POLICY.dryRunTradingEquity, weeklyLockUntil: null, weeklyBreachWeek: null, protectionAckMilestone: null, humanRecovery: 0, paperTradingEquity: LAB_POLICY.dryRunTradingEquity, revision: 1, updatedAt: created });
       });
       return { scope, paper: mode === "paper", liveArmBlocked: mode === "live-read", liveArmMessage: LIVE_ARM_BLOCK_MESSAGE };
     },
@@ -696,16 +788,16 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         }
         const proposal = parseProposal(JSON.parse(plan.proposalJson));
         const evaluated = evaluate(campaign, proposal, snapshot, scope, account, plan);
-        const persisted = persistAccount(account, evaluated);
         const preview = ticketBody(evaluated.assessment);
         const previewJson = canonicalJson(preview);
+        const ticketText = previewTicketText(scope, campaign, proposal, evaluated);
         store.invalidateChecks(campaign.id);
         const checkId = randomUUID();
         store.insertCheck({
           id: checkId, planId: plan.id, campaignId: campaign.id, scopeId: scope.id, snapshotId: snapshot.id, planRevision: plan.revision,
           assessmentJson: canonicalJson({ ...evaluated.assessment, planFactsDigest: evaluated.sealed?.digest ?? null }), ticketPreviewJson: previewJson, ticketDigest: sha256Text(previewJson),
           policyDigest: scope.policyDigest, configDigest: scope.configDigest, snapshotDigest: snapshot.digest,
-          allowed: evaluated.assessment.allowed ? 1 : 0, persistedAccount: persisted ? 1 : 0, valid: 1, createdAt: stamp(),
+          allowed: evaluated.assessment.allowed ? 1 : 0, persistedAccount: 0, valid: 1, createdAt: stamp(),
         });
         if (campaign.state === "DRAFT" || campaign.state === "VALIDATED") {
           const state = evaluated.assessment.allowed ? "VALIDATED" : "DRAFT";
@@ -715,14 +807,14 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
           }
         }
         const view = decisionView({ assessment: evaluated.assessment, proposal, snapshot, planRevision: plan.revision, campaign, scope, macroPermission: evaluated.macro.permission });
-        return { error: null, checkId, allowed: evaluated.assessment.allowed, reasons: evaluated.assessment.reasons, ticket: preview, ticketDigest: sha256Text(previewJson), persistedAccount: persisted, paper: scope.mode === "paper", liveArmBlocked: scope.mode === "live-read", assessment: publicAssessment(evaluated.assessment, evaluated.macro.permission), view };
+        return { error: null, checkId, allowed: evaluated.assessment.allowed, reasons: evaluated.assessment.reasons, ticket: preview, ticketText, ticketDigest: sha256Text(previewJson), persistedAccount: false, paper: scope.mode === "paper", liveArmBlocked: scope.mode === "live-read", assessment: { ...publicAssessment(evaluated.assessment, evaluated.macro.permission), completedCampaigns: completedCount(scope.id) }, view };
       });
       if (checked.error) throw checked.error;
       return checked;
     },
 
     async arm(campaignId: string, input: unknown) {
-      const body = object(input, ["checkId", "confirmation", "idempotencyKey"]);
+      const body = object(input, ["checkId", "confirmation", "idempotencyKey", "acknowledged"]);
       const checkId = typeof body.checkId === "string" ? body.checkId : "";
       const confirmation = typeof body.confirmation === "string" ? body.confirmation : "";
       const idempotencyKey = typeof body.idempotencyKey === "string" ? body.idempotencyKey : "";
@@ -730,6 +822,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       const existingCampaign = requireCampaign(campaignId);
       const scope = requireScope(existingCampaign.scopeId);
       if (scope.mode !== "paper") throw new LabServiceError(LIVE_ARM_BLOCK_MESSAGE, 403, "live_arm_blocked");
+      if (body.acknowledged !== true) throw new LabServiceError("read the displayed ticket and confirm it before ARM");
       const existingReceipt = store.receiptByKey(scope.id, idempotencyKey);
       if (existingReceipt) {
         if (existingReceipt.campaignId === campaignId && existingReceipt.checkId === checkId && existingReceipt.confirmation === confirmation) {
@@ -741,7 +834,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         const preview = store.getCheck(checkId);
         const account = store.getAccount(scope.id);
         const bound = preview ? store.getSnapshot(preview.snapshotId) : null;
-        if (preview && account && bound && preview.valid === 1 && preview.campaignId === campaignId && evidenceIsStale(bound, account, scope)) {
+        if (preview && account && bound && preview.valid === 1 && preview.campaignId === campaignId && evidenceIsStale(bound, scope)) {
           const snap = await service.takeSnapshot({ scopeId: scope.id, marketId: existingCampaign.marketId, dex: existingCampaign.dex, coin: existingCampaign.coin });
           const checked = service.check(campaignId, { snapshotId: snap.snapshotId });
           return { refreshed: true, idempotent: false, submitted: false, confirmationRequired: true, ...checked };
@@ -768,9 +861,6 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         }
         const previewJson = canonicalJson(ticketBody(evaluated.assessment));
         const ticketDigest = sha256Text(previewJson);
-        if (campaign.state === "ARMED" || campaign.state === "MANAGING" || campaign.state === "HALTED") {
-          if (!prior) throw new LabServiceError("campaign is already locked", 409, "conflict");
-        }
         if (confirmation !== check.ticketDigest) throw new LabServiceError("confirmation does not match the displayed ticket", 409, "conflict");
         if (campaign.dex !== "" || evaluated.assessment.reasons.includes(LAB_STANDARD_PERPS_ONLY)) throw new LabServiceError(LAB_STANDARD_PERPS_ONLY, 409, "universe");
         if (evaluated.assessment.reasons.includes(LAB_THEME_CLASSIFICATION_INCOMPLETE)) throw new LabServiceError(LAB_THEME_CLASSIFICATION_INCOMPLETE, 409, "theme");
@@ -794,11 +884,12 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
           snapshotId: snapshot.id, snapshotDigest: snapshot.digest,
           ticket: JSON.parse(previewJson) as unknown,
           ticketText,
-          assessment: { allowed: true, reasons: evaluated.assessment.reasons, r0: evaluated.assessment.r0, riskFraction: evaluated.assessment.riskFraction, bookRisk: evaluated.assessment.bookRisk, themeRisk: evaluated.assessment.themeRisk, leverage: evaluated.assessment.leverage, liquidationMultiple: evaluated.assessment.liquidationMultiple, fundingReview: evaluated.assessment.fundingReview },
+          assessment: { allowed: true, reasons: evaluated.assessment.reasons, r0: evaluated.assessment.r0, riskFraction: evaluated.assessment.riskFraction, bookRisk: evaluated.assessment.bookRisk, themeRisk: evaluated.assessment.themeRisk, leverage: evaluated.assessment.leverage, liquidationMultiple: evaluated.assessment.liquidationMultiple, fundingReview: evaluated.assessment.fundingReview, macroPermission: evaluated.macro.permission },
         };
         const canonicalBytes = canonicalJson(envelope);
         const hash = sha256Text(canonicalBytes);
         if (campaign.state === "ARMED" || campaign.state === "MANAGING" || campaign.state === "HALTED") throw new LabServiceError("campaign is already locked", 409, "conflict");
+        persistAccount(account, evaluated);
         const receiptId = randomUUID();
         store.insertReceipt({
           id: receiptId, planId: plan.id, checkId: check.id, campaignId: campaign.id, scopeId: scope.id, snapshotId: snapshot.id,
@@ -811,7 +902,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
           signalCandleMs: evaluated.sealed?.facts.triggerOpenMs ?? evaluated.payload.candles4h.at(-1)?.timeMs ?? null, reserved: 1,
         };
         if (!store.updateCampaign(armed, campaign.revision)) throw new LabServiceError("campaign changed; retry ARM", 409, "conflict");
-        store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: campaign.id, kind: "ARM", payloadJson: canonicalJson({ receiptId, hash, submitted: false, paper: true }), createdAt: stamp() });
+        store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: campaign.id, kind: "ARM", payloadJson: canonicalJson({ receiptId, hash, submitted: false, paper: true, macroPermission: evaluated.macro.permission }), createdAt: stamp() });
         return { idempotent: false, receiptId, receiptHash: hash, ticketText, submitted: false, paper: true };
       });
     },
@@ -834,7 +925,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     },
 
     act(campaignId: string, input: unknown) {
-      const body = object(input, ["action", "phase", "reduceFraction", "newStop", "realizedPnl", "outcome"]);
+      const body = object(input, ["action", "phase", "reduceFraction", "newStop", "realizedPnl", "outcome", "reportId"]);
       const action = typeof body.action === "string" ? body.action : "";
       const phase = body.phase === "operator-report" ? "operator-report" : body.phase === undefined || body.phase === "instruction" ? "instruction" : null;
       if (!phase) throw new LabServiceError("phase must be instruction or operator-report");
@@ -864,10 +955,6 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
           }
         }
         if (phase === "instruction") {
-          if (["DRAFT", "VALIDATED"].includes(campaign.state) && action === "cancel") {
-            const next = { ...campaign, state: "CANCELLED", revision: campaign.revision + 1, reserved: 0, exitReason: "cancel" };
-            if (!store.updateCampaign(next, campaign.revision)) throw new LabServiceError("campaign changed", 409, "conflict");
-          }
           const text = emergencyInstruction(action, action === "tighten" ? `Proposed stop ${String(body.newStop)}. The locked receipt was not changed.` : "Reduce-only. Do not add size.");
           store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: campaign.id, kind: "INSTRUCTION", payloadJson: canonicalJson({ action, phase, text }), createdAt: stamp() });
           return { ok: true, released: false, text, paper: scope.mode === "paper" };
@@ -898,12 +985,31 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
           const nextState = legalTransition(scope.id, campaign, action);
           if (typeof nextState !== "string") return nextState;
           if (action === "reduce") {
+            const reportId = typeof body.reportId === "string" ? body.reportId.trim() : "";
+            if (!reportId) throw new LabServiceError("paper reduce requires a report identity");
+            const fraction = typeof body.reduceFraction === "number" ? body.reduceFraction : null;
+            if (fraction === null || !(fraction > 0) || fraction > 1) return { error: new LabServiceError("reduce fraction must be greater than 0 and at most 1", 400, "violation") };
+            const termsHash = sha256Text(canonicalJson({ action: "reduce", reduceFraction: fraction, realizedPnl: body.realizedPnl }));
+            const existing = store.operatorReportByKey(scope.id, reportId);
+            if (existing) {
+              if (existing.campaignId !== campaign.id || existing.termsHash !== termsHash) throw new LabServiceError("report identity was already used for different terms", 409, "conflict");
+              const stored = JSON.parse(existing.resultJson) as { ok: true; released: boolean; text: string };
+              return { ...stored, idempotent: true, reportId };
+            }
+            if (campaign.quantity === null || campaign.authorizedR0 === null || !(campaign.quantity > 0)) return { error: new LabServiceError("remaining size is unknown", 400, "violation") };
             const applied = (campaign.appliedNetPnl ?? 0) + body.realizedPnl;
             addPaperEquity(scope.id, body.realizedPnl);
-            const next = { ...campaign, state: nextState, revision: campaign.revision + 1, appliedNetPnl: applied, reserved: 1 };
+            const quantity = campaign.quantity * (1 - fraction);
+            const authorizedR0 = campaign.authorizedR0 * (1 - fraction);
+            const next = { ...campaign, state: nextState, revision: campaign.revision + 1, appliedNetPnl: applied, quantity, authorizedR0, reserved: 1 };
             if (!store.updateCampaign(next, campaign.revision)) throw new LabServiceError("campaign changed", 409, "conflict");
-            store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: campaign.id, kind: "OPERATOR_REPORT", payloadJson: canonicalJson({ action, realizedPnl: body.realizedPnl, applied: body.realizedPnl, released: false }), createdAt: stamp() });
-            return { ok: true, idempotent: false, released: false, text: "PAPER reduce recorded. Reserved exposure remains until a full simulated close." };
+            const text = quantity > 1e-9
+              ? "PAPER reduce recorded. Remaining size and reserved risk were reduced. A full simulated close still completes the campaign."
+              : "PAPER reduce recorded. Remaining size is zero. Reserved risk stays until an explicit close.";
+            const result = { ok: true as const, idempotent: false, released: false, reportId, text };
+            store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: campaign.id, kind: "OPERATOR_REPORT", payloadJson: canonicalJson({ action, reportId, reduceFraction: fraction, quantity, authorizedR0, realizedPnl: body.realizedPnl, applied: body.realizedPnl, released: false }), createdAt: stamp() });
+            store.insertOperatorReport({ id: randomUUID(), scopeId: scope.id, campaignId: campaign.id, reportId, termsHash, resultJson: canonicalJson(result), createdAt: stamp() });
+            return result;
           }
           if (nextState !== "CLOSED") return { error: new LabServiceError(`${action} is not a completion from ${campaign.state}`, 400, "violation") };
           const applied = campaign.appliedNetPnl ?? 0;
@@ -912,7 +1018,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
           const next = { ...campaign, state: "CLOSED", revision: campaign.revision + 1, reserved: 0, exitReason, actualNetPnl: body.realizedPnl, appliedNetPnl: body.realizedPnl, closedAt: stamp() };
           if (!store.updateCampaign(next, campaign.revision)) throw new LabServiceError("campaign changed", 409, "conflict");
           store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: campaign.id, kind: "OPERATOR_REPORT", payloadJson: canonicalJson({ action, exitReason, realizedPnl: body.realizedPnl, appliedDelta: delta, paper: true }), createdAt: stamp() });
-          return { ok: true, idempotent: false, released: true, countedCompletion: true, paper: true, text: "PAPER completion recorded. This does not qualify a live scope." };
+          return { ok: true, idempotent: false, released: true, countedCompletion: completionQualifies(next), paper: true, text: "PAPER completion recorded. This does not qualify a live scope." };
         }
         if (action === "tighten") {
           const nextState = legalTransition(scope.id, campaign, "tighten");
@@ -932,7 +1038,8 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       const body = object(input, ["scopeId", "kind", "amount", "note"]);
       const scope = requireScope(String(body.scopeId ?? ""));
       const kind = typeof body.kind === "string" && CASHFLOW_KINDS.has(body.kind as CashflowKind) ? body.kind as CashflowKind : null;
-      if (!kind || typeof body.amount !== "number" || !Number.isFinite(body.amount) || body.amount <= 0) throw new LabServiceError("cashflow amount must be a positive finite number");
+      const amount = body.amount;
+      if (!kind || typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0) throw new LabServiceError("cashflow amount must be a positive finite number");
       if (scope.mode !== "paper") throw new LabServiceError("paper cashflows are not applied to a live account");
       const note = typeof body.note === "string" ? body.note : "";
       return store.transaction(() => {
@@ -940,10 +1047,11 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         if (!account) throw new LabServiceError("account state is missing", 404, "not_found");
         const existing = store.listCashflows(scope.id).map((row: CashflowRow) => ({ kind: row.kind as CashflowKind, amount: row.amount }));
         let nextEquity = account.paperTradingEquity;
+        let nextPosition = cashPosition(existing);
         try {
           const position = cashPosition(existing);
-          nextEquity = equityAfterCashflow(kind, body.amount, account.paperTradingEquity, position);
-          const nextPosition = cashPosition([...existing, { kind, amount: body.amount }]);
+          nextEquity = equityAfterCashflow(kind, amount, account.paperTradingEquity, position);
+          nextPosition = cashPosition([...existing, { kind, amount }]);
           const beforeNav = account.paperTradingEquity + position.reserve;
           const afterNav = nextEquity + nextPosition.reserve;
           if ((kind === "reserve_transfer" || kind === "reserve_return") && Math.abs(afterNav - beforeNav) > 1e-6) throw new Error("reserve transfer did not conserve NAV");
@@ -951,11 +1059,11 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
           throw new LabServiceError(error instanceof LabServiceError ? error.message : error instanceof Error ? error.message : "cashflow rejected");
         }
         const before = account.lockedMilestone;
-        store.insertCashflow({ id: randomUUID(), scopeId: scope.id, kind, amount: body.amount, note, createdAt: stamp() });
-        const bumped = { ...account, paperTradingEquity: nextEquity, revision: account.revision + 1, updatedAt: stamp() };
-        if (!store.updateAccount(bumped, account.revision)) throw new LabServiceError("account state changed; retry the cashflow", 409, "conflict");
+        store.insertCashflow({ id: randomUUID(), scopeId: scope.id, kind, amount, note, createdAt: stamp() });
+        applyPaperBook(scope.id, nextEquity);
+        const saved = store.getAccount(scope.id);
+        const after = saved?.lockedMilestone ?? null;
         const totals = cashPosition(store.listCashflows(scope.id).map((row: CashflowRow) => ({ kind: row.kind as CashflowKind, amount: row.amount })));
-        const after = store.getAccount(scope.id)?.lockedMilestone ?? null;
         return { ...totals, tradingEquity: nextEquity, nav: nextEquity + totals.reserve, lockedMilestone: after, milestoneUnchanged: before === after, sent: false };
       });
     },
@@ -1031,7 +1139,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       const candidate = assessment.closestSetup === "A" ? assessment.setupA : assessment.closestSetup === "B" ? assessment.setupB : null;
       const campaignId = campaignForSnapshot(scope.id, snapshot.id);
       const key = observationKey({
-        marketEvidenceHash: evidenceHash, answers: collected.answers, questionIds: Object.keys(projected.questions),
+        scopeId: scope.id, marketEvidenceHash: evidenceHash, answers: collected.answers, questionIds: Object.keys(projected.questions),
         resolvedModel: collected.resolvedModel, policyId: scope.policyId, schemaVersion: assessment.schemaVersion,
       });
       let saved: ReturnType<LabStore["insertObservation"]>;
@@ -1067,6 +1175,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
           collectionStatus: collected.status,
           evidenceAsOf: snapshot.asOf,
           collectedAt: stamp(),
+          responseJson: collected.responseJson,
           error: collected.error,
         });
       } catch (error) {
@@ -1167,17 +1276,18 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
           id: randomUUID(), scopeId: scope.id, campaignId: saved.campaignId, kind: "ENRICHMENT",
           payloadJson: canonicalJson(provenance), createdAt: stamp(),
         });
-        return { status: "SAVED" as const, saved: true as const, campaignId: saved.campaignId, planId: saved.planId, enrichment: enriched.status, reason: enriched.reason };
+        const checked = service.check(saved.campaignId, { snapshotId: snapshot.id });
+        return { status: "SAVED" as const, saved: true as const, campaignId: saved.campaignId, planId: saved.planId, enrichment: enriched.status, reason: enriched.reason, check: checked };
       });
       if (persisted.status === "LATE") return { ...persisted, researchPersistence, researchReason: remembered.error };
-      const checked = service.check(persisted.campaignId, { snapshotId: snapshot.id });
-      return { ...persisted, analysisState: "ACTIONABLE" as const, assessment: assessed, proposal: enriched.proposal, check: checked, researchPersistence, researchReason: remembered.error };
+      return { ...persisted, analysisState: "ACTIONABLE" as const, assessment: assessed, proposal: enriched.proposal, researchPersistence, researchReason: remembered.error };
     },
 
     handoff(campaignId: string) {
       const campaign = requireCampaign(campaignId);
+      const scope = requireScope(campaign.scopeId);
       const plan = store.latestPlan(campaign.id);
-      const snapshot = store.listSnapshots(campaign.scopeId).filter((row) => row.marketId === campaign.marketId).at(-1) ?? null;
+      const snapshot = plan ? planSnapshot(scope, campaign, plan) : null;
       const proposal = plan ? parseProposal(JSON.parse(plan.proposalJson)) : null;
       const payload = snapshot ? loadPayload(snapshot) : null;
       return { packet: buildHandoffPacket({ role: "planner", proposal, payload, campaignId: campaign.id }), invokedModel: false };
@@ -1193,12 +1303,13 @@ function assertPolicy(scope: ScopeRow) {
   }
 }
 
-function verifiedEnvelope(receipt: ReceiptRow): { ticketText: string; ticket: { totalNotional?: number; leverage?: number }; assessment: { r0?: number } } | null {
+function verifiedEnvelope(receipt: ReceiptRow): { ticketText: string; ticket: { totalNotional?: number; leverage?: number; quantities?: number[] }; assessment: { r0?: number } } | null {
   if (sha256Text(receipt.canonicalBytes) !== receipt.receiptHash) return null;
   try {
-    const envelope = JSON.parse(receipt.canonicalBytes) as { ticketText?: unknown; ticket?: { totalNotional?: number; leverage?: number }; assessment?: { r0?: number } };
+    const envelope = JSON.parse(receipt.canonicalBytes) as { ticketText?: unknown; ticket?: { totalNotional?: number; leverage?: number; quantities?: unknown }; assessment?: { r0?: number } };
     if (typeof envelope.ticketText !== "string" || !envelope.ticket || typeof envelope.ticket !== "object") return null;
-    return { ticketText: envelope.ticketText, ticket: envelope.ticket, assessment: envelope.assessment ?? {} };
+    const quantities = Array.isArray(envelope.ticket.quantities) ? envelope.ticket.quantities.filter((item): item is number => typeof item === "number" && Number.isFinite(item)) : undefined;
+    return { ticketText: envelope.ticketText, ticket: { totalNotional: envelope.ticket.totalNotional, leverage: envelope.ticket.leverage, quantities }, assessment: envelope.assessment ?? {} };
   } catch {
     return null;
   }

@@ -335,6 +335,16 @@ export const lab1000xViolations = sqliteTable("lab1000x_violations", {
   createdAt: text("created_at").notNull(),
 });
 
+export const lab1000xOperatorReports = sqliteTable("lab1000x_operator_reports", {
+  id: text("id").primaryKey(),
+  scopeId: text("scope_id").notNull(),
+  campaignId: text("campaign_id").notNull(),
+  reportId: text("report_id").notNull(),
+  termsHash: text("terms_hash").notNull(),
+  resultJson: text("result_json").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
 export const lab1000xCashflows = sqliteTable("lab1000x_cashflows", {
   id: text("id").primaryKey(),
   scopeId: text("scope_id").notNull(),
@@ -420,6 +430,7 @@ export const lab1000xJevObservations = sqliteTable("lab1000x_jev_observations", 
   collectionStatus: text("collection_status").notNull(),
   evidenceAsOf: text("evidence_as_of"),
   collectedAt: text("collected_at").notNull(),
+  responseJson: text("response_json"),
   error: text("error"),
 });
 

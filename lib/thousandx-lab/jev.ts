@@ -370,6 +370,7 @@ export async function collectJev(input: {
 }
 
 export function observationKey(input: {
+  scopeId: string;
   marketEvidenceHash: string;
   answers: JevChoiceAnswer[];
   questionIds: string[];
@@ -378,6 +379,7 @@ export function observationKey(input: {
   schemaVersion: string;
 }): string {
   return sha256Canonical({
+    scopeId: input.scopeId,
     marketEvidenceHash: input.marketEvidenceHash,
     rubricVersion: JEV_RUBRIC_VERSION,
     requestedModel: JEV_MODEL,

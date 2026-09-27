@@ -11,8 +11,12 @@ export function roundHalfEven(value: number, decimals: number): number {
   return (sign * rounded) / factor;
 }
 
-/** Five-significant-digit price, then decimal places from size precision. Not a Python hash replica. */
+/** Five significant figures, then decimal places from size precision.
+ *  Hyperliquid accepts a whole-number price at any magnitude, so an integer is left unchanged.
+ *  Not a Python hash replica.
+ */
 export function roundPx(px: number, szDecimals: number): number {
+  if (Number.isInteger(px)) return px;
   const significant = Number(px.toPrecision(5));
   const decimals = Math.max(0, 6 - szDecimals);
   return Number(roundHalfEven(significant, decimals).toFixed(decimals));

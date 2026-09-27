@@ -13,11 +13,9 @@ const TRANSITIONS: Record<string, string> = {
   "MANAGING|reduce": "MANAGING",
   "MANAGING|close": "CLOSED",
   "MANAGING|tighten": "MANAGING",
-  "MANAGING|stopout": "COOLDOWN",
-  "COOLDOWN|close": "CLOSED",
   "HALTED|reduce": "HALTED",
-  "HALTED|close": "HALTED",
-  "HALTED|cancel": "HALTED",
+  "HALTED|close": "CLOSED",
+  "HALTED|cancel": "CANCELLED",
   "HALTED|tighten": "HALTED",
 };
 

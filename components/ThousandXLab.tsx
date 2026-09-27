@@ -23,6 +23,8 @@ export function ThousandXLab() {
   const [dex, setDex] = useState("");
   const [form, setForm] = useState<LabForm>(emptyLabForm());
   const [check, setCheck] = useState<LabCheckResult | null>(null);
+  const [ticketRead, setTicketRead] = useState(false);
+  const armAttempt = useRef<{ checkId: string; key: string } | null>(null);
   const [savedTicket, setSavedTicket] = useState<SavedTicket | null>(null);
   const [missing, setMissing] = useState<string[]>([]);
   const [notice, setNotice] = useState<LevelNotice | null>(null);
@@ -56,6 +58,10 @@ export function ThousandXLab() {
   const campaign = campaigns.find((item) => item.id === campaignId) ?? null;
   const marketId = dex.trim() ? `${dex.trim()}:${coin.trim().toUpperCase()}` : coin.trim().toUpperCase();
   const shownTicket = visibleTicket(savedTicket, { campaignId, scopeId, snapshotId, marketId });
+  function replaceCheck(value: LabCheckResult | null) {
+    setTicketRead(false);
+    setCheck(value);
+  }
   const analysisOwnsPlan = !assessment || assessment.analysisState === "ACTIONABLE";
   const shownCheck = analysisOwnsPlan && check?.view && scope && campaign && sameBound(check.view, { scopeId: scope.id, marketId, campaignId, planRevision: campaign.planRevision ?? -1, snapshotId }) ? check.view : null;
   const paperMainnet = (scope?.mode === "paper" && scope.network === "mainnet") || (mode === "paper" && network === "mainnet");
@@ -64,7 +70,7 @@ export function ThousandXLab() {
   function clearResult() {
     const token = analysis.current.clear();
     setBusy(false);
-    setCheck(null);
+    replaceCheck(null);
     setMissing([]);
     setNotice(null);
     setAssessment(null);
@@ -94,7 +100,7 @@ export function ThousandXLab() {
 
   async function analyze() {
     const token = analysis.current.begin();
-    setCheck(null);
+    replaceCheck(null);
     setMissing([]);
     setNotice(null);
     setAssessment(null);
@@ -121,7 +127,7 @@ export function ThousandXLab() {
         emptyForm: emptyLabForm,
         applyStructure: (levels) => applyLevelRead(levels),
         effects: {
-          setSnapshotId, setAssessment, setMessage, setForm, setNotice, setCheck, setCampaignId, setJevStatus, refresh,
+          setSnapshotId, setAssessment, setMessage, setForm, setNotice, setCheck: replaceCheck, setCampaignId, setJevStatus, refresh,
         },
       });
     } finally {
@@ -131,7 +137,7 @@ export function ThousandXLab() {
 
   async function validate() {
     const token = analysis.current.begin();
-    setCheck(null);
+    replaceCheck(null);
     setMissing([]);
     setNotice(null);
     setAssessment(null);
@@ -181,7 +187,7 @@ export function ThousandXLab() {
       setSnapshotId(snap.snapshotId);
       await refresh();
       if (!analysis.current.finish(token)) return;
-      setCheck(checked);
+      replaceCheck(checked);
     } finally {
       if (analysis.current.finish(token)) setBusy(false);
     }
@@ -217,7 +223,7 @@ export function ThousandXLab() {
       setSnapshotId(snap.snapshotId);
       await refresh();
       if (!analysis.current.finish(token)) return;
-      setCheck(checked);
+      replaceCheck(checked);
       setMessage(checked.allowed ? "Evidence was refreshed against the saved plan. Confirm this ticket, then ARM." : "The saved plan was re-checked. ARM stays unavailable until this preview is clear.");
     } finally {
       if (analysis.current.finish(token)) setBusy(false);
@@ -225,15 +231,17 @@ export function ThousandXLab() {
   }
 
   async function arm() {
-    if (!shownCheck || !check?.checkId || !check.ticketDigest || !campaignId) return;
+    if (!shownCheck || !check?.checkId || !check.ticketDigest || !check.ticketText || !ticketRead || !campaignId) return;
     const token = analysis.current.begin();
     setBusy(true);
     setMessage("");
     try {
-      const armed = await labClient.arm(campaignId, { checkId: check.checkId, confirmation: check.ticketDigest, idempotencyKey: crypto.randomUUID() }) as LabCheckResult & { error?: string; ticketText?: string; refreshed?: boolean; confirmationRequired?: boolean };
+      const attempt = armAttempt.current?.checkId === check.checkId ? armAttempt.current : { checkId: check.checkId, key: crypto.randomUUID() };
+      armAttempt.current = attempt;
+      const armed = await labClient.arm(campaignId, { checkId: check.checkId, confirmation: check.ticketDigest, idempotencyKey: attempt.key, acknowledged: true }) as LabCheckResult & { error?: string; ticketText?: string; refreshed?: boolean; confirmationRequired?: boolean };
       if (armed.refreshed || armed.confirmationRequired) {
         if (armed.view?.snapshotId) setSnapshotId(armed.view.snapshotId);
-        setCheck(armed);
+        replaceCheck(armed);
         setMessage("Market evidence was refreshed. Confirm this ticket, then ARM again.");
         return;
       }
@@ -251,5 +259,5 @@ export function ThousandXLab() {
 
   if (loaded?.unavailable) return <section className="page-view lab1000x"><h1>1000x Lab</h1><p className="text-amber">1000x Lab requires native SQLite</p></section>;
 
-  return <section className="page-view lab1000x"><header className="page-heading"><div><span className="label">EXPERIMENTS</span><h1>1000x Lab</h1><p>Policy {scope?.policyId ?? loaded?.policyId ?? "1000x-lab-day0-v1"}. {loaded?.liveArmMessage ? `${loaded.liveArmMessage}. ` : ""}{operatorV2 ? "Analyze reports the market even when no setup is ready. A paper ticket is saved only for an actionable Setup A or B. Qualitative notes cannot change those terms." : "Analyze reads a fresh snapshot. An actionable setup fills reference, zone, entry, stop, and target. Otherwise it reports the regime and the failed conditions. Runner fraction, the cancellation list, and expiry stay blank."} ARM writes a local manual ticket. Nothing is submitted.</p></div><span className="pill pill-amber">{scope?.mode === "live-read" ? scope.network.toUpperCase() : "PAPER"}</span></header>{paperMainnet && <p>Paper analysis. Market data is mainnet. Equity is the paper book, not a live account. A failed live-account read is not replaced with paper equity.</p>}{dex.trim() && <p>Namespaced DEX markets are inspection-only. Standard perps only can be sized or armed.</p>}{message && <p className="text-amber">{message}</p>}<div className="lab1000x-form"><label>Capital<select value={mode} onChange={(event) => setMode(event.target.value as "paper" | "live-read")}><option value="paper">Paper book</option><option value="live-read">Live account, read only</option></select></label><label>Network<select value={network} onChange={(event) => setNetwork(event.target.value as "testnet" | "mainnet")}><option value="mainnet">Mainnet</option><option value="testnet">Testnet</option></select></label>{mode === "live-read" && <label>Account address<input value={accountAddress} onChange={(event) => setAccountAddress(event.target.value)} placeholder="0x public address" /></label>}<button type="button" disabled={busy} onClick={() => void createScope()}>Use this capital</button><label>Saved scope<select value={scopeId} onChange={(event) => { setScopeId(event.target.value); setCampaignId(""); setSnapshotId(""); setSavedTicket(null); setForm(emptyLabForm()); clearResult(); }}><option value="">Select</option>{(loaded?.scopes ?? []).map((item) => <option key={item.id} value={item.id}>{item.mode} · {item.network} · {item.accountAddress ?? "paper book"}</option>)}</select></label><label>Ticker<input value={coin} onChange={(event) => { setCoin(event.target.value.toUpperCase()); setSnapshotId(""); setSavedTicket(null); setForm(emptyLabForm()); clearResult(); }} placeholder="ETH" /></label><label>DEX<input value={dex} onChange={(event) => { setDex(event.target.value); setSnapshotId(""); setSavedTicket(null); setForm(emptyLabForm()); clearResult(); }} placeholder="blank = standard perp" /></label><label>Campaign<select value={campaignId} onChange={(event) => { setCampaignId(event.target.value); setSnapshotId(""); setSavedTicket(null); setForm(emptyLabForm()); clearResult(); }}><option value="">New from ticker</option>{campaigns.map((item) => <option key={item.id} value={item.id}>{item.state} · {item.displaySymbol} · {item.marketId}</option>)}</select></label><button type="button" className="primary-button" disabled={busy || !scopeId} onClick={() => void analyze()}>Analyze</button>{operatorV2 && (campaign?.state === "DRAFT" || campaign?.state === "VALIDATED") && <button type="button" disabled={busy} onClick={() => void recheck()}>Refresh / Re-check</button>}{!operatorV2 && <button type="button" disabled={busy || !scopeId} onClick={() => void validate()}>Validate</button>}</div><div className="lab1000x-grid"><PlanEditor value={form} busy={busy} onValidate={operatorV2 ? undefined : () => void validate()} onChange={(next) => { setForm(next); clearResult(); }} /><RiskCheck missing={missing} notice={notice} view={shownCheck} jevStatus={jevStatus} assessment={assessment} /><ManualTicket text={shownTicket?.ticketText ?? null} busy={busy} liveBlocked={scope?.mode === "live-read"} armEnabled={Boolean(shownCheck?.eligibility === "calculated" && shownCheck.macroPermission !== "VETO" && scope?.mode === "paper" && check?.allowed)} onArm={() => void arm()} /></div></section>;
+  return <section className="page-view lab1000x"><header className="page-heading"><div><span className="label">EXPERIMENTS</span><h1>1000x Lab</h1><p>Policy {scope?.policyId ?? loaded?.policyId ?? "1000x-lab-day0-v1"}. {loaded?.liveArmMessage ? `${loaded.liveArmMessage}. ` : ""}{operatorV2 ? "Analyze reports the market even when no setup is ready. A paper ticket is saved only for an actionable Setup A or B. Qualitative notes cannot change those terms." : "Analyze reads a fresh snapshot. An actionable setup fills reference, zone, entry, stop, and target. Otherwise it reports the regime and the failed conditions. Runner fraction, the cancellation list, and expiry stay blank."} ARM writes a local manual ticket. Nothing is submitted.</p></div><span className="pill pill-amber">{scope?.mode === "live-read" ? scope.network.toUpperCase() : "PAPER"}</span></header>{paperMainnet && <p>Paper analysis. Market data is mainnet. Equity is the paper book, not a live account. A failed live-account read is not replaced with paper equity.</p>}{dex.trim() && <p>Namespaced DEX markets are inspection-only. Standard perps only can be sized or armed.</p>}{message && <p className="text-amber">{message}</p>}<div className="lab1000x-form"><label>Capital<select value={mode} onChange={(event) => setMode(event.target.value as "paper" | "live-read")}><option value="paper">Paper book</option><option value="live-read">Live account, read only</option></select></label><label>Network<select value={network} onChange={(event) => setNetwork(event.target.value as "testnet" | "mainnet")}><option value="mainnet">Mainnet</option><option value="testnet">Testnet</option></select></label>{mode === "live-read" && <label>Account address<input value={accountAddress} onChange={(event) => setAccountAddress(event.target.value)} placeholder="0x public address" /></label>}<button type="button" disabled={busy} onClick={() => void createScope()}>Use this capital</button><label>Saved scope<select value={scopeId} onChange={(event) => { setScopeId(event.target.value); setCampaignId(""); setSnapshotId(""); setSavedTicket(null); setForm(emptyLabForm()); clearResult(); }}><option value="">Select</option>{(loaded?.scopes ?? []).map((item) => <option key={item.id} value={item.id}>{item.mode} · {item.network} · {item.accountAddress ?? "paper book"}</option>)}</select></label><label>Ticker<input value={coin} onChange={(event) => { setCoin(event.target.value.toUpperCase()); setSnapshotId(""); setSavedTicket(null); setForm(emptyLabForm()); clearResult(); }} placeholder="ETH" /></label><label>DEX<input value={dex} onChange={(event) => { setDex(event.target.value); setSnapshotId(""); setSavedTicket(null); setForm(emptyLabForm()); clearResult(); }} placeholder="blank = standard perp" /></label><label>Campaign<select value={campaignId} onChange={(event) => { setCampaignId(event.target.value); setSnapshotId(""); setSavedTicket(null); setForm(emptyLabForm()); clearResult(); }}><option value="">New from ticker</option>{campaigns.map((item) => <option key={item.id} value={item.id}>{item.state} · {item.displaySymbol} · {item.marketId}</option>)}</select></label><button type="button" className="primary-button" disabled={busy || !scopeId} onClick={() => void analyze()}>Analyze</button>{operatorV2 && (campaign?.state === "DRAFT" || campaign?.state === "VALIDATED") && <button type="button" disabled={busy} onClick={() => void recheck()}>Refresh / Re-check</button>}{!operatorV2 && <button type="button" disabled={busy || !scopeId} onClick={() => void validate()}>Validate</button>}</div><div className="lab1000x-grid"><PlanEditor value={form} busy={busy} onValidate={operatorV2 ? undefined : () => void validate()} onChange={(next) => { setForm(next); clearResult(); }} /><RiskCheck missing={missing} notice={notice} view={shownCheck} jevStatus={jevStatus} assessment={assessment} /><ManualTicket text={shownTicket?.ticketText ?? (shownCheck ? check?.ticketText ?? null : null)} busy={busy} liveBlocked={scope?.mode === "live-read"} armEnabled={Boolean(shownCheck?.eligibility === "calculated" && shownCheck.macroPermission !== "VETO" && scope?.mode === "paper" && check?.allowed && check.ticketText)} ticketRead={ticketRead} onTicketRead={setTicketRead} onArm={() => void arm()} /></div></section>;
 }

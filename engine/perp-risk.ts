@@ -171,6 +171,8 @@ export type PerpRiskPosture = {
   reason: PerpRiskPostureReason;
   state: PerpRiskState;
   symbol?: string;
+  /** DEX of `symbol` when the posture names a position. Empty string is the native book. */
+  dex?: string;
   theme?: RecognizedPerpTheme;
   riskPctOfAccount?: number | null;
   summary: string;
@@ -970,6 +972,18 @@ export function resolvePerpPosturePositionPct(
   return worstPositionRiskPctOfAccount;
 }
 
+/**
+ * Theme badge identity. An explicit posture theme is a theme-level decision.
+ * Otherwise classify the named position by market and DEX. Display-symbol
+ * membership in a theme bucket is not an identity.
+ */
+export function resolvePerpActionTheme(posture: Pick<PerpRiskPosture, "theme" | "symbol" | "dex">): RecognizedPerpTheme | undefined {
+  if (posture.theme) return posture.theme;
+  if (!posture.symbol) return undefined;
+  const classified = classifyPerpTheme(posture.symbol, posture.dex);
+  return isRecognizedPerpTheme(classified) ? classified : undefined;
+}
+
 /** Theme badge pct: use the matching theme aggregate, not account-level downside. */
 export function resolvePerpPostureThemePct(
   theme: RecognizedPerpTheme | undefined,
@@ -998,6 +1012,8 @@ export function derivePerpRiskPosture(input: {
   worstThemeRiskPctOfAccount: number | null;
   positionsWithProtectionGaps: number;
   protectionGapSymbol?: string | null;
+  protectionGapDex?: string | null;
+  worstPositionDex?: string | null;
   exact: boolean;
   themeCoverageExact: boolean;
   hasProfitableExposure: boolean;
@@ -1005,8 +1021,13 @@ export function derivePerpRiskPosture(input: {
   const {
     accountRiskState, accountRiskPctOfAccount, worstPositionRiskState, worstPositionRiskSymbol,
     worstPositionRiskPctOfAccount, worstThemeRiskState, worstTheme, worstThemeRiskPctOfAccount,
-    positionsWithProtectionGaps, protectionGapSymbol, exact, themeCoverageExact, hasProfitableExposure,
+    positionsWithProtectionGaps, protectionGapSymbol, protectionGapDex, worstPositionDex, exact, themeCoverageExact, hasProfitableExposure,
   } = input;
+  const symbolDex = (symbol: string | undefined, preferGap: boolean): string | undefined => {
+    if (!symbol) return undefined;
+    const dex = preferGap ? protectionGapDex ?? worstPositionDex : worstPositionDex;
+    return dex === undefined || dex === null ? undefined : dex;
+  };
 
   if (positionsWithProtectionGaps > 0) {
     const gapSymbol = protectionGapSymbol ?? worstPositionRiskSymbol ?? undefined;
@@ -1015,6 +1036,7 @@ export function derivePerpRiskPosture(input: {
       reason: "PROTECTION_GAP",
       state: "CRITICAL",
       symbol: gapSymbol,
+      dex: symbolDex(gapSymbol, protectionGapSymbol != null),
       summary: gapSymbol
         ? `${gapSymbol} has incomplete stop coverage or unavailable stop data. Define protection before adding risk.`
         : "One or more positions lack complete stop coverage or required stop data. Define protection before adding risk.",
@@ -1052,6 +1074,7 @@ export function derivePerpRiskPosture(input: {
       reason: "POSITION_CRITICAL",
       state: "CRITICAL",
       symbol: worstPositionRiskSymbol ?? undefined,
+      dex: symbolDex(worstPositionRiskSymbol ?? undefined, false),
       riskPctOfAccount: worstPositionRiskPctOfAccount,
       summary: worstPositionRiskSymbol && worstPositionRiskPctOfAccount !== null
         ? `${worstPositionRiskSymbol} exceeds the single-position risk budget at ${worstPositionRiskPctOfAccount.toFixed(1)}% AV. Total book risk remains below the account-critical threshold.`
@@ -1098,6 +1121,7 @@ export function derivePerpRiskPosture(input: {
           : "POSITION_HIGH",
       state: mostSevere([accountRiskState, worstThemeRiskState, worstPositionRiskState]),
       symbol: worstPositionRiskState === "HIGH" || worstPositionRiskState === "ELEVATED" ? worstPositionRiskSymbol ?? undefined : undefined,
+      dex: symbolDex(worstPositionRiskState === "HIGH" || worstPositionRiskState === "ELEVATED" ? worstPositionRiskSymbol ?? undefined : undefined, false),
       theme: worstThemeRiskState === "ELEVATED" ? worstTheme ?? undefined : undefined,
       riskPctOfAccount: accountRiskState === "ELEVATED" ? accountRiskPctOfAccount
         : worstThemeRiskState === "ELEVATED" ? worstThemeRiskPctOfAccount
@@ -1172,12 +1196,14 @@ export function calculatePerpPortfolioRisk(
 
   let worstPositionRiskState: PerpRiskState = "NORMAL";
   let worstPositionRiskSymbol: string | null = null;
+  let worstPositionDex: string | null = null;
   let worstPositionRiskPctOfAccount: number | null = null;
   for (const row of positionRows) {
     if (SEVERITY[row.state] > SEVERITY[worstPositionRiskState]
       || (row.state === worstPositionRiskState && (row.risk.riskPctOfAccount ?? -1) > (worstPositionRiskPctOfAccount ?? -1))) {
       worstPositionRiskState = row.state;
       worstPositionRiskSymbol = row.position.displaySymbol;
+      worstPositionDex = row.position.dex;
       worstPositionRiskPctOfAccount = row.risk.riskPctOfAccount;
     }
   }
@@ -1263,7 +1289,9 @@ export function calculatePerpPortfolioRisk(
   const themeCoverageExact = unclassifiedRiskComplete && unclassifiedRiskDollars <= 0;
 
   const positionsWithProtectionGaps = risks.filter((risk) => risk.protection !== "FULL").length;
-  const protectionGapSymbol = positionRows.find((row) => row.risk.protection !== "FULL")?.position.displaySymbol ?? null;
+  const protectionGap = positionRows.find((row) => row.risk.protection !== "FULL");
+  const protectionGapSymbol = protectionGap?.position.displaySymbol ?? null;
+  const protectionGapDex = protectionGap?.position.dex ?? null;
   const bookProtection = classifyBookProtection(risks);
   const posture = derivePerpRiskPosture({
     accountRiskState,
@@ -1271,11 +1299,13 @@ export function calculatePerpPortfolioRisk(
     worstPositionRiskState,
     worstPositionRiskSymbol,
     worstPositionRiskPctOfAccount,
+    worstPositionDex,
     worstThemeRiskState,
     worstTheme,
     worstThemeRiskPctOfAccount,
     positionsWithProtectionGaps,
     protectionGapSymbol,
+    protectionGapDex,
     exact,
     themeCoverageExact,
     hasProfitableExposure: hasMeaningfulProfitableExposure(positions, risks),

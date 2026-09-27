@@ -265,16 +265,17 @@ test("Codex CLI args are ephemeral, read-only, schema-bound, and ignore the CE r
   assert.ok(!args.includes("workspace-write"));
 });
 
-test("config defaults to Terra medium and can be changed by env without code edits", () => {
+test("config defaults to Sol medium and can be changed by env without code edits", () => {
   const previousModel = process.env.CE_CODEX_MODEL;
   const previousEffort = process.env.CE_CODEX_REASONING_EFFORT;
   delete process.env.CE_CODEX_MODEL;
   delete process.env.CE_CODEX_REASONING_EFFORT;
   try {
-    assert.deepEqual(resolveCodexConfig(), { model: "gpt-5.6-terra", reasoningEffort: "medium" });
+    assert.deepEqual(resolveCodexConfig(), { model: "gpt-5.6-sol", reasoningEffort: "medium" });
     process.env.CE_CODEX_MODEL = "gpt-5.4";
     process.env.CE_CODEX_REASONING_EFFORT = "high";
     assert.deepEqual(resolveCodexConfig(), { model: "gpt-5.4", reasoningEffort: "high" });
+    assert.equal(formatLlmModelLabel("gpt-5.6-sol", "medium"), "Sol · Medium");
     assert.equal(formatLlmModelLabel("gpt-5.6-terra", "medium"), "Terra · Medium");
   } finally {
     if (previousModel === undefined) delete process.env.CE_CODEX_MODEL;
@@ -337,7 +338,7 @@ test("unchanged analysis is cached and refresh forces a new Codex call", async (
   assert.equal(second.source, "cached");
   assert.equal(refreshed.source, "fresh");
   assert.equal(calls, 2);
-  assert.equal(first.modelLabel, "Terra · Medium");
+  assert.equal(first.modelLabel, "Sol · Medium");
 });
 
 test("concurrent requests for the same position share one Codex invocation", async () => {

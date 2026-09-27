@@ -2,7 +2,7 @@ import Database from "better-sqlite3";
 
 import { getSqliteDatabase } from "@/db/sqlite-connection";
 import type {
-  AccountStateRow, CampaignRow, CashflowRow, CheckRow, EventRow, JevAttemptRow, JevCollectionRow, JevObservationLinkRow, JevObservationRow, LabAssessmentRow, LabStore, MilestoneRow, OiSampleRow, PlanRow, ReceiptRow, ScopeRow, SnapshotRow, ViolationRow,
+  AccountStateRow, CampaignRow, CashflowRow, CheckRow, EventRow, JevAttemptRow, JevCollectionRow, JevObservationLinkRow, JevObservationRow, LabAssessmentRow, LabStore, MilestoneRow, OiSampleRow, OperatorReportRow, PlanRow, ReceiptRow, ScopeRow, SnapshotRow, ViolationRow,
 } from "@/db/thousandx-lab-store";
 
 const SCHEMA = `
@@ -237,6 +237,7 @@ CREATE TABLE IF NOT EXISTS lab1000x_jev_observations (
   collection_status TEXT NOT NULL,
   evidence_as_of TEXT,
   collected_at TEXT NOT NULL,
+  response_json TEXT,
   error TEXT
 );
 CREATE TABLE IF NOT EXISTS lab1000x_jev_links (
@@ -262,6 +263,16 @@ CREATE TABLE IF NOT EXISTS lab1000x_jev_attempts (
   error TEXT,
   collected_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS lab1000x_operator_reports (
+  id TEXT PRIMARY KEY,
+  scope_id TEXT NOT NULL,
+  campaign_id TEXT NOT NULL,
+  report_id TEXT NOT NULL,
+  terms_hash TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS lab1000x_operator_report_identity ON lab1000x_operator_reports(scope_id, report_id);
 `;
 
 type Row = Record<string, unknown>;
@@ -285,6 +296,8 @@ export class SqliteThousandXLabStore implements LabStore {
     this.db.exec(SCHEMA);
     const columns = this.db.prepare("PRAGMA table_info(lab1000x_campaigns)").all() as Array<{ name: string }>;
     if (!columns.some((column) => column.name === "applied_net_pnl")) this.db.exec("ALTER TABLE lab1000x_campaigns ADD COLUMN applied_net_pnl REAL");
+    const observationColumns = this.db.prepare("PRAGMA table_info(lab1000x_jev_observations)").all() as Array<{ name: string }>;
+    if (!observationColumns.some((column) => column.name === "response_json")) this.db.exec("ALTER TABLE lab1000x_jev_observations ADD COLUMN response_json TEXT");
     this.db.exec(`INSERT INTO lab1000x_jev_links (id, observation_id, observation_key, scope_id, snapshot_id, analysis_id, assessment_id, campaign_id, request_hash, collected_at)
       SELECT id, id, observation_key, scope_id, snapshot_id, analysis_id, assessment_id, campaign_id, request_hash, collected_at
       FROM lab1000x_jev_observations
@@ -307,7 +320,7 @@ export class SqliteThousandXLabStore implements LabStore {
   }
 
   listScopes(): ScopeRow[] {
-    return this.db.prepare("SELECT * FROM lab1000x_scopes ORDER BY created_at").all().map(scope);
+    return mapRows(this.db.prepare("SELECT * FROM lab1000x_scopes ORDER BY created_at").all(), scope);
   }
 
   getScope(id: string): ScopeRow | null {
@@ -339,7 +352,7 @@ export class SqliteThousandXLabStore implements LabStore {
   }
 
   listSnapshots(scopeId: string): SnapshotRow[] {
-    return this.db.prepare("SELECT * FROM lab1000x_snapshots WHERE scope_id=? ORDER BY created_at").all(scopeId).map(snapshot);
+    return mapRows(this.db.prepare("SELECT * FROM lab1000x_snapshots WHERE scope_id=? ORDER BY created_at").all(scopeId), snapshot);
   }
 
   insertCampaign(row: CampaignRow): void {
@@ -358,7 +371,7 @@ export class SqliteThousandXLabStore implements LabStore {
   }
 
   listCampaigns(scopeId: string): CampaignRow[] {
-    return this.db.prepare("SELECT * FROM lab1000x_campaigns WHERE scope_id=? ORDER BY created_at").all(scopeId).map(campaign);
+    return mapRows(this.db.prepare("SELECT * FROM lab1000x_campaigns WHERE scope_id=? ORDER BY created_at").all(scopeId), campaign);
   }
 
   insertPlan(row: PlanRow): void {
@@ -410,7 +423,7 @@ export class SqliteThousandXLabStore implements LabStore {
   }
 
   listEvents(scopeId: string): EventRow[] {
-    return this.db.prepare("SELECT * FROM lab1000x_events WHERE scope_id=? ORDER BY created_at").all(scopeId).map(event);
+    return mapRows(this.db.prepare("SELECT * FROM lab1000x_events WHERE scope_id=? ORDER BY created_at").all(scopeId), event);
   }
 
   insertViolation(row: ViolationRow): void {
@@ -419,7 +432,7 @@ export class SqliteThousandXLabStore implements LabStore {
   }
 
   listViolations(scopeId: string): ViolationRow[] {
-    return this.db.prepare("SELECT * FROM lab1000x_violations WHERE scope_id=? ORDER BY created_at").all(scopeId).map(violation);
+    return mapRows(this.db.prepare("SELECT * FROM lab1000x_violations WHERE scope_id=? ORDER BY created_at").all(scopeId), violation);
   }
 
   insertCashflow(row: CashflowRow): void {
@@ -428,7 +441,16 @@ export class SqliteThousandXLabStore implements LabStore {
   }
 
   listCashflows(scopeId: string): CashflowRow[] {
-    return this.db.prepare("SELECT * FROM lab1000x_cashflows WHERE scope_id=? ORDER BY created_at").all(scopeId).map(cashflow);
+    return mapRows(this.db.prepare("SELECT * FROM lab1000x_cashflows WHERE scope_id=? ORDER BY created_at").all(scopeId), cashflow);
+  }
+
+  insertOperatorReport(row: OperatorReportRow): void {
+    this.db.prepare(`INSERT INTO lab1000x_operator_reports (id,scope_id,campaign_id,report_id,terms_hash,result_json,created_at) VALUES (?,?,?,?,?,?,?)`)
+      .run(row.id, row.scopeId, row.campaignId, row.reportId, row.termsHash, row.resultJson, row.createdAt);
+  }
+
+  operatorReportByKey(scopeId: string, reportId: string): OperatorReportRow | null {
+    return maybe(this.db.prepare("SELECT * FROM lab1000x_operator_reports WHERE scope_id=? AND report_id=?").get(scopeId, reportId), operatorReport);
   }
 
   insertMilestone(row: MilestoneRow): void {
@@ -437,7 +459,7 @@ export class SqliteThousandXLabStore implements LabStore {
   }
 
   listMilestones(scopeId: string): MilestoneRow[] {
-    return this.db.prepare("SELECT * FROM lab1000x_milestones WHERE scope_id=? ORDER BY milestone").all(scopeId).map(milestone);
+    return mapRows(this.db.prepare("SELECT * FROM lab1000x_milestones WHERE scope_id=? ORDER BY milestone").all(scopeId), milestone);
   }
 
   insertOi(row: OiSampleRow): void {
@@ -446,7 +468,7 @@ export class SqliteThousandXLabStore implements LabStore {
   }
 
   listOi(network: string, marketId: string): OiSampleRow[] {
-    return this.db.prepare("SELECT * FROM lab1000x_oi_samples WHERE network=? AND market_id=? ORDER BY sampled_at").all(network, marketId).map(oi);
+    return mapRows(this.db.prepare("SELECT * FROM lab1000x_oi_samples WHERE network=? AND market_id=? ORDER BY sampled_at").all(network, marketId), oi);
   }
 
   insertJev(row: JevCollectionRow): void {
@@ -455,7 +477,7 @@ export class SqliteThousandXLabStore implements LabStore {
   }
 
   listJev(scopeId: string): JevCollectionRow[] {
-    return this.db.prepare("SELECT * FROM lab1000x_jev_collections WHERE scope_id=? ORDER BY collected_at").all(scopeId).map(jev);
+    return mapRows(this.db.prepare("SELECT * FROM lab1000x_jev_collections WHERE scope_id=? ORDER BY collected_at").all(scopeId), jev);
   }
 
   upsertAssessment(row: LabAssessmentRow): LabAssessmentRow {
@@ -465,7 +487,7 @@ export class SqliteThousandXLabStore implements LabStore {
   }
 
   listAssessments(scopeId: string): LabAssessmentRow[] {
-    return this.db.prepare("SELECT * FROM lab1000x_assessments WHERE scope_id=? ORDER BY created_at").all(scopeId).map(assessmentRow);
+    return mapRows(this.db.prepare("SELECT * FROM lab1000x_assessments WHERE scope_id=? ORDER BY created_at").all(scopeId), assessmentRow);
   }
 
   getAssessmentByAnalysisId(analysisId: string): LabAssessmentRow | null {
@@ -475,8 +497,8 @@ export class SqliteThousandXLabStore implements LabStore {
 
   insertObservation(row: JevObservationRow): { row: JevObservationRow; inserted: boolean } {
     try {
-      this.db.prepare(`INSERT INTO lab1000x_jev_observations (id,observation_key,assessment_id,analysis_id,snapshot_id,scope_id,network,market_id,dex,coin,episode_bar_open,market_evidence_hash,request_hash,snapshot_digest,policy_id,policy_digest,schema_version,rubric_version,requested_model,resolved_model,analysis_state,candidate_setup,candidate_side,campaign_id,outcome_json,answers_json,availability_json,collection_status,evidence_as_of,collected_at,error) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(row.id, row.observationKey, row.assessmentId, row.analysisId, row.snapshotId, row.scopeId, row.network, row.marketId, row.dex, row.coin, row.episodeBarOpen, row.marketEvidenceHash, row.requestHash, row.snapshotDigest, row.policyId, row.policyDigest, row.schemaVersion, row.rubricVersion, row.requestedModel, row.resolvedModel, row.analysisState, row.candidateSetup, row.candidateSide, row.campaignId, row.outcomeJson, row.answersJson, row.availabilityJson, row.collectionStatus, row.evidenceAsOf, row.collectedAt, row.error);
+      this.db.prepare(`INSERT INTO lab1000x_jev_observations (id,observation_key,assessment_id,analysis_id,snapshot_id,scope_id,network,market_id,dex,coin,episode_bar_open,market_evidence_hash,request_hash,snapshot_digest,policy_id,policy_digest,schema_version,rubric_version,requested_model,resolved_model,analysis_state,candidate_setup,candidate_side,campaign_id,outcome_json,answers_json,availability_json,collection_status,evidence_as_of,collected_at,response_json,error) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(row.id, row.observationKey, row.assessmentId, row.analysisId, row.snapshotId, row.scopeId, row.network, row.marketId, row.dex, row.coin, row.episodeBarOpen, row.marketEvidenceHash, row.requestHash, row.snapshotDigest, row.policyId, row.policyDigest, row.schemaVersion, row.rubricVersion, row.requestedModel, row.resolvedModel, row.analysisState, row.candidateSetup, row.candidateSide, row.campaignId, row.outcomeJson, row.answersJson, row.availabilityJson, row.collectionStatus, row.evidenceAsOf, row.collectedAt, row.responseJson, row.error);
       this.insertObservationLink({
         id: row.id, observationId: row.id, observationKey: row.observationKey, scopeId: row.scopeId, snapshotId: row.snapshotId,
         analysisId: row.analysisId, assessmentId: row.assessmentId, campaignId: row.campaignId, requestHash: row.requestHash, collectedAt: row.collectedAt,
@@ -505,7 +527,7 @@ export class SqliteThousandXLabStore implements LabStore {
   }
 
   listObservationLinks(scopeId: string): JevObservationLinkRow[] {
-    return this.db.prepare("SELECT * FROM lab1000x_jev_links WHERE scope_id=? ORDER BY collected_at").all(scopeId).map(observationLink);
+    return mapRows(this.db.prepare("SELECT * FROM lab1000x_jev_links WHERE scope_id=? ORDER BY collected_at").all(scopeId), observationLink);
   }
 
   listObservations(scopeId: string): JevObservationRow[] {
@@ -531,12 +553,16 @@ export class SqliteThousandXLabStore implements LabStore {
   }
 
   listAttempts(scopeId: string): JevAttemptRow[] {
-    return this.db.prepare("SELECT * FROM lab1000x_jev_attempts WHERE scope_id=? ORDER BY collected_at").all(scopeId).map(attemptRow);
+    return mapRows(this.db.prepare("SELECT * FROM lab1000x_jev_attempts WHERE scope_id=? ORDER BY collected_at").all(scopeId), attemptRow);
   }
 }
 
 function maybe<T>(value: unknown, map: (row: Row) => T): T | null {
   return value ? map(value as Row) : null;
+}
+
+function mapRows<T>(values: unknown[], map: (row: Row) => T): T[] {
+  return values.map((row) => map(row as Row));
 }
 
 function scope(row: Row): ScopeRow {
@@ -575,6 +601,10 @@ function violation(row: Row): ViolationRow {
   return { id: String(row.id), scopeId: String(row.scope_id), campaignId: str(row.campaign_id), rule: String(row.rule), command: String(row.command), detail: String(row.detail), createdAt: String(row.created_at) };
 }
 
+function operatorReport(row: Row): OperatorReportRow {
+  return { id: String(row.id), scopeId: String(row.scope_id), campaignId: String(row.campaign_id), reportId: String(row.report_id), termsHash: String(row.terms_hash), resultJson: String(row.result_json), createdAt: String(row.created_at) };
+}
+
 function cashflow(row: Row): CashflowRow {
   return { id: String(row.id), scopeId: String(row.scope_id), kind: String(row.kind), amount: Number(row.amount), note: String(row.note), createdAt: String(row.created_at) };
 }
@@ -594,7 +624,7 @@ function observationRow(row: Row): JevObservationRow {
     requestHash: String(row.request_hash), snapshotDigest: String(row.snapshot_digest), policyId: String(row.policy_id), policyDigest: String(row.policy_digest), schemaVersion: String(row.schema_version),
     rubricVersion: String(row.rubric_version), requestedModel: String(row.requested_model), resolvedModel: str(row.resolved_model), analysisState: String(row.analysis_state),
     candidateSetup: str(row.candidate_setup), candidateSide: str(row.candidate_side), campaignId: str(row.campaign_id), outcomeJson: str(row.outcome_json),
-    answersJson: String(row.answers_json), availabilityJson: String(row.availability_json), collectionStatus: String(row.collection_status), evidenceAsOf: str(row.evidence_as_of), collectedAt: String(row.collected_at), error: str(row.error),
+    answersJson: String(row.answers_json), availabilityJson: String(row.availability_json), collectionStatus: String(row.collection_status), evidenceAsOf: str(row.evidence_as_of), collectedAt: String(row.collected_at), responseJson: str(row.response_json), error: str(row.error),
   };
 }
 

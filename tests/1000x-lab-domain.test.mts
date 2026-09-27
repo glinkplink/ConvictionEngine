@@ -137,6 +137,7 @@ test("schema rejects prohibited sizing, NaN, empty targets, and naive dates", ()
 test("long and short stops, zero decimals, and rounded ticket risk", () => {
   assert.equal(floorSize(1.29, 0), 1);
   assert.equal(roundPx(100.123456, 0), Number(roundPx(100.123456, 0).toFixed(6)));
+  assert.equal(roundPx(123456, 1), 123456);
   assert.throws(() => assertTighterStop("LONG", 80, 80, 100), IllegalAction);
   assert.throws(() => assertTighterStop("LONG", 80, 100, 100), IllegalAction);
   assert.throws(() => assertTighterStop("SHORT", 120, 100, 100), IllegalAction);

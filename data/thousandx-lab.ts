@@ -53,6 +53,7 @@ export type LabCheckResult = {
   allowed?: boolean;
   reasons?: string[];
   ticketDigest?: string;
+  ticketText?: string | null;
   persistedAccount?: boolean;
   paper?: boolean;
   liveArmBlocked?: boolean;

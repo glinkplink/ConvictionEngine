@@ -21,6 +21,8 @@ test("Lab labels distinguish paper, manual tickets, and native SQLite", () => {
   assert.match(lab, /PAPER/);
   assert.match(lab, /Live Lab policy adoption required|liveArmMessage/);
   assert.match(ticket, /MANUAL ONLY — nothing submitted/);
+  assert.match(ticket, /I have read this ticket/);
+  assert.match(lab, /acknowledged: true/);
   assert.match(ticket, /Live Lab policy adoption required/);
   assert.match(lab, /labClient\.load\(\)/);
   assert.equal(lab.includes("setInterval"), false);

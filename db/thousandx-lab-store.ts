@@ -131,6 +131,15 @@ export type ReceiptRow = {
 export type EventRow = { id: string; scopeId: string; campaignId: string | null; kind: string; payloadJson: string; createdAt: string };
 export type ViolationRow = { id: string; scopeId: string; campaignId: string | null; rule: string; command: string; detail: string; createdAt: string };
 export type CashflowRow = { id: string; scopeId: string; kind: string; amount: number; note: string; createdAt: string };
+export type OperatorReportRow = {
+  id: string;
+  scopeId: string;
+  campaignId: string;
+  reportId: string;
+  termsHash: string;
+  resultJson: string;
+  createdAt: string;
+};
 export type MilestoneRow = { id: string; scopeId: string; milestone: number; lockedAt: string; protectedFloor: number; milestoneBasis: number; campaignNav: number };
 export type OiSampleRow = { id: string; scopeId: string; network: string; marketId: string; dex: string; oi: number; sampledAt: string };
 export type JevCollectionRow = {
@@ -199,6 +208,7 @@ export type JevObservationRow = {
   collectionStatus: string;
   evidenceAsOf: string | null;
   collectedAt: string;
+  responseJson: string | null;
   error: string | null;
 };
 
@@ -258,6 +268,8 @@ export interface LabStore {
   listViolations(scopeId: string): ViolationRow[];
   insertCashflow(row: CashflowRow): void;
   listCashflows(scopeId: string): CashflowRow[];
+  insertOperatorReport(row: OperatorReportRow): void;
+  operatorReportByKey(scopeId: string, reportId: string): OperatorReportRow | null;
   insertMilestone(row: MilestoneRow): void;
   listMilestones(scopeId: string): MilestoneRow[];
   insertOi(row: OiSampleRow): void;

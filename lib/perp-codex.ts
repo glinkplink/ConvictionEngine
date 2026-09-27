@@ -11,7 +11,7 @@ import {
 } from "@/data/perp-llm-analysis";
 import { PERP_LLM_ANALYSIS_PROMPT } from "@/lib/perp-llm-prompt";
 
-export const DEFAULT_CODEX_MODEL = "gpt-5.6-terra";
+export const DEFAULT_CODEX_MODEL = "gpt-5.6-sol";
 export const DEFAULT_CODEX_REASONING_EFFORT = "medium";
 export const CODEX_TIMEOUT_MS = 180_000;
 
@@ -59,7 +59,7 @@ export function resolveCodexConfig(): CodexConfig {
 }
 
 export function formatLlmModelLabel(model: string, reasoningEffort: string): string {
-  const modelLabel = /terra/i.test(model) ? "Terra" : model;
+  const modelLabel = /terra/i.test(model) ? "Terra" : /sol/i.test(model) ? "Sol" : model;
   const effortLabel = reasoningEffort ? `${reasoningEffort.charAt(0).toUpperCase()}${reasoningEffort.slice(1)}` : reasoningEffort;
   return `${modelLabel} · ${effortLabel}`;
 }

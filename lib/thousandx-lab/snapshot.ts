@@ -14,11 +14,10 @@ import {
   wilderAtr,
 } from "@/engine/thousandx-lab/indicators";
 import { LAB_POLICY } from "@/engine/thousandx-lab/policy";
-import { HyperliquidClient, type FetchLike } from "@/lib/hyperliquid-client";
+import { HyperliquidClient, normalizeUsdc, type FetchLike } from "@/lib/hyperliquid-client";
 import {
   normalizeAbstractionMode,
   parseStakingHype,
-  parseUsdcAvailableAfterMaintenance,
   resolveHyperliquidAccountSummary,
   usesSharedUnifiedCollateral,
 } from "@/lib/hyperliquid-account-summary";
@@ -274,8 +273,7 @@ export async function readLabMarket(request: LabReadRequest, fetcher: FetchLike 
     const stakingHype = parseStakingHype(delegator);
     let hypeMark: number | null = null;
     if (stakingHype > 0) {
-      const standard = request.dex === "" ? null : await client.getMarketContexts("");
-      const contexts = standard ?? await client.getMarketContexts("");
+      const contexts = await client.getMarketContexts("");
       hypeMark = contexts.get("HYPE")?.markPrice ?? null;
       if (hypeMark === null) facts.readErrors.push("HYPE mark UNKNOWN");
     }
@@ -288,14 +286,15 @@ export async function readLabMarket(request: LabReadRequest, fetcher: FetchLike 
       facts.readErrors.push("account state UNKNOWN");
       return facts;
     }
+    const spotUsdc = normalizeUsdc(spot, request.accountAddress);
     const summary = resolveHyperliquidAccountSummary({
       accountId: request.accountAddress,
       abstractionMode: abstraction,
       dayAccountValue: portfolio.dayAccountValue,
       stakingHype,
       hypeMark,
-      usdcTotal: parseUsdcAvailableAfterMaintenance(spot) === null ? 0 : 0,
-      availableAfterMaintenance: parseUsdcAvailableAfterMaintenance(spot),
+      usdcTotal: spotUsdc.total,
+      availableAfterMaintenance: spotUsdc.availableAfterMaintenance,
       nativeAccountValue: native.state.accountValue ?? 0,
       nativeWithdrawable: native.state.withdrawable ?? 0,
       totalNotional: states.reduce((sum, item) => sum + (item.state?.totalNotional ?? 0), 0),
@@ -312,7 +311,7 @@ export async function readLabMarket(request: LabReadRequest, fetcher: FetchLike 
     facts.marginUsed = marginValues.some((value) => value === null) ? null : summary.totalMarginUsed;
     if (facts.marginUsed === null) facts.readErrors.push("margin UNKNOWN");
     facts.equitySource = "venue";
-    facts.accountAsOf = request.now.toISOString();
+    facts.accountAsOf = new Date().toISOString();
   } catch (error) {
     facts.readErrors.push(error instanceof Error ? error.message : "account read failed");
     facts.tradingEquity = null;

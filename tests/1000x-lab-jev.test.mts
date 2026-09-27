@@ -128,10 +128,11 @@ test("missing evidence stays partial, and a different model is a different obser
   assert.match(collected.error ?? "", /missing evidence: positioning_quality/);
   const opposed = projectJevEvidence(assessLabMarket(snapshot(rows, { funding: -0.01, oiStalled: false }), now));
   assert.equal(opposed.availability.find((item) => item.id === "positioning_quality")?.availability, "DEFERRED");
-  const shared = { marketEvidenceHash: "evidence", answers: collected.answers, questionIds: Object.keys(missingOi.questions), policyId: "1000x-lab-operator-v2", schemaVersion: "1000x-lab-assessment-4" };
+  const shared = { scopeId: "scope-a", marketEvidenceHash: "evidence", answers: collected.answers, questionIds: Object.keys(missingOi.questions), policyId: "1000x-lab-operator-v2", schemaVersion: "1000x-lab-assessment-4" };
   assert.equal(JEV_RUBRIC_VERSION, "1000x-lab-jev-rubric-2");
   assert.notEqual(observationKey({ ...shared, resolvedModel: "jev-1.13.0" }), observationKey({ ...shared, resolvedModel: "jev-1.14.0" }));
   assert.equal(observationKey({ ...shared, resolvedModel: "jev-1.13.0" }), observationKey({ ...shared, resolvedModel: "jev-1.13.0" }));
+  assert.notEqual(observationKey({ ...shared, resolvedModel: "jev-1.13.0" }), observationKey({ ...shared, scopeId: "scope-b", resolvedModel: "jev-1.13.0" }));
 });
 
 test("identical observations dedupe across overlapping writes, and a failure does not block a retry", async () => {
@@ -149,7 +150,7 @@ test("identical observations dedupe across overlapping writes, and a failure doe
     requestHash: "request", snapshotDigest: "digest", policyId: "1000x-lab-operator-v2", policyDigest: "policy", schemaVersion: "1000x-lab-assessment-3",
     rubricVersion: "1000x-lab-jev-rubric-1", requestedModel: "jev-latest", resolvedModel: "jev-1.13.0", analysisState: "DEVELOPING",
     candidateSetup: "A", candidateSide: "LONG", campaignId: null, outcomeJson: null, answersJson: "{}", availabilityJson: "[]",
-    collectionStatus: "COMPLETE", evidenceAsOf: "2026-01-05T20:00:00.000Z", collectedAt: "2026-01-05T20:00:01.000Z", error: null,
+    collectionStatus: "COMPLETE", evidenceAsOf: "2026-01-05T20:00:00.000Z", collectedAt: "2026-01-05T20:00:01.000Z", responseJson: "{\"model\":\"jev-1.13.0\"}", error: null,
   };
   db.exec("BEGIN IMMEDIATE");
   const child = spawn(process.execPath, ["--experimental-strip-types", "--import", path.join(process.cwd(), "tests/alias-loader.mjs"), path.join(process.cwd(), "tests/1000x-lab-jev-worker.mts"), dbPath, "same-key"], { stdio: "pipe" });

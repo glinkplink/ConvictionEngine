@@ -8,6 +8,7 @@ import { buildCodexExecArgs, classifyCodexFailure, resolveCodexBinary, resolveCo
 export const LAB_PROMPT_VERSION = "1000x-lab-operator-v2-prompt-2";
 export const LAB_NARRATIVE_PROMPT_VERSION = "1000x-lab-analysis-narrative-2";
 export const LAB_CODEX_TIMEOUT_MS = 180_000;
+const LAB_CODEX_STDERR_CAP = 64 * 1024;
 
 export const LAB_CODEX_PROMPT = `You fill qualitative context for a 1000x Lab operator ticket.
 
@@ -239,14 +240,17 @@ export async function runLabCodex(input: { promptContext: string; prompt?: strin
   });
   try {
     const result = await new Promise<{ exitCode: number | null; timedOut: boolean; stderr: string }>((resolve, reject) => {
-      const child = spawn(binary, args, { cwd: workdir, env: childEnv(binary), stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(binary, args, { cwd: workdir, env: childEnv(binary), stdio: ["ignore", "ignore", "pipe"] });
       let stderr = "";
       let timedOut = false;
       const timer = setTimeout(() => {
         timedOut = true;
         child.kill("SIGKILL");
       }, input.timeoutMs ?? LAB_CODEX_TIMEOUT_MS);
-      child.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        if (stderr.length >= LAB_CODEX_STDERR_CAP) return;
+        stderr += chunk.toString().slice(0, LAB_CODEX_STDERR_CAP - stderr.length);
+      });
       child.on("error", (error) => {
         clearTimeout(timer);
         reject(error);

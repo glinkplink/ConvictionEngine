@@ -4,7 +4,8 @@ export type Attempt = {
   thesisId: string;
   at: Date;
   realizedLoss: number | null;
-  originalR0: number;
+  /** ARM receipt authorization. Null means the original ceiling is unknown. */
+  originalR0: number | null;
 };
 
 export function utcDay(now: Date): string {
@@ -94,11 +95,19 @@ export function cooldownReasons(input: {
   if (recent.length >= LAB_POLICY.maxThesisAttempts) reasons.push("two attempts per thesis in 7 days");
   else if (recent.length) {
     if (!input.fresh) reasons.push("retry requires a fresh 4H signal");
+    let known = true;
     if (recent.some((item) => item.realizedLoss === null || !Number.isFinite(item.realizedLoss))) {
       reasons.push("realized outcome UNKNOWN");
-    } else {
+      known = false;
+    }
+    if (recent.some((item) => item.originalR0 === null || !Number.isFinite(item.originalR0) || item.originalR0 <= 0)) {
+      reasons.push("original authorization UNKNOWN");
+      known = false;
+    }
+    if (known) {
       const realized = recent.reduce((sum, item) => sum + Math.max(0, item.realizedLoss ?? 0), 0);
-      if (realized + input.newDownside > recent[0].originalR0 + 1e-9) reasons.push("retry downside exceeds original R0");
+      const ceiling = recent[0].originalR0;
+      if (ceiling === null || realized + input.newDownside > ceiling + 1e-9) reasons.push("retry downside exceeds original R0");
     }
   }
   return { reasons, weeklyUntil: weekly.until, breachWeek: weekly.breachWeek };

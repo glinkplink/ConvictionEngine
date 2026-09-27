@@ -186,7 +186,7 @@ function normalizeHistory(raw: unknown): HyperliquidHistory {
   };
 }
 
-function normalizeUsdc(raw: unknown, accountId: string): HyperliquidSpotUsdc {
+export function normalizeUsdc(raw: unknown, accountId: string): HyperliquidSpotUsdc {
   const state = asRecord(raw, "spot clearinghouse state");
   const balances = asArray(state.balances, "spot balances");
   const availableAfterMaintenance = parseUsdcAvailableAfterMaintenance(state);
