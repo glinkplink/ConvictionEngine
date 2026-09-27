@@ -269,6 +269,7 @@ export interface LabStore {
   getAssessmentByAnalysisId(analysisId: string): LabAssessmentRow | null;
   insertObservation(row: JevObservationRow): { row: JevObservationRow; inserted: boolean };
   insertObservationLink(row: JevObservationLinkRow): { inserted: boolean };
+  assignSnapshotCampaign(scopeId: string, snapshotId: string, campaignId: string): void;
   listObservationLinks(scopeId: string): JevObservationLinkRow[];
   listObservations(scopeId: string): JevObservationRow[];
   insertAttempt(row: JevAttemptRow): void;

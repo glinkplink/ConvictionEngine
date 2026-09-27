@@ -9,7 +9,7 @@ import { RiskCheck } from "@/components/thousandx-lab/RiskCheck";
 import { applyLevelRead, emptyLabForm, missingStructuralInputs, sameBound, structuralProposal, visibleTicket, type LabCheckResult, type LabForm, type LabLoad, type LevelNotice, type SavedTicket } from "@/data/thousandx-lab";
 import type { LabAssessment } from "@/engine/thousandx-lab/assessment";
 import { labClient } from "@/lib/thousandx-lab/client";
-import { runLabAnalyze } from "@/lib/thousandx-lab/analyze-session";
+import { createAnalysisBusy, runLabAnalyze } from "@/lib/thousandx-lab/analyze-session";
 
 export function ThousandXLab() {
   const [loaded, setLoaded] = useState<LabLoad | null>(null);
@@ -30,7 +30,7 @@ export function ThousandXLab() {
   const [jevStatus, setJevStatus] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const analysis = useRef(0);
+  const analysis = useRef(createAnalysisBusy());
 
   async function refresh() {
     const data = await labClient.load() as LabLoad;
@@ -62,17 +62,19 @@ export function ThousandXLab() {
   const operatorV2 = scope?.policyId === "1000x-lab-operator-v2";
 
   function clearResult() {
-    analysis.current += 1;
+    const token = analysis.current.clear();
+    setBusy(false);
     setCheck(null);
     setMissing([]);
     setNotice(null);
     setAssessment(null);
     setMessage("");
     setJevStatus(null);
+    return token;
   }
 
   async function createScope() {
-    clearResult();
+    const token = clearResult();
     setBusy(true);
     try {
       const created = await labClient.createScope(mode === "paper" ? { mode, network } : { mode, network, accountAddress }) as { error?: string; scope?: { id: string } };
@@ -86,12 +88,12 @@ export function ThousandXLab() {
       setSavedTicket(null);
       await refresh();
     } finally {
-      setBusy(false);
+      if (analysis.current.finish(token)) setBusy(false);
     }
   }
 
   async function analyze() {
-    const token = ++analysis.current;
+    const token = analysis.current.begin();
     setCheck(null);
     setMissing([]);
     setNotice(null);
@@ -109,7 +111,7 @@ export function ThousandXLab() {
     setBusy(true);
     try {
       await runLabAnalyze({
-        isCurrent: () => token === analysis.current,
+        isCurrent: () => analysis.current.finish(token),
         policyId: scope.policyId,
         scopeId: scope.id,
         marketId,
@@ -123,12 +125,12 @@ export function ThousandXLab() {
         },
       });
     } finally {
-      if (token === analysis.current) setBusy(false);
+      if (analysis.current.finish(token)) setBusy(false);
     }
   }
 
   async function validate() {
-    const token = ++analysis.current;
+    const token = analysis.current.begin();
     setCheck(null);
     setMissing([]);
     setNotice(null);
@@ -155,7 +157,7 @@ export function ThousandXLab() {
     setBusy(true);
     try {
       const snap = await labClient.snapshot({ scopeId: scope.id, marketId, dex: dex.trim(), coin: coin.trim().toUpperCase() }) as { error?: string; snapshotId?: string };
-      if (token !== analysis.current) return;
+      if (!analysis.current.finish(token)) return;
       if (snap.error || !snap.snapshotId) {
         setMessage(snap.error ?? "Snapshot failed.");
         return;
@@ -164,13 +166,13 @@ export function ThousandXLab() {
       const saved = existing && (existing.state === "DRAFT" || existing.state === "VALIDATED")
         ? await labClient.revisePlan(existing.id, { proposal }) as { error?: string; campaignId?: string }
         : await labClient.createPlan({ scopeId: scope.id, marketId, dex: dex.trim(), coin: coin.trim().toUpperCase(), proposal }) as { error?: string; campaignId?: string };
-      if (token !== analysis.current) return;
+      if (!analysis.current.finish(token)) return;
       if (saved.error || !saved.campaignId) {
         setMessage(saved.error ?? "Plan was not saved.");
         return;
       }
       const checked = await labClient.check(saved.campaignId, { snapshotId: snap.snapshotId }) as LabCheckResult;
-      if (token !== analysis.current) return;
+      if (!analysis.current.finish(token)) return;
       if (checked.error || !checked.view) {
         setMessage(checked.error ?? "Check failed.");
         return;
@@ -178,15 +180,15 @@ export function ThousandXLab() {
       setCampaignId(saved.campaignId);
       setSnapshotId(snap.snapshotId);
       await refresh();
-      if (token !== analysis.current) return;
+      if (!analysis.current.finish(token)) return;
       setCheck(checked);
     } finally {
-      setBusy(false);
+      if (analysis.current.finish(token)) setBusy(false);
     }
   }
 
   async function recheck() {
-    const token = ++analysis.current;
+    const token = analysis.current.begin();
     setMessage("");
     setNotice(null);
     setAssessment(null);
@@ -201,29 +203,30 @@ export function ThousandXLab() {
     setBusy(true);
     try {
       const snap = await labClient.snapshot({ scopeId: scope.id, marketId, dex: dex.trim(), coin: coin.trim().toUpperCase() }) as { error?: string; snapshotId?: string };
-      if (token !== analysis.current) return;
+      if (!analysis.current.finish(token)) return;
       if (snap.error || !snap.snapshotId) {
         setMessage(snap.error ?? "Snapshot failed.");
         return;
       }
       const checked = await labClient.check(campaign.id, { snapshotId: snap.snapshotId }) as LabCheckResult;
-      if (token !== analysis.current) return;
+      if (!analysis.current.finish(token)) return;
       if (checked.error || !checked.view) {
         setMessage(checked.error ?? "Check failed.");
         return;
       }
       setSnapshotId(snap.snapshotId);
       await refresh();
-      if (token !== analysis.current) return;
+      if (!analysis.current.finish(token)) return;
       setCheck(checked);
       setMessage(checked.allowed ? "Evidence was refreshed against the saved plan. Confirm this ticket, then ARM." : "The saved plan was re-checked. ARM stays unavailable until this preview is clear.");
     } finally {
-      setBusy(false);
+      if (analysis.current.finish(token)) setBusy(false);
     }
   }
 
   async function arm() {
     if (!shownCheck || !check?.checkId || !check.ticketDigest || !campaignId) return;
+    const token = analysis.current.begin();
     setBusy(true);
     setMessage("");
     try {
@@ -242,7 +245,7 @@ export function ThousandXLab() {
       setSavedTicket({ campaignId, scopeId, snapshotId, marketId, ticketText: armed.ticketText });
       await refresh();
     } finally {
-      setBusy(false);
+      if (analysis.current.finish(token)) setBusy(false);
     }
   }
 

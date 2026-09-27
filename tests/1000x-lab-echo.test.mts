@@ -109,6 +109,12 @@ test("free prose cannot borrow a number or contradict a frozen fact", () => {
   });
   assert.equal(narrative.ok, true);
   if (narrative.ok) assert.equal(narrative.narrative.market_structure, "Daily regime is bull. This remains incomplete.");
+  const inventedAction = verifyNarrative(developing, {
+    narrative: { closest_setup: "A", next_deterministic_event: "4H close at or above 101", claims: [], explanation: "立即买入" },
+    immutable_confirmation: developing,
+  });
+  assert.equal(inventedAction.ok, false);
+  if (!inventedAction.ok) assert.equal(inventedAction.code, "MODEL_BOUND_VIOLATION");
   const bear = verifyNarrative(developing, {
     narrative: { closest_setup: "A", next_deterministic_event: "4H close at or above 101", claims: ["daily_regime"], explanation: "Daily regime is bear" },
     immutable_confirmation: developing,

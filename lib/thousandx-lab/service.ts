@@ -11,7 +11,7 @@ import { LAB_MACRO_VETO_REASON, labMacroPermission, type LabMacroFact, type LabM
 import { cashPosition, equityAfterCashflow, type CashflowKind } from "@/engine/thousandx-lab/milestones";
 import { cancellationReasons, predicatesFor } from "@/engine/thousandx-lab/cancellations";
 import { assessLabMarket, narrativeEnvelope, type AssessmentEvidence, type LabAssessment } from "@/engine/thousandx-lab/assessment";
-import { operatorEnvelope, verifyModelOutput, verifyNarrative } from "@/engine/thousandx-lab/echo";
+import { claimCatalog, operatorEnvelope, verifyModelOutput, verifyNarrative } from "@/engine/thousandx-lab/echo";
 import { bindPlanFacts, measurePlanGeometry, planFactsIntact, type PlanFacts, type PlanGeometry } from "@/engine/thousandx-lab/facts";
 import { LAB_POLICY, LAB_POLICY_ID, LAB_POLICY_V2_ID, LAB_STANDARD_PERPS_ONLY, LAB_THEME_CLASSIFICATION_INCOMPLETE, LIVE_ARM_BLOCK_MESSAGE, policyDigestFor } from "@/engine/thousandx-lab/policy";
 import { assess, refreshBlockers, type Assessment, type OpenRisk } from "@/engine/thousandx-lab/risk";
@@ -230,6 +230,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       id: randomUUID(), scopeId, campaignId, kind: "PLAN_FACTS",
       payloadJson: canonicalJson(sealed), createdAt: stamp(),
     });
+    store.assignSnapshotCampaign(scopeId, sealed.facts.snapshotId, campaignId);
     return sealed;
   }
 
@@ -462,7 +463,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     const runner = deps.codexRun ?? runLabCodex;
     let result: LabCodexResult;
     try {
-      result = await runner({ promptContext: canonicalJson({ envelope, mark: payload.mark, atr4h: payload.atr4h, funding: payload.funding, openInterest: payload.openInterest, regime: payload.regime, relReturn7d: payload.relReturn7d, relReturn20d: payload.relReturn20d }) });
+      result = await runner({ promptContext: canonicalJson({ envelope, claimCatalog: claimCatalog(envelope), mark: payload.mark, atr4h: payload.atr4h, funding: payload.funding, openInterest: payload.openInterest, regime: payload.regime, relReturn7d: payload.relReturn7d, relReturn20d: payload.relReturn20d }) });
     } catch (error) {
       return { proposal: deterministic, status: "UNAVAILABLE" as const, reason: error instanceof Error ? error.message : "Codex is unavailable", model: null, reasoningEffort: null, contextualNotes: null };
     }
@@ -497,7 +498,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     let result: LabCodexResult;
     try {
       result = await runner({
-        promptContext: canonicalJson({ envelope, assessment }),
+        promptContext: canonicalJson({ envelope, claimCatalog: claimCatalog(envelope), assessment }),
         prompt: LAB_NARRATIVE_PROMPT,
         schema: LAB_NARRATIVE_OUTPUT_SCHEMA,
       });

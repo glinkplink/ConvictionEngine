@@ -497,6 +497,13 @@ export class SqliteThousandXLabStore implements LabStore {
     return { inserted: Number(result.changes) > 0 };
   }
 
+  assignSnapshotCampaign(scopeId: string, snapshotId: string, campaignId: string): void {
+    this.db.prepare("UPDATE lab1000x_jev_links SET campaign_id=? WHERE scope_id=? AND snapshot_id=? AND campaign_id IS NULL")
+      .run(campaignId, scopeId, snapshotId);
+    this.db.prepare("UPDATE lab1000x_jev_observations SET campaign_id=? WHERE scope_id=? AND snapshot_id=? AND campaign_id IS NULL")
+      .run(campaignId, scopeId, snapshotId);
+  }
+
   listObservationLinks(scopeId: string): JevObservationLinkRow[] {
     return this.db.prepare("SELECT * FROM lab1000x_jev_links WHERE scope_id=? ORDER BY collected_at").all(scopeId).map(observationLink);
   }

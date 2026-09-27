@@ -47,6 +47,15 @@ test("Lab labels distinguish paper, manual tickets, and native SQLite", () => {
   assert.match(session, /partially captured/);
   assert.equal(session.includes("NO STRUCTURE"), false);
   const analyzeFn = lab.slice(lab.indexOf("async function analyze"), lab.indexOf("async function validate"));
+  const clearResult = lab.slice(lab.indexOf("function clearResult"), lab.indexOf("async function createScope"));
+  const createScope = lab.slice(lab.indexOf("async function createScope"), lab.indexOf("async function analyze"));
+  const validate = lab.slice(lab.indexOf("async function validate"), lab.indexOf("async function recheck"));
+  const arm = lab.slice(lab.indexOf("async function arm"), lab.indexOf("if (loaded"));
+  assert.match(clearResult, /setBusy\(false\)/);
+  assert.match(analyzeFn, /finish\(token\)/);
+  assert.match(createScope, /finish\(token\)/);
+  assert.match(validate, /finish\(token\)/);
+  assert.match(arm, /finish\(token\)/);
   assert.match(analyzeFn, /runLabAnalyze/);
   assert.equal(analyzeFn.includes("NO STRUCTURE"), false);
   assert.equal(result.includes("Eligible hypothetical"), false);
@@ -64,6 +73,7 @@ test("Lab labels distinguish paper, manual tickets, and native SQLite", () => {
   assert.match(lab, /Refresh \/ Re-check/);
   assert.match(lab, /Namespaced DEX markets are inspection-only/);
   const recheck = lab.slice(lab.indexOf("async function recheck"), lab.indexOf("async function arm"));
+  assert.match(recheck, /finish\(token\)/);
   assert.match(recheck, /labClient\.snapshot/);
   assert.match(recheck, /labClient\.check/);
   assert.equal(recheck.includes("revisePlan"), false);

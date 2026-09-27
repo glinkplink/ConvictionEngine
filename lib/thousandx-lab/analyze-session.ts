@@ -16,6 +16,24 @@ type AnalyzeBody = {
 };
 type JevBody = { collection?: string; reason?: string; analysisId?: string; snapshotId?: string; error?: string };
 
+/** Owns the in-flight Lab action. Input changes release the lock; a newer request keeps it. */
+export function createAnalysisBusy() {
+  let current = 0;
+  return {
+    begin() {
+      current += 1;
+      return current;
+    },
+    clear() {
+      current += 1;
+      return current;
+    },
+    finish(token: number) {
+      return token === current;
+    },
+  };
+}
+
 export type AnalyzeSessionClient = {
   snapshot: (body: unknown) => Promise<unknown>;
   analyze: (body: unknown) => Promise<unknown>;

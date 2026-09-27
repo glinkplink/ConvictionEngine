@@ -240,7 +240,7 @@ export function claimCatalog(envelope: unknown): BoundClaim[] {
 }
 
 function explanationAllowed(text: string): boolean {
-  if (/\d/.test(text)) return false;
+  if (/[^A-Za-z\s.,'?;:!-]/.test(text)) return false;
   const words = text.toLowerCase().match(/[a-z]+/g) ?? [];
   return words.every((word) => CONNECTIVES.has(word));
 }

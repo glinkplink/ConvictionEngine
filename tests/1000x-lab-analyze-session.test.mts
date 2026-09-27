@@ -3,7 +3,7 @@ import test from "node:test";
 
 import type { LabAssessment } from "../engine/thousandx-lab/assessment.ts";
 import { emptyLabForm } from "../data/thousandx-lab.ts";
-import { runLabAnalyze, type AnalyzeSessionEffects } from "../lib/thousandx-lab/analyze-session.ts";
+import { createAnalysisBusy, runLabAnalyze, type AnalyzeSessionEffects } from "../lib/thousandx-lab/analyze-session.ts";
 
 function effects(events: string[]): AnalyzeSessionEffects {
   return {
@@ -20,6 +20,27 @@ function effects(events: string[]): AnalyzeSessionEffects {
 }
 
 const assessment = { analysisId: "analysis-1", analysisState: "ACTIONABLE" } as LabAssessment;
+
+test("an input change during analyze releases the action lock, and a newer analyze keeps it", () => {
+  const gate = createAnalysisBusy();
+  const first = gate.begin();
+  let busy = true;
+  gate.clear();
+  busy = false;
+  assert.equal(gate.finish(first), false);
+  assert.equal(busy, false);
+  const second = gate.begin();
+  busy = true;
+  assert.equal(gate.finish(first), false);
+  assert.equal(busy, true);
+  gate.clear();
+  busy = false;
+  const third = gate.begin();
+  busy = true;
+  assert.equal(gate.finish(second), false);
+  assert.equal(busy, true);
+  assert.equal(gate.finish(third), true);
+});
 
 test("the frozen assessment and collection start before qualitative analysis finishes", async () => {
   const events: string[] = [];

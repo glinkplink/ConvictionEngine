@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import Database from "better-sqlite3";
 
+import { claimCatalog } from "../engine/thousandx-lab/echo.ts";
 import { canonicalJson, sha256Text } from "../engine/thousandx-lab/hash.ts";
 import { LAB_MACRO_VETO_REASON } from "../engine/thousandx-lab/macro.ts";
 import { LAB_POLICY_ID, LAB_POLICY_V2_ID, LAB_STANDARD_PERPS_ONLY, LAB_THEME_CLASSIFICATION_INCOMPLETE, policyDigestFor } from "../engine/thousandx-lab/policy.ts";
@@ -704,7 +705,8 @@ function riskShape(check: { allowed?: boolean; reasons?: string[]; assessment?: 
 }
 
 function echoOutput(promptContext: string) {
-  const parsed = JSON.parse(promptContext) as { envelope: Record<string, unknown> };
+  const parsed = JSON.parse(promptContext) as { envelope: Record<string, unknown>; claimCatalog?: unknown };
+  assert.deepEqual(parsed.claimCatalog, claimCatalog(parsed.envelope));
   return {
     ok: true as const,
     output: {
@@ -1064,7 +1066,8 @@ test("developing and no-setup analysis explain the market without saving a plan"
     codexEnabled: true,
     codexRun: async (input) => {
       calls += 1;
-      const parsed = JSON.parse(input.promptContext) as { envelope: { analysisState?: string; closestSetup?: string; nextTrigger?: string } };
+      const parsed = JSON.parse(input.promptContext) as { envelope: { analysisState?: string; closestSetup?: string; nextTrigger?: string }; claimCatalog?: unknown };
+      assert.deepEqual(parsed.claimCatalog, claimCatalog(parsed.envelope));
       assert.notEqual(parsed.envelope.analysisState, "ACTIONABLE");
       return {
         ok: true as const,
@@ -1115,7 +1118,8 @@ test("developing and no-setup analysis explain the market without saving a plan"
     reader: async () => facts(),
     codexEnabled: true,
     codexRun: async (input) => {
-      const parsed = JSON.parse(input.promptContext) as { envelope: Record<string, unknown> };
+      const parsed = JSON.parse(input.promptContext) as { envelope: Record<string, unknown>; claimCatalog?: unknown };
+      assert.deepEqual(parsed.claimCatalog, claimCatalog(parsed.envelope));
       return {
         ok: true as const,
         output: {
@@ -1236,6 +1240,9 @@ test("the same evidence is shared, and an older campaign does not attach to a ne
   assert.equal((db.prepare("SELECT COUNT(*) AS n FROM lab1000x_jev_observations").get() as { n: number }).n, 2);
   const armed = await service.analyze({ scopeId: first.scope.id, snapshotId: left.snapshotId, coin: "ETH" });
   assert.equal(armed.status, "SAVED");
+  const earlyLinks = store.listObservationLinks(first.scope.id).filter((row) => row.snapshotId === left.snapshotId);
+  assert.equal(earlyLinks.length > 0, true);
+  assert.equal(earlyLinks.every((row) => row.campaignId === armed.campaignId), true);
   const proposal = store.latestPlan(armed.campaignId ?? "")?.proposalJson;
   const checked = riskShape(service.check(armed.campaignId ?? "", { snapshotId: left.snapshotId }));
   mode = "developing";
@@ -1256,6 +1263,8 @@ test("the same evidence is shared, and an older campaign does not attach to a ne
     assert.equal(store.latestPlan(armed.campaignId ?? "")?.proposalJson, proposal);
     assert.deepEqual(riskShape(service.check(armed.campaignId ?? "", { snapshotId: left.snapshotId })), checked);
   }
+  const retriedLinks = store.listObservationLinks(first.scope.id).filter((row) => row.snapshotId === left.snapshotId);
+  assert.equal(retriedLinks.every((row) => row.campaignId === armed.campaignId), true);
   const failing = createLabService(store, { now: () => NOW, reader: async () => facts(), jevApiKey: "test-key", jevFetch: async () => Response.json({ error: "no" }, { status: 500 }) });
   const failed = await failing.collectShadow({ scopeId: first.scope.id, snapshotId: left.snapshotId, analysisId: left.assessment.analysisId });
   assert.equal(failed.collection, "unavailable");
