@@ -29,6 +29,13 @@
       "when": 1790467974393,
       "tag": "0008_lab1000x",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1790500000000,
+      "tag": "0009_lab_jev_research",
+      "breakpoints": true
     }
   ]
 }

@@ -2,7 +2,7 @@ import Database from "better-sqlite3";
 
 import { getSqliteDatabase } from "@/db/sqlite-connection";
 import type {
-  AccountStateRow, CampaignRow, CashflowRow, CheckRow, EventRow, JevCollectionRow, LabStore, MilestoneRow, OiSampleRow, PlanRow, ReceiptRow, ScopeRow, SnapshotRow, ViolationRow,
+  AccountStateRow, CampaignRow, CashflowRow, CheckRow, EventRow, JevAttemptRow, JevCollectionRow, JevObservationRow, LabAssessmentRow, LabStore, MilestoneRow, OiSampleRow, PlanRow, ReceiptRow, ScopeRow, SnapshotRow, ViolationRow,
 } from "@/db/thousandx-lab-store";
 
 const SCHEMA = `
@@ -186,6 +186,66 @@ CREATE TABLE IF NOT EXISTS lab1000x_jev_collections (
   request_json TEXT NOT NULL,
   provider_version TEXT,
   response_json TEXT,
+  error TEXT,
+  collected_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lab1000x_assessments (
+  id TEXT PRIMARY KEY,
+  analysis_id TEXT NOT NULL UNIQUE,
+  scope_id TEXT NOT NULL,
+  snapshot_id TEXT NOT NULL,
+  network TEXT NOT NULL,
+  market_id TEXT NOT NULL,
+  dex TEXT NOT NULL,
+  coin TEXT NOT NULL,
+  analysis_state TEXT NOT NULL,
+  episode_bar_open TEXT,
+  market_evidence_hash TEXT NOT NULL,
+  assessment_json TEXT NOT NULL,
+  policy_id TEXT NOT NULL,
+  schema_version TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lab1000x_jev_observations (
+  id TEXT PRIMARY KEY,
+  observation_key TEXT NOT NULL UNIQUE,
+  assessment_id TEXT NOT NULL,
+  analysis_id TEXT NOT NULL,
+  snapshot_id TEXT NOT NULL,
+  scope_id TEXT NOT NULL,
+  network TEXT NOT NULL,
+  market_id TEXT NOT NULL,
+  dex TEXT NOT NULL,
+  coin TEXT NOT NULL,
+  episode_bar_open TEXT,
+  market_evidence_hash TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  snapshot_digest TEXT NOT NULL,
+  policy_id TEXT NOT NULL,
+  policy_digest TEXT NOT NULL,
+  schema_version TEXT NOT NULL,
+  rubric_version TEXT NOT NULL,
+  requested_model TEXT NOT NULL,
+  resolved_model TEXT,
+  analysis_state TEXT NOT NULL,
+  candidate_setup TEXT,
+  candidate_side TEXT,
+  campaign_id TEXT,
+  outcome_json TEXT,
+  answers_json TEXT NOT NULL,
+  availability_json TEXT NOT NULL,
+  collection_status TEXT NOT NULL,
+  evidence_as_of TEXT,
+  collected_at TEXT NOT NULL,
+  error TEXT
+);
+CREATE TABLE IF NOT EXISTS lab1000x_jev_attempts (
+  id TEXT PRIMARY KEY,
+  scope_id TEXT NOT NULL,
+  snapshot_id TEXT,
+  analysis_id TEXT,
+  status TEXT NOT NULL,
+  request_hash TEXT,
   error TEXT,
   collected_at TEXT NOT NULL
 );
@@ -374,6 +434,48 @@ export class SqliteThousandXLabStore implements LabStore {
   listJev(scopeId: string): JevCollectionRow[] {
     return this.db.prepare("SELECT * FROM lab1000x_jev_collections WHERE scope_id=? ORDER BY collected_at").all(scopeId).map(jev);
   }
+
+  upsertAssessment(row: LabAssessmentRow): LabAssessmentRow {
+    this.db.prepare(`INSERT OR IGNORE INTO lab1000x_assessments (id,analysis_id,scope_id,snapshot_id,network,market_id,dex,coin,analysis_state,episode_bar_open,market_evidence_hash,assessment_json,policy_id,schema_version,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(row.id, row.analysisId, row.scopeId, row.snapshotId, row.network, row.marketId, row.dex, row.coin, row.analysisState, row.episodeBarOpen, row.marketEvidenceHash, row.assessmentJson, row.policyId, row.schemaVersion, row.createdAt);
+    return assessmentRow(this.db.prepare("SELECT * FROM lab1000x_assessments WHERE analysis_id=?").get(row.analysisId) as Row);
+  }
+
+  listAssessments(scopeId: string): LabAssessmentRow[] {
+    return this.db.prepare("SELECT * FROM lab1000x_assessments WHERE scope_id=? ORDER BY created_at").all(scopeId).map(assessmentRow);
+  }
+
+  getAssessmentByAnalysisId(analysisId: string): LabAssessmentRow | null {
+    const row = this.db.prepare("SELECT * FROM lab1000x_assessments WHERE analysis_id=?").get(analysisId);
+    return row ? assessmentRow(row as Row) : null;
+  }
+
+  insertObservation(row: JevObservationRow): { row: JevObservationRow; inserted: boolean } {
+    try {
+      this.db.prepare(`INSERT INTO lab1000x_jev_observations (id,observation_key,assessment_id,analysis_id,snapshot_id,scope_id,network,market_id,dex,coin,episode_bar_open,market_evidence_hash,request_hash,snapshot_digest,policy_id,policy_digest,schema_version,rubric_version,requested_model,resolved_model,analysis_state,candidate_setup,candidate_side,campaign_id,outcome_json,answers_json,availability_json,collection_status,evidence_as_of,collected_at,error) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(row.id, row.observationKey, row.assessmentId, row.analysisId, row.snapshotId, row.scopeId, row.network, row.marketId, row.dex, row.coin, row.episodeBarOpen, row.marketEvidenceHash, row.requestHash, row.snapshotDigest, row.policyId, row.policyDigest, row.schemaVersion, row.rubricVersion, row.requestedModel, row.resolvedModel, row.analysisState, row.candidateSetup, row.candidateSide, row.campaignId, row.outcomeJson, row.answersJson, row.availabilityJson, row.collectionStatus, row.evidenceAsOf, row.collectedAt, row.error);
+      return { row, inserted: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (!message.includes("UNIQUE")) throw error;
+      const existing = this.db.prepare("SELECT * FROM lab1000x_jev_observations WHERE observation_key=?").get(row.observationKey);
+      if (!existing) throw error;
+      return { row: observationRow(existing as Row), inserted: false };
+    }
+  }
+
+  listObservations(scopeId: string): JevObservationRow[] {
+    return this.db.prepare("SELECT * FROM lab1000x_jev_observations WHERE scope_id=? ORDER BY collected_at").all(scopeId).map(observationRow);
+  }
+
+  insertAttempt(row: JevAttemptRow): void {
+    this.db.prepare(`INSERT INTO lab1000x_jev_attempts (id,scope_id,snapshot_id,analysis_id,status,request_hash,error,collected_at) VALUES (?,?,?,?,?,?,?,?)`)
+      .run(row.id, row.scopeId, row.snapshotId, row.analysisId, row.status, row.requestHash, row.error, row.collectedAt);
+  }
+
+  listAttempts(scopeId: string): JevAttemptRow[] {
+    return this.db.prepare("SELECT * FROM lab1000x_jev_attempts WHERE scope_id=? ORDER BY collected_at").all(scopeId).map(attemptRow);
+  }
 }
 
 function maybe<T>(value: unknown, map: (row: Row) => T): T | null {
@@ -422,6 +524,25 @@ function cashflow(row: Row): CashflowRow {
 
 function milestone(row: Row): MilestoneRow {
   return { id: String(row.id), scopeId: String(row.scope_id), milestone: Number(row.milestone), lockedAt: String(row.locked_at), protectedFloor: Number(row.protected_floor), milestoneBasis: Number(row.milestone_basis), campaignNav: Number(row.campaign_nav) };
+}
+
+function assessmentRow(row: Row): LabAssessmentRow {
+  return { id: String(row.id), analysisId: String(row.analysis_id), scopeId: String(row.scope_id), snapshotId: String(row.snapshot_id), network: String(row.network), marketId: String(row.market_id), dex: String(row.dex), coin: String(row.coin), analysisState: String(row.analysis_state), episodeBarOpen: str(row.episode_bar_open), marketEvidenceHash: String(row.market_evidence_hash), assessmentJson: String(row.assessment_json), policyId: String(row.policy_id), schemaVersion: String(row.schema_version), createdAt: String(row.created_at) };
+}
+
+function observationRow(row: Row): JevObservationRow {
+  return {
+    id: String(row.id), observationKey: String(row.observation_key), assessmentId: String(row.assessment_id), analysisId: String(row.analysis_id), snapshotId: String(row.snapshot_id), scopeId: String(row.scope_id),
+    network: String(row.network), marketId: String(row.market_id), dex: String(row.dex), coin: String(row.coin), episodeBarOpen: str(row.episode_bar_open), marketEvidenceHash: String(row.market_evidence_hash),
+    requestHash: String(row.request_hash), snapshotDigest: String(row.snapshot_digest), policyId: String(row.policy_id), policyDigest: String(row.policy_digest), schemaVersion: String(row.schema_version),
+    rubricVersion: String(row.rubric_version), requestedModel: String(row.requested_model), resolvedModel: str(row.resolved_model), analysisState: String(row.analysis_state),
+    candidateSetup: str(row.candidate_setup), candidateSide: str(row.candidate_side), campaignId: str(row.campaign_id), outcomeJson: str(row.outcome_json),
+    answersJson: String(row.answers_json), availabilityJson: String(row.availability_json), collectionStatus: String(row.collection_status), evidenceAsOf: str(row.evidence_as_of), collectedAt: String(row.collected_at), error: str(row.error),
+  };
+}
+
+function attemptRow(row: Row): JevAttemptRow {
+  return { id: String(row.id), scopeId: String(row.scope_id), snapshotId: str(row.snapshot_id), analysisId: str(row.analysis_id), status: String(row.status), requestHash: str(row.request_hash), error: str(row.error), collectedAt: String(row.collected_at) };
 }
 
 function jev(row: Row): JevCollectionRow {

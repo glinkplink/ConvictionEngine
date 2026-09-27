@@ -174,6 +174,38 @@ export type NarrativeFields = {
   unknowns: string[];
 };
 
+const ACTION_CLAIM = /\b(buy|sell|go long|go short|enter now|place an order|set leverage|arm the|size the position|size a position)\b/i;
+
+function numericValues(value: unknown, key = ""): number[] {
+  if (key === "analysisId" || key.endsWith("Hash") || key.endsWith("Digest")) return [];
+  if (typeof value === "number" && Number.isFinite(value)) return [value];
+  if (typeof value === "string") {
+    if (/^[0-9a-f]{32,}$/i.test(value)) return [];
+    return (value.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number).filter((item) => Number.isFinite(item));
+  }
+  if (Array.isArray(value)) return value.flatMap((item) => numericValues(item));
+  if (value && typeof value === "object") return Object.entries(value).flatMap(([child, item]) => numericValues(item, child));
+  return [];
+}
+
+export function proseGrounded(envelope: unknown, prose: string): boolean {
+  if (ACTION_CLAIM.test(prose)) return false;
+  const bound = envelope as { analysisState?: unknown; closestTie?: unknown };
+  if (bound.analysisState && bound.analysisState !== "ACTIONABLE" && /\bACTIONABLE\b|valid setup/i.test(prose)) return false;
+  if (bound.closestTie === true && /closest setup(?::| is) [ab]\b/i.test(prose)) return false;
+  const allowed = numericValues(envelope);
+  for (const token of prose.match(/-?\d+(?:\.\d+)?/g) ?? []) {
+    const value = Number(token);
+    if (!Number.isFinite(value) || !allowed.some((item) => item === value)) return false;
+  }
+  return true;
+}
+
+function groundedFields(envelope: unknown, fields: Record<string, unknown>): boolean {
+  const prose = Object.values(fields).flatMap((item) => Array.isArray(item) ? item : [item]).filter((item): item is string => typeof item === "string").join("\n");
+  return proseGrounded(envelope, prose);
+}
+
 export function verifyNarrative(envelope: unknown, output: unknown): { ok: true; narrative: NarrativeFields } | { ok: false; code: EchoFailure } {
   if (!output || typeof output !== "object" || Array.isArray(output)) return { ok: false, code: "MALFORMED" };
   const raw = output as Record<string, unknown>;
@@ -186,6 +218,7 @@ export function verifyNarrative(envelope: unknown, output: unknown): { ok: true;
   if (bound.analysisState !== "DEVELOPING" && bound.analysisState !== "NO_SETUP") return { ok: false, code: "MODEL_BOUND_VIOLATION" };
   if (narrative.closest_setup !== bound.closestSetup) return { ok: false, code: "MODEL_BOUND_VIOLATION" };
   if (narrative.next_deterministic_event !== bound.nextTrigger) return { ok: false, code: "MODEL_BOUND_VIOLATION" };
+  if (!groundedFields(envelope, narrative)) return { ok: false, code: "MODEL_BOUND_VIOLATION" };
   return { ok: true, narrative };
 }
 
@@ -220,5 +253,6 @@ export function verifyModelOutput(envelope: unknown, output: unknown): { ok: tru
   const qualitative = readQualitative(raw.qualitative);
   if (!qualitative) return { ok: false, code: "MALFORMED" };
   if (immutableMismatch(envelope, raw.immutable_confirmation)) return { ok: false, code: "MODEL_BOUND_VIOLATION" };
+  if (!groundedFields(envelope, qualitative)) return { ok: false, code: "MODEL_BOUND_VIOLATION" };
   return { ok: true, qualitative };
 }

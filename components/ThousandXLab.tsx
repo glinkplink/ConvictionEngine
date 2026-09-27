@@ -55,9 +55,23 @@ export function ThousandXLab() {
   const campaign = campaigns.find((item) => item.id === campaignId) ?? null;
   const marketId = dex.trim() ? `${dex.trim()}:${coin.trim().toUpperCase()}` : coin.trim().toUpperCase();
   const shownTicket = visibleTicket(savedTicket, { campaignId, scopeId, snapshotId, marketId });
-  const shownCheck = check?.view && scope && campaign && sameBound(check.view, { scopeId: scope.id, marketId, campaignId, planRevision: campaign.planRevision ?? -1, snapshotId }) ? check.view : null;
+  const analysisOwnsPlan = !assessment || assessment.analysisState === "ACTIONABLE";
+  const shownCheck = analysisOwnsPlan && check?.view && scope && campaign && sameBound(check.view, { scopeId: scope.id, marketId, campaignId, planRevision: campaign.planRevision ?? -1, snapshotId }) ? check.view : null;
   const paperMainnet = (scope?.mode === "paper" && scope.network === "mainnet") || (mode === "paper" && network === "mainnet");
   const operatorV2 = scope?.policyId === "1000x-lab-operator-v2";
+
+  function watchJev(token: number, scopeForJev: string, snapshotForJev: string, analysisId: string | null) {
+    setJevStatus("collecting");
+    void labClient.jev({ scopeId: scopeForJev, snapshotId: snapshotForJev, analysisId }).then((row) => {
+      if (token !== analysis.current) return;
+      const body = row as { collection?: string; reason?: string; analysisId?: string; snapshotId?: string; error?: string };
+      if (body.snapshotId && body.snapshotId !== snapshotForJev) return;
+      if (analysisId && body.analysisId && body.analysisId !== analysisId) return;
+      if (body.collection === "captured") setJevStatus("captured");
+      else if (body.collection === "partially captured") setJevStatus(`partially captured. ${body.reason ?? "some questions were not collected"}`.trim());
+      else setJevStatus(`unavailable. ${body.reason ?? body.error ?? "collection failed"}`.trim());
+    }).catch(() => { if (token === analysis.current) setJevStatus("unavailable. collection failed"); });
+  }
 
   function clearResult() {
     analysis.current += 1;
@@ -139,11 +153,7 @@ export function ThousandXLab() {
           setAssessment(analyzed.assessment ?? snap.assessment ?? null);
           if (analyzed.codexInvoked && analyzed.enrichment && analyzed.enrichment !== "AVAILABLE") setMessage(`Qualitative analysis unavailable: ${analyzed.reason ?? analyzed.enrichment}.`);
         }
-        void labClient.jev({ scopeId: scope.id, snapshotId: snap.snapshotId }).then((row) => {
-          if (token !== analysis.current) return;
-          const body = row as { status?: string; error?: string };
-          setJevStatus(body.status ?? body.error ?? "FAILED");
-        }).catch(() => { if (token === analysis.current) setJevStatus("FAILED"); });
+        watchJev(token, scope.id, snap.snapshotId, analyzed.assessment?.analysisId ?? snap.assessment?.analysisId ?? null);
         return;
       }
       if (snap.assessment && snap.assessment.analysisState !== "ACTIONABLE") {
@@ -156,13 +166,7 @@ export function ThousandXLab() {
         setCheck(null);
         setAssessment(analyzed.assessment ?? snap.assessment);
         if (analyzed.codexInvoked && analyzed.enrichment && analyzed.enrichment !== "AVAILABLE") setMessage(`Qualitative analysis unavailable: ${analyzed.reason ?? analyzed.enrichment}.`);
-        const scopeForJev = scope.id;
-        const snapshotForJev = snap.snapshotId;
-        void labClient.jev({ scopeId: scopeForJev, snapshotId: snapshotForJev }).then((row) => {
-          if (token !== analysis.current) return;
-          const body = row as { status?: string; error?: string };
-          setJevStatus(body.status ?? body.error ?? "FAILED");
-        }).catch(() => { if (token === analysis.current) setJevStatus("FAILED"); });
+        watchJev(token, scope.id, snap.snapshotId, analyzed.assessment?.analysisId ?? snap.assessment.analysisId);
         return;
       }
       const applied = applyLevelRead(snap.levels);
@@ -170,13 +174,7 @@ export function ThousandXLab() {
       setAssessment(snap.assessment ?? null);
       setForm(applied.form ?? emptyLabForm());
       setNotice(applied.notice);
-      const scopeForJev = scope.id;
-      const snapshotForJev = snap.snapshotId;
-      void labClient.jev({ scopeId: scopeForJev, snapshotId: snapshotForJev }).then((row) => {
-        if (token !== analysis.current) return;
-        const body = row as { status?: string; error?: string };
-        setJevStatus(body.status ?? body.error ?? "FAILED");
-      }).catch(() => { if (token === analysis.current) setJevStatus("FAILED"); });
+      watchJev(token, scope.id, snap.snapshotId, snap.assessment?.analysisId ?? null);
     } finally {
       setBusy(false);
     }

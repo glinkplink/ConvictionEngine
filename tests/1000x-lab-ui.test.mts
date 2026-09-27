@@ -32,9 +32,17 @@ test("Lab labels distinguish paper, manual tickets, and native SQLite", () => {
   assert.match(result, /INPUT REQUIRED/);
   assert.match(result, /Setup and risk calculation/);
   assert.match(result, /NOT EVALUATED/);
-  assert.match(result, /Daily regime/);
+  assert.match(result, /fact\.label/);
+  const assessment = fs.readFileSync(new URL("../engine/thousandx-lab/assessment.ts", import.meta.url), "utf8");
+  assert.match(assessment, /Daily regime/);
   assert.match(result, /Relative performance/);
   assert.match(result, /These notes cannot change the analysis state/);
+  assert.match(result, /Not used in this result/);
+  assert.match(result, /separateGates/);
+  assert.match(result, /revalidation/);
+  assert.match(lab, /collecting/);
+  assert.match(lab, /partially captured/);
+  assert.match(lab, /analysisOwnsPlan/);
   const analyzeFn = lab.slice(lab.indexOf("async function analyze"), lab.indexOf("async function validate"));
   assert.match(analyzeFn, /analysisState === "ACTIONABLE"/);
   assert.equal(analyzeFn.includes("NO STRUCTURE"), false);

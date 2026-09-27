@@ -1,5 +1,19 @@
+import { sha256Canonical } from "./hash";
 import { FOUR_H_MS, validateCandleWindow, type LabCandle } from "./indicators";
 import { direction, opposingTarget, readLabLevels, swingsOf, type LabLevelSnapshot, type Side, type Swing } from "./levels";
+
+/**
+ * Closest setup, for research and the Analyze screen only.
+ * The closer live candidate has fewer evaluated gates that are currently unmet.
+ * If those counts match, the nearer price trigger is closer. A price trigger beats a remaining gate that has no price.
+ * Equal counts and equal distances are a tie. Neither setup is chosen. A narrative model does not break the tie.
+ * A gate that was not evaluated is UNKNOWN. It is not a pass, and it is not counted as a closer-setup gate.
+ */
+
+export const ASSESSMENT_SCHEMA_VERSION = "1000x-lab-assessment-3";
+export const REVALIDATION_TEXT = "A later completed 4H bar requires a fresh Analyze before any plan, check, or ARM. This read is not an armed order.";
+export const SEPARATE_GATES_TEXT = "ACTIONABLE means an A or B structure exists. It does not assert that macro, risk, freshness, account, or policy gates passed.";
+const NOT_A_PASS = "Not evaluated. This gate has not passed.";
 
 /**
  * Market assessment for Analyze.
@@ -10,6 +24,43 @@ import { direction, opposingTarget, readLabLevels, swingsOf, type LabLevelSnapsh
  */
 
 export type AnalysisState = "ACTIONABLE" | "DEVELOPING" | "NO_SETUP" | "INSUFFICIENT";
+export type PredicateResult = "PASS" | "FAIL" | "UNKNOWN" | "NOT_APPLICABLE";
+export type FactAvailability = "available" | "missing" | "invalid" | "stale";
+
+export type SetupPredicate = {
+  id: string;
+  result: PredicateResult;
+  detail: string;
+};
+
+export type MeasuredFact = {
+  id: string;
+  label: string;
+  value: number | string | null;
+  unit: string | null;
+  availability: FactAvailability;
+  reason: string | null;
+};
+
+export type AssessmentIdentity = {
+  network: string | null;
+  marketId: string | null;
+  dex: string | null;
+  coin: string | null;
+  displaySymbol: string | null;
+  evidenceAsOf: string | null;
+  completed4hOpen: string | null;
+  completed4hClose: string | null;
+};
+
+export type AssessmentEvidence = {
+  network: string;
+  marketId: string;
+  dex: string;
+  coin: string;
+  displaySymbol: string;
+  evidenceAsOf: string | null;
+};
 
 export type SetupReport = {
   setup: "A" | "B";
@@ -17,6 +68,7 @@ export type SetupReport = {
   satisfied: string[];
   missing: string[];
   failed: string[];
+  predicates: SetupPredicate[];
   nextTrigger: string | null;
   triggerDistance: number | null;
   reference: number | null;
@@ -38,9 +90,13 @@ export type AnalysisNarrative = {
 };
 
 export type LabAssessment = {
+  schemaVersion: string;
+  analysisId: string;
   analysisState: AnalysisState;
   headline: string;
   side: Side | null;
+  identity: AssessmentIdentity;
+  facts: MeasuredFact[];
   regime: string;
   btcRegime: string;
   relReturn7d: number | null;
@@ -53,15 +109,23 @@ export type LabAssessment = {
   openInterest: number | null;
   oiState: string;
   relativePerformance: string;
+  latestClose: number | null;
   closestSetup: "A" | "B" | null;
+  closestTie: boolean;
   waitingFor: string | null;
   structure: string;
   invalidation: string | null;
   ambiguity: boolean;
+  dataFailure: string | null;
+  revalidation: string;
+  separateGates: string;
   setupA: SetupReport;
   setupB: SetupReport;
   narrative: AnalysisNarrative;
 };
+
+const SETUP_A_GATES = ["confirmed_swing", "unbreached_base", "base_length", "breakout_close", "breakout_volume", "extension", "open_interest", "structural_room", "positive_prices"] as const;
+const SETUP_B_GATES = ["confirmed_swing", "pullback_window", "trigger_close", "inside_zone", "pullback_volume", "structural_room", "positive_prices"] as const;
 
 type Zone = { low: number; high: number };
 
@@ -90,13 +154,23 @@ function oiState(openInterest: number | null, stalled: boolean | null): string {
   return `${num(openInterest)}, stall unknown`;
 }
 
-function emptyReport(setup: "A" | "B", failed: string[]): SetupReport {
+function gate(id: string, result: PredicateResult, detail: string): SetupPredicate {
+  return { id, result, detail };
+}
+
+function fillGates(ids: readonly string[], known: SetupPredicate[], fallback: PredicateResult, detail: string): SetupPredicate[] {
+  const byId = new Map(known.map((item) => [item.id, item]));
+  return ids.map((id) => byId.get(id) ?? gate(id, fallback, detail));
+}
+
+function emptyReport(setup: "A" | "B", failed: string[], predicates: SetupPredicate[]): SetupReport {
   return {
     setup,
     status: "absent",
     satisfied: [],
     missing: [],
     failed,
+    predicates,
     nextTrigger: null,
     triggerDistance: null,
     reference: null,
@@ -117,10 +191,12 @@ function located(input: {
   reference: number;
   zone: Zone;
   stop: number | null;
+  predicates: SetupPredicate[];
 }): SetupReport {
-  const invalidation = input.stop !== null && input.stop > 0
-    ? `Setup ${input.setup} is invalidated at stop ${num(input.stop)}.`
-    : `Setup ${input.setup} fails if price accepts through the zone from ${num(input.zone.low)} to ${num(input.zone.high)}.`;
+  const offset = input.stop !== null && input.stop > 0
+    ? `The measured zone extreme offset by 0.25 ATR is ${num(input.stop)}.`
+    : "A structure offset cannot be calculated from the zone.";
+  const invalidation = `Candidate invalidation, not a trade stop. A completed close through the zone from ${num(input.zone.low)} to ${num(input.zone.high)} removes this candidate. ${offset} That level is not an order.`;
   return { ...input, invalidation };
 }
 
@@ -128,7 +204,10 @@ function inspectA(side: Side, candles: LabCandle[], atr: number, snapshot: LabLe
   const kind = side === "LONG" ? "high" : "low";
   const buffer = 0.1 * atr;
   const candidates = swings.filter((swing) => swing.kind === kind).sort((a, b) => b.index - a.index);
-  if (!candidates.length) return emptyReport("A", [side === "LONG" ? "no confirmed swing high" : "no confirmed swing low"]);
+  if (!candidates.length) {
+    const reason = side === "LONG" ? "no confirmed swing high" : "no confirmed swing low";
+    return emptyReport("A", [reason], fillGates(SETUP_A_GATES, [gate("confirmed_swing", "FAIL", reason)], "NOT_APPLICABLE", reason));
+  }
   let holding: Swing | null = null;
   let base: LabCandle[] = [];
   for (const swing of candidates) {
@@ -142,12 +221,22 @@ function inspectA(side: Side, candles: LabCandle[], atr: number, snapshot: LabLe
     base = bars;
     break;
   }
-  if (!holding) return emptyReport("A", ["no breakout retest"]);
+  if (!holding) {
+    return emptyReport("A", ["no breakout retest"], fillGates(SETUP_A_GATES, [
+      gate("confirmed_swing", "PASS", `confirmed swing ${kind} exists`),
+      gate("unbreached_base", "FAIL", "no breakout retest"),
+    ], "NOT_APPLICABLE", "no unbreached base, so later Setup A gates do not apply"));
+  }
   const level = holding.price;
   const zone = side === "LONG"
     ? { low: Math.min(...base.map((bar) => bar.low)), high: level }
     : { low: level, high: Math.max(...base.map((bar) => bar.high)) };
-  if (zone.low > zone.high) return emptyReport("A", ["no breakout retest"]);
+  if (zone.low > zone.high) {
+    return emptyReport("A", ["no breakout retest"], fillGates(SETUP_A_GATES, [
+      gate("confirmed_swing", "PASS", `confirmed swing ${kind} at ${num(level)}`),
+      gate("unbreached_base", "FAIL", "zone is not ordered"),
+    ], "NOT_APPLICABLE", "the zone is not ordered"));
+  }
   const entry = side === "LONG" ? level + buffer : level - buffer;
   const stop = side === "LONG" ? zone.low - 0.25 * atr : zone.high + 0.25 * atr;
   const satisfied = [`confirmed swing ${kind} at ${num(level)}`, `unbreached base of ${base.length} bars`];
@@ -159,14 +248,15 @@ function inspectA(side: Side, candles: LabCandle[], atr: number, snapshot: LabLe
     else satisfied.push("price is not extended beyond 1.5 ATR");
   }
   if (snapshot.oiStalled === true) failed.push("known crowded or stalled breakout");
-  else satisfied.push(snapshot.oiStalled === false ? "open interest is not stalled" : "open interest stall is unknown");
+  else if (snapshot.oiStalled === false) satisfied.push("open interest is not stalled");
   if (!failed.length) {
     const target = opposingTarget(side, entry, stop, swings);
     if ("predicate" in target) failed.push(target.predicate);
     else satisfied.push("nearest opposing swing clears 3R");
   }
+  const predicates = setupAPredicates({ side, kind, level, baseLength: base.length, snapshot, satisfied, failed, candles, buffer });
   if (failed.length) {
-    return located({ setup: "A", status: "absent", satisfied, missing: [], failed, nextTrigger: null, triggerDistance: null, reference: level, zone, stop });
+    return located({ setup: "A", status: "absent", satisfied, missing: [], failed, predicates, nextTrigger: null, triggerDistance: null, reference: level, zone, stop });
   }
   const missing: string[] = [];
   let nextTrigger: string | null = null;
@@ -180,41 +270,95 @@ function inspectA(side: Side, candles: LabCandle[], atr: number, snapshot: LabLe
     nextTrigger = side === "LONG"
       ? `6 completed 4H bars holding at or below ${num(band)}`
       : `6 completed 4H bars holding at or above ${num(band)}`;
-  } else if (!through) {
-    satisfied.push(`base of ${base.length} bars is at least 6`);
+  } else satisfied.push(`base of ${base.length} bars is at least 6`);
+  if (!through) {
     missing.push(side === "LONG" ? "4H close is not through the breakout" : "4H close is not through the breakdown");
-    nextTrigger = side === "LONG" ? `4H close at or above ${num(breakoutPrice)}` : `4H close at or below ${num(breakoutPrice)}`;
-    triggerDistance = Math.abs(breakoutPrice - last.close);
-  } else {
-    satisfied.push(`4H close is through ${num(breakoutPrice)}`);
-    if (snapshot.volumeRatio4h === null) {
-      missing.push("4H volume ratio is unknown");
-      nextTrigger = "a known 4H volume ratio of at least 1.3 times the prior average";
-    } else if (snapshot.volumeRatio4h < 1.3) {
-      missing.push("breakout volume is below 1.3 times the prior average");
-      nextTrigger = "breakout volume of at least 1.3 times the prior average";
-    } else satisfied.push("breakout volume is at least 1.3 times the prior average");
-  }
+    if (!nextTrigger) {
+      nextTrigger = side === "LONG" ? `4H close at or above ${num(breakoutPrice)}` : `4H close at or below ${num(breakoutPrice)}`;
+      triggerDistance = Math.abs(breakoutPrice - last.close);
+    }
+  } else satisfied.push(`4H close is through ${num(breakoutPrice)}`);
+  if (snapshot.volumeRatio4h === null) {
+    missing.push("4H volume ratio is unknown");
+    if (!nextTrigger) nextTrigger = "a known 4H volume ratio of at least 1.3 times the prior average";
+  } else if (snapshot.volumeRatio4h < 1.3) {
+    missing.push("breakout volume is below 1.3 times the prior average");
+    if (!nextTrigger) nextTrigger = "breakout volume of at least 1.3 times the prior average";
+  } else satisfied.push("breakout volume is at least 1.3 times the prior average");
+  const open = setupAPredicates({ side, kind, level, baseLength: base.length, snapshot, satisfied, failed, candles, buffer });
   if (missing.length) {
-    return located({ setup: "A", status: "developing", satisfied, missing, failed: [], nextTrigger, triggerDistance, reference: level, zone, stop });
+    return located({ setup: "A", status: "developing", satisfied, missing, failed: [], predicates: open, nextTrigger, triggerDistance, reference: level, zone, stop });
   }
-  return located({ setup: "A", status: "actionable", satisfied, missing: [], failed: [], nextTrigger: null, triggerDistance: null, reference: level, zone, stop });
+  return located({ setup: "A", status: "actionable", satisfied, missing: [], failed: [], predicates: open, nextTrigger: null, triggerDistance: null, reference: level, zone, stop });
+}
+
+function setupAPredicates(input: {
+  side: Side;
+  kind: string;
+  level: number;
+  baseLength: number;
+  snapshot: LabLevelSnapshot;
+  satisfied: string[];
+  failed: string[];
+  candles: LabCandle[];
+  buffer: number;
+}): SetupPredicate[] {
+  const known: SetupPredicate[] = [
+    gate("confirmed_swing", "PASS", `confirmed swing ${input.kind} at ${num(input.level)}`),
+    gate("unbreached_base", "PASS", `unbreached base of ${input.baseLength} bars`),
+  ];
+  const failed = (fragment: string) => input.failed.find((item) => item.includes(fragment)) ?? null;
+  const passed = (fragment: string) => input.satisfied.some((item) => item.includes(fragment));
+  if (input.baseLength < 6) known.push(gate("base_length", "UNKNOWN", "base is shorter than 6 bars. Still open, and not a pass."));
+  else known.push(gate("base_length", "PASS", `base of ${input.baseLength} bars is at least 6`));
+  const last = input.candles[input.candles.length - 1];
+  const through = input.side === "LONG" ? last.close >= input.level + input.buffer : last.close <= input.level - input.buffer;
+  known.push(through
+    ? gate("breakout_close", "PASS", `4H close is through ${num(input.side === "LONG" ? input.level + input.buffer : input.level - input.buffer)}`)
+    : gate("breakout_close", "UNKNOWN", input.side === "LONG" ? "4H close is not through the breakout. Still open, and not a pass." : "4H close is not through the breakdown. Still open, and not a pass."));
+  if (input.snapshot.volumeRatio4h === null) known.push(gate("breakout_volume", "UNKNOWN", "4H volume ratio is unknown. Missing volume is not a pass."));
+  else if (input.snapshot.volumeRatio4h < 1.3) known.push(gate("breakout_volume", "UNKNOWN", "breakout volume is below 1.3 times the prior average. Still open, and not a pass."));
+  else known.push(gate("breakout_volume", "PASS", "breakout volume is at least 1.3 times the prior average"));
+  const extended = failed("extended beyond 1.5 ATR");
+  if (extended) known.push(gate("extension", "FAIL", extended));
+  else if (passed("not extended beyond 1.5 ATR")) known.push(gate("extension", "PASS", "price is not extended beyond 1.5 ATR"));
+  else known.push(gate("extension", "UNKNOWN", "mark is missing, so extension was neither failed nor confirmed"));
+  const stalled = failed("stalled");
+  if (stalled) known.push(gate("open_interest", "FAIL", stalled));
+  else if (input.snapshot.oiStalled === false) known.push(gate("open_interest", "PASS", "open interest is not stalled"));
+  else known.push(gate("open_interest", "UNKNOWN", "open interest stall is unknown. Missing open interest is not neutral and is not a pass."));
+  const room = failed("3R") ?? failed("opposing swing");
+  if (room) known.push(gate("structural_room", "FAIL", room));
+  else if (passed("clears 3R")) known.push(gate("structural_room", "PASS", "nearest opposing swing clears 3R"));
+  else known.push(gate("structural_room", "UNKNOWN", NOT_A_PASS));
+  const prices = failed("not positive");
+  if (prices) known.push(gate("positive_prices", "FAIL", prices));
+  else if (!input.failed.length) known.push(gate("positive_prices", "PASS", "entry and stop are positive"));
+  else known.push(gate("positive_prices", "UNKNOWN", NOT_A_PASS));
+  return fillGates(SETUP_A_GATES, known, "UNKNOWN", NOT_A_PASS);
 }
 
 function inspectB(side: Side, candles: LabCandle[], atr: number, swings: Swing[]): SetupReport {
   const kind = side === "LONG" ? "low" : "high";
   const swing = swings.filter((item) => item.kind === kind).sort((a, b) => b.index - a.index)[0];
-  if (!swing) return emptyReport("B", [side === "LONG" ? "no confirmed swing low" : "no confirmed swing high"]);
+  if (!swing) {
+    const reason = side === "LONG" ? "no confirmed swing low" : "no confirmed swing high";
+    return emptyReport("B", [reason], fillGates(SETUP_B_GATES, [gate("confirmed_swing", "FAIL", reason)], "NOT_APPLICABLE", reason));
+  }
   const barsAfter = candles.length - 1 - swing.index;
   const zone = { low: candles[swing.index].low, high: candles[swing.index].high };
   const satisfied = [`confirmed swing ${kind} at ${num(swing.price)}`];
   if (barsAfter > 8) {
     return located({
       setup: "B", status: "absent", satisfied, missing: [], failed: ["setup B pullback must be 2 to 8 bars"],
+      predicates: fillGates(SETUP_B_GATES, [
+        gate("confirmed_swing", "PASS", `confirmed swing ${kind} at ${num(swing.price)}`),
+        gate("pullback_window", "FAIL", "setup B pullback must be 2 to 8 bars"),
+      ], "NOT_APPLICABLE", "the pullback window is already closed"),
       nextTrigger: null, triggerDistance: null, reference: swing.price, zone, stop: null,
     });
   }
-  satisfied.push(`pullback is ${barsAfter} bars`);
+  if (barsAfter >= 2) satisfied.push(`pullback is ${barsAfter} bars`);
   const last = candles[candles.length - 1];
   const previous = candles[candles.length - 2];
   const stop = side === "LONG" ? zone.low - 0.25 * atr : zone.high + 0.25 * atr;
@@ -222,11 +366,12 @@ function inspectB(side: Side, candles: LabCandle[], atr: number, swings: Swing[]
   const inside = zone.low <= last.close && last.close <= zone.high;
   const missing: string[] = [];
   const failed: string[] = [];
+  if (barsAfter < 2) missing.push("pullback is shorter than 2 bars");
   if (!broke) missing.push(side === "LONG" ? "4H close did not break the previous bar high" : "4H close did not break the previous bar low");
   else satisfied.push(side === "LONG" ? "4H close broke the previous bar high" : "4H close broke the previous bar low");
   if (!inside) missing.push("entry is outside the planned zone");
   else satisfied.push("close is inside the swing zone");
-  if (broke && inside) {
+  if (barsAfter >= 2 && broke && inside) {
     const pullback = candles.slice(-barsAfter);
     const impulse = candles.slice(-(barsAfter * 2), -barsAfter);
     if (impulse.length) {
@@ -243,38 +388,77 @@ function inspectB(side: Side, candles: LabCandle[], atr: number, swings: Swing[]
     }
   }
   const windowOpen = barsAfter < 8;
+  const predicates = setupBPredicates({ side, kind, swing, barsAfter, broke, inside, satisfied, failed, missing, volumeKnown: barsAfter >= 2 && broke && inside });
   if (failed.length || (missing.length && !windowOpen)) {
     const reasons = failed.length ? failed : missing;
     return located({
-      setup: "B", status: "absent", satisfied, missing: [], failed: reasons,
+      setup: "B", status: "absent", satisfied, missing: [], failed: reasons, predicates,
       nextTrigger: null, triggerDistance: null, reference: swing.price, zone, stop,
     });
   }
   if (!missing.length) {
-    return located({ setup: "B", status: "actionable", satisfied, missing: [], failed: [], nextTrigger: null, triggerDistance: null, reference: swing.price, zone, stop });
+    return located({ setup: "B", status: "actionable", satisfied, missing: [], failed: [], predicates, nextTrigger: null, triggerDistance: null, reference: swing.price, zone, stop });
   }
-  let nextTrigger = side === "LONG" ? `4H close above ${num(previous.high)}` : `4H close below ${num(previous.low)}`;
-  let triggerDistance = side === "LONG" ? Math.max(0, previous.high - last.close) : Math.max(0, last.close - previous.low);
-  if (!inside) {
+  let nextTrigger = barsAfter < 2 ? "pullback reaches 2 to 8 completed bars" : side === "LONG" ? `4H close above ${num(previous.high)}` : `4H close below ${num(previous.low)}`;
+  let triggerDistance = barsAfter < 2 ? null : side === "LONG" ? Math.max(0, previous.high - last.close) : Math.max(0, last.close - previous.low);
+  if (barsAfter >= 2 && !inside) {
     nextTrigger = `${nextTrigger} and inside ${num(zone.low)} to ${num(zone.high)}`;
     const outside = last.close < zone.low ? zone.low - last.close : last.close > zone.high ? last.close - zone.high : 0;
-    triggerDistance = Math.max(triggerDistance, outside);
+    triggerDistance = Math.max(triggerDistance ?? 0, outside);
   }
-  if (broke && inside && missing.includes("pullback volume is not below the impulse")) {
+  if (barsAfter >= 2 && broke && inside && missing.includes("pullback volume is not below the impulse")) {
     nextTrigger = "pullback volume below the impulse";
     triggerDistance = null;
   }
-  return located({ setup: "B", status: "developing", satisfied, missing, failed: [], nextTrigger, triggerDistance, reference: swing.price, zone, stop });
+  return located({ setup: "B", status: "developing", satisfied, missing, failed: [], predicates, nextTrigger, triggerDistance, reference: swing.price, zone, stop });
+}
+
+function setupBPredicates(input: {
+  side: Side;
+  kind: string;
+  swing: Swing;
+  barsAfter: number;
+  broke: boolean;
+  inside: boolean;
+  satisfied: string[];
+  failed: string[];
+  missing: string[];
+  volumeKnown: boolean;
+}): SetupPredicate[] {
+  const known: SetupPredicate[] = [
+    gate("confirmed_swing", "PASS", `confirmed swing ${input.kind} at ${num(input.swing.price)}`),
+  ];
+  if (input.barsAfter < 2) known.push(gate("pullback_window", "UNKNOWN", "pullback is shorter than 2 bars. Still open, and not a pass."));
+  else if (input.barsAfter > 8) known.push(gate("pullback_window", "FAIL", "setup B pullback must be 2 to 8 bars"));
+  else known.push(gate("pullback_window", "PASS", `pullback is ${input.barsAfter} bars`));
+  const closeDetail = input.side === "LONG" ? "4H close did not break the previous bar high" : "4H close did not break the previous bar low";
+  known.push(input.broke ? gate("trigger_close", "PASS", input.side === "LONG" ? "4H close broke the previous bar high" : "4H close broke the previous bar low") : gate("trigger_close", "UNKNOWN", `${closeDetail}. Still open, and not a pass.`));
+  known.push(input.inside ? gate("inside_zone", "PASS", "close is inside the swing zone") : gate("inside_zone", "UNKNOWN", "entry is outside the planned zone. Still open, and not a pass."));
+  if (!input.volumeKnown) known.push(gate("pullback_volume", "UNKNOWN", "Pullback volume was not compared because the trigger close and zone are not both met. This is not a pass."));
+  else if (input.missing.includes("pullback volume is not below the impulse") || input.failed.includes("pullback volume is not below the impulse")) known.push(gate("pullback_volume", "UNKNOWN", "pullback volume is not below the impulse. Still open, and not a pass."));
+  else if (input.satisfied.some((item) => item.includes("pullback volume is below"))) known.push(gate("pullback_volume", "PASS", "pullback volume is below the impulse"));
+  else known.push(gate("pullback_volume", "UNKNOWN", NOT_A_PASS));
+  const room = input.failed.find((item) => item.includes("3R") || item.includes("opposing swing")) ?? null;
+  if (room) known.push(gate("structural_room", "FAIL", room));
+  else if (input.satisfied.some((item) => item.includes("clears 3R"))) known.push(gate("structural_room", "PASS", "nearest opposing swing clears 3R"));
+  else known.push(gate("structural_room", "UNKNOWN", NOT_A_PASS));
+  const prices = input.failed.find((item) => item.includes("not positive")) ?? null;
+  if (prices) known.push(gate("positive_prices", "FAIL", prices));
+  else if (input.volumeKnown && !input.failed.length) known.push(gate("positive_prices", "PASS", "entry and stop are positive"));
+  else known.push(gate("positive_prices", "UNKNOWN", NOT_A_PASS));
+  return fillGates(SETUP_B_GATES, known, "UNKNOWN", NOT_A_PASS);
 }
 
 function downgradeUnknownVolume(report: SetupReport): SetupReport {
   if (report.status !== "actionable") return report;
+  const volumeId = report.setup === "A" ? "breakout_volume" : "pullback_volume";
   return {
     ...report,
     status: "developing",
     missing: ["4H volume ratio is unknown"],
     nextTrigger: "a known 4H volume ratio",
     triggerDistance: null,
+    predicates: report.predicates.map((item) => item.id === volumeId ? gate(volumeId, "UNKNOWN", "4H volume ratio is unknown. Missing volume is not a pass.") : item),
   };
 }
 
@@ -321,13 +505,12 @@ function narrativeFor(input: {
 }): AnalysisNarrative {
   const closest = input.closest ?? "none";
   const next = input.waitingFor ?? "none";
-  const failedA = input.setupA.failed.join("; ") || "none";
-  const failedB = input.setupB.failed.join("; ") || "none";
-  let why = `Setup A failed: ${failedA}. Setup B failed: ${failedB}.`;
-  if (input.state === "ACTIONABLE" && input.closest) why = `Setup ${input.closest} meets the deterministic trigger.`;
-  if (input.state === "DEVELOPING" && input.closest) why = `Setup ${input.closest} has no legal entry yet. Waiting for: ${next}.`;
+  let why = `${openGates(input.setupA, "A")} ${openGates(input.setupB, "B")}`.trim() || "No qualifying 1000x setup. No action required.";
+  if (input.state === "DEVELOPING" && input.closest) why = `Setup ${input.closest} has no legal entry yet. Waiting for: ${next}. ${openGates(input.setupA, "A")} ${openGates(input.setupB, "B")}`.trim();
+  if (input.state === "DEVELOPING" && !input.closest) why = `No trade yet. The live setups are tied, so neither is chosen. Waiting for: ${next}.`;
   if (input.ambiguity) why = "Setup A and Setup B both match. The Lab does not choose between them, and neither becomes a plan.";
-  if (input.state === "INSUFFICIENT") why = input.structure;
+  if (input.state === "INSUFFICIENT") why = `${input.structure} This is missing or unusable evidence. It is not a NO_SETUP market conclusion.`;
+  if (input.state === "ACTIONABLE" && input.closest) why = `Setup ${input.closest} meets the deterministic trigger. ${openGates(input.setupA, "A")} ${openGates(input.setupB, "B")} ${SEPARATE_GATES_TEXT} ${REVALIDATION_TEXT}`.trim();
   const focus = input.closest === "A" ? input.setupA : input.closest === "B" ? input.setupB : null;
   return {
     market_structure: `${input.structure} Daily regime is ${input.regime}. Bitcoin regime is ${input.btcRegime}. Relative performance is ${input.relativePerformance}. ATR is ${input.atr}.`,
@@ -347,14 +530,107 @@ function narrativeFor(input: {
   };
 }
 
-function headline(state: AnalysisState, setup: "A" | "B" | null, waitingFor: string | null, insufficient: string | null): string {
+function openGates(report: SetupReport, name: "A" | "B"): string {
+  const unknown = report.predicates.filter((item) => item.result === "UNKNOWN").map((item) => item.detail);
+  const parts = [];
+  if (report.satisfied.length) parts.push(`Setup ${name} already true: ${report.satisfied.join("; ")}.`);
+  if (report.missing.length) parts.push(`Setup ${name} still missing: ${report.missing.join("; ")}.`);
+  if (report.failed.length) parts.push(`Setup ${name} failed: ${report.failed.join("; ")}.`);
+  if (unknown.length) parts.push(`Setup ${name} not established: ${unknown.join("; ")}.`);
+  return parts.join(" ");
+}
+
+function headline(state: AnalysisState, setup: "A" | "B" | null, waitingFor: string | null, insufficient: string | null, tie = false): string {
   if (state === "INSUFFICIENT") return insufficient ?? "Market data is insufficient.";
   if (state === "ACTIONABLE" && setup) return `Valid Setup ${setup} detected.`;
+  if (state === "DEVELOPING" && tie && waitingFor) return `No trade yet. Closest setups are tied. Waiting for: ${waitingFor}.`;
   if (state === "DEVELOPING" && setup && waitingFor) return `No trade yet. Closest setup: ${setup}. Waiting for: ${waitingFor}.`;
   return "No qualifying 1000x setup. No action required.";
 }
 
-export function assessLabMarket(snapshot: LabLevelSnapshot, now: Date): LabAssessment {
+export function closerSetup(reports: SetupReport[]): { setup: "A" | "B" | null; tie: boolean } {
+  const live = reports.filter((report) => report.status === "developing" && report.nextTrigger);
+  if (live.length === 0) return { setup: null, tie: false };
+  if (live.length === 1) return { setup: live[0].setup, tie: false };
+  const ranked = [...live].sort((left, right) => left.missing.length - right.missing.length || (left.triggerDistance ?? Number.POSITIVE_INFINITY) - (right.triggerDistance ?? Number.POSITIVE_INFINITY));
+  const [best, next] = ranked;
+  if (best.missing.length === next.missing.length && (best.triggerDistance ?? null) === (next.triggerDistance ?? null)) return { setup: null, tie: true };
+  return { setup: best.setup, tie: false };
+}
+
+function finiteFact(id: string, label: string, value: number | null, unit: string, availability: FactAvailability | null, reason: string | null): MeasuredFact {
+  if (availability) return { id, label, value, unit, availability, reason };
+  if (value === null) return { id, label, value: null, unit, availability: "missing", reason: `${label} is missing` };
+  if (!Number.isFinite(value)) return { id, label, value: null, unit, availability: "invalid", reason: `${label} is not a finite number` };
+  return { id, label, value, unit, availability: "available", reason: null };
+}
+
+function labelFact(id: string, label: string, value: string): MeasuredFact {
+  const missing = value === "UNKNOWN" || value === "unknown";
+  return { id, label, value: missing ? null : value, unit: null, availability: missing ? "missing" : "available", reason: missing ? `${label} is missing` : null };
+}
+
+function measuredFacts(snapshot: LabLevelSnapshot, candleAvailability: FactAvailability | null, candleReason: string | null): MeasuredFact[] {
+  const atr = finiteFact("atr4h", "ATR", snapshot.atr4h, "price", candleAvailability, candleReason);
+  const volume = finiteFact("volumeRatio4h", "4H volume ratio", snapshot.volumeRatio4h, "multiple of the prior 20 completed 4H bars", candleAvailability, candleReason);
+  return [
+    labelFact("dailyRegime", "Daily regime", snapshot.regime),
+    labelFact("btcRegime", "Bitcoin regime", snapshot.btcRegime),
+    finiteFact("relReturn7d", "7-day relative return", snapshot.relReturn7d, "fraction", null, null),
+    finiteFact("relReturn20d", "20-day relative return", snapshot.relReturn20d, "fraction", null, null),
+    atr,
+    volume,
+    finiteFact("funding", "Funding", snapshot.funding, "venue funding rate", null, null),
+    finiteFact("openInterest", "Open interest", snapshot.openInterest, "contracts", null, null),
+    {
+      id: "oiStall",
+      label: "Open-interest stall",
+      value: snapshot.oiStalled === null ? null : snapshot.oiStalled ? "stalled" : "not stalled",
+      unit: null,
+      availability: snapshot.oiStalled === null ? "missing" : "available",
+      reason: snapshot.oiStalled === null ? "open interest stall is unknown" : null,
+    },
+    finiteFact("mark", "Mark", snapshot.mark, "price", null, null),
+  ];
+}
+
+function identityFor(evidence: AssessmentEvidence | null, candles: LabCandle[]): AssessmentIdentity {
+  const last = candles.at(-1) ?? null;
+  return {
+    network: evidence?.network ?? null,
+    marketId: evidence?.marketId ?? null,
+    dex: evidence?.dex ?? null,
+    coin: evidence?.coin ?? null,
+    displaySymbol: evidence?.displaySymbol ?? null,
+    evidenceAsOf: evidence?.evidenceAsOf ?? null,
+    completed4hOpen: last ? new Date(last.timeMs).toISOString() : null,
+    completed4hClose: last ? new Date(last.timeMs + FOUR_H_MS).toISOString() : null,
+  };
+}
+
+function candleAvailability(error: string | null): FactAvailability | null {
+  if (!error) return null;
+  if (error.includes("stale")) return "stale";
+  if (error.includes("nonfinite") || error.includes("future") || error.includes("not strictly ordered") || error.includes("interval boundary")) return "invalid";
+  return "missing";
+}
+
+function dataGap(predicate: string): boolean {
+  return predicate === "regime UNKNOWN" || predicate === "relative return UNKNOWN";
+}
+
+function seal(assessment: Omit<LabAssessment, "analysisId" | "schemaVersion" | "revalidation" | "separateGates"> & { dataFailure: string | null }): LabAssessment {
+  const body = {
+    ...assessment,
+    schemaVersion: ASSESSMENT_SCHEMA_VERSION,
+    revalidation: REVALIDATION_TEXT,
+    separateGates: SEPARATE_GATES_TEXT,
+  };
+  const { narrative, ...frozen } = body;
+  return { ...body, analysisId: sha256Canonical({ ...frozen, narrative: { ...narrative, source: "deterministic" } }) };
+}
+
+export function assessLabMarket(snapshot: LabLevelSnapshot, now: Date, evidence: AssessmentEvidence | null = null): LabAssessment {
   const regime = snapshot.regime;
   const btcRegime = snapshot.btcRegime;
   const relativePerformance = `7-day ${signed(snapshot.relReturn7d)}, 20-day ${signed(snapshot.relReturn20d)}`;
@@ -385,40 +661,78 @@ export function assessLabMarket(snapshot: LabLevelSnapshot, now: Date): LabAsses
     relativePerformance,
   };
   const window = validateCandleWindow(snapshot.candles4h, FOUR_H_MS, now.getTime(), 1);
+  const latestClose = window.candles.at(-1)?.close ?? null;
   if (window.error || !window.candles.length || snapshot.atr4h === null || !(snapshot.atr4h > 0)) {
     const reason = window.error || !window.candles.length ? (window.error ?? "candle window is incomplete") : "ATR UNKNOWN";
-    const setupA = emptyReport("A", [reason]);
-    const setupB = emptyReport("B", [reason]);
+    const availability = window.error ? candleAvailability(window.error) : snapshot.atr4h === null || !(snapshot.atr4h > 0) ? "missing" as const : "missing" as const;
+    const predicates = fillGates(SETUP_A_GATES, [], "NOT_APPLICABLE", reason);
+    const setupA = emptyReport("A", [], predicates);
+    const setupB = emptyReport("B", [], fillGates(SETUP_B_GATES, [], "NOT_APPLICABLE", reason));
+    const structure = `${reason} This is missing or unusable evidence. It is not a NO_SETUP market conclusion.`;
     const narrative = narrativeFor({
       state: "INSUFFICIENT", side: null, regime, btcRegime, relativePerformance, atr: atrText, closest: null, waitingFor: null,
-      structure: reason, ambiguity: false, setupA, setupB, positioning, unknowns,
+      structure, ambiguity: false, setupA, setupB, positioning, unknowns,
     });
-    return {
+    return seal({
       ...base,
       analysisState: "INSUFFICIENT",
       headline: headline("INSUFFICIENT", null, null, reason),
       side: null,
+      identity: identityFor(evidence, []),
+      facts: measuredFacts(snapshot, availability, reason),
+      latestClose: null,
       closestSetup: null,
+      closestTie: false,
       waitingFor: null,
-      structure: reason,
+      structure,
       invalidation: null,
       ambiguity: false,
+      dataFailure: reason,
       setupA,
       setupB,
       narrative,
-    };
+    });
   }
   const candles = window.candles;
   const swings = swingsOf(candles);
   const side = direction(snapshot);
-  let setupA = emptyReport("A", []);
-  let setupB = emptyReport("B", []);
+  const notApplicable = (predicate: string) => fillGates(SETUP_A_GATES, [], "NOT_APPLICABLE", predicate);
+  let setupA = emptyReport("A", [], notApplicable("not evaluated"));
+  let setupB = emptyReport("B", [], fillGates(SETUP_B_GATES, [], "NOT_APPLICABLE", "not evaluated"));
+  if (typeof side !== "string" && dataGap(side.predicate)) {
+    const structure = `${side.predicate} This is missing evidence. It is not a NO_SETUP market conclusion.`;
+    const blockedA = emptyReport("A", [], notApplicable(side.predicate));
+    const blockedB = emptyReport("B", [], fillGates(SETUP_B_GATES, [], "NOT_APPLICABLE", side.predicate));
+    return seal({
+      ...base,
+      analysisState: "INSUFFICIENT",
+      headline: headline("INSUFFICIENT", null, null, side.predicate),
+      side: null,
+      identity: identityFor(evidence, candles),
+      facts: measuredFacts(snapshot, null, null),
+      latestClose,
+      closestSetup: null,
+      closestTie: false,
+      waitingFor: null,
+      structure,
+      invalidation: null,
+      ambiguity: false,
+      dataFailure: side.predicate,
+      setupA: blockedA,
+      setupB: blockedB,
+      narrative: narrativeFor({
+        state: "INSUFFICIENT", side: null, regime, btcRegime, relativePerformance, atr: atrText, closest: null, waitingFor: null,
+        structure, ambiguity: false, setupA: blockedA, setupB: blockedB, positioning, unknowns,
+      }),
+    });
+  }
   if (typeof side !== "string") {
-    setupA = emptyReport("A", [side.predicate]);
-    setupB = emptyReport("B", [side.predicate]);
+    setupA = emptyReport("A", [side.predicate], notApplicable(side.predicate));
+    setupB = emptyReport("B", [side.predicate], fillGates(SETUP_B_GATES, [], "NOT_APPLICABLE", side.predicate));
   } else if (!swings.length) {
-    setupA = emptyReport("A", ["no confirmed 4H swing"]);
-    setupB = emptyReport("B", ["no confirmed 4H swing"]);
+    const reason = "no confirmed 4H swing";
+    setupA = emptyReport("A", [reason], fillGates(SETUP_A_GATES, [gate("confirmed_swing", "FAIL", reason)], "NOT_APPLICABLE", reason));
+    setupB = emptyReport("B", [reason], fillGates(SETUP_B_GATES, [gate("confirmed_swing", "FAIL", reason)], "NOT_APPLICABLE", reason));
   } else {
     setupA = inspectA(side, candles, snapshot.atr4h, snapshot, swings);
     setupB = inspectB(side, candles, snapshot.atr4h, swings);
@@ -431,21 +745,25 @@ export function assessLabMarket(snapshot: LabLevelSnapshot, now: Date): LabAsses
   const actionableSetup = read.status === "STRUCTURE" ? read.proposal.setup : null;
   if (actionableSetup === "A") setupA = { ...setupA, status: "actionable", missing: [], failed: [], nextTrigger: null };
   if (actionableSetup === "B") setupB = { ...setupB, status: "actionable", missing: [], failed: [], nextTrigger: null };
-  const developing = [setupA, setupB].filter((report) => report.status === "developing")
-    .sort((left, right) => left.missing.length - right.missing.length || (left.triggerDistance ?? Number.POSITIVE_INFINITY) - (right.triggerDistance ?? Number.POSITIVE_INFINITY));
+  const choice = closerSetup([setupA, setupB]);
   let ambiguity = false;
   let state: AnalysisState = "NO_SETUP";
   let closest: "A" | "B" | null = null;
   let waitingFor: string | null = null;
+  let closestTie = false;
   if (actionableSetup) {
     state = "ACTIONABLE";
     closest = actionableSetup;
   } else if (setupA.status === "actionable" && setupB.status === "actionable") {
     ambiguity = true;
-  } else if (developing[0]?.nextTrigger) {
+  } else if (choice.tie) {
     state = "DEVELOPING";
-    closest = developing[0].setup;
-    waitingFor = developing[0].nextTrigger;
+    closestTie = true;
+    waitingFor = [setupA, setupB].filter((report) => report.status === "developing").map((report) => `Setup ${report.setup}: ${report.nextTrigger}`).join("; ");
+  } else if (choice.setup) {
+    state = "DEVELOPING";
+    closest = choice.setup;
+    waitingFor = (choice.setup === "A" ? setupA : setupB).nextTrigger;
   }
   const resolvedSide = typeof side === "string" ? side : null;
   const structure = structureText(resolvedSide, setupA, setupB, swings, ambiguity);
@@ -453,28 +771,35 @@ export function assessLabMarket(snapshot: LabLevelSnapshot, now: Date): LabAsses
   const narrative = narrativeFor({
     state, side: resolvedSide, regime, btcRegime, relativePerformance, atr: atrText, closest, waitingFor, structure, ambiguity, setupA, setupB, positioning, unknowns,
   });
-  return {
+  return seal({
     ...base,
     analysisState: state,
-    headline: headline(state, closest, waitingFor, null),
+    headline: headline(state, closest, waitingFor, null, closestTie),
     side: resolvedSide,
+    identity: identityFor(evidence, candles),
+    facts: measuredFacts(snapshot, null, null).concat(latestClose === null ? [] : [finiteFact("latestClose", "Latest completed 4H close", latestClose, "price", null, null)]),
+    latestClose,
     closestSetup: closest,
+    closestTie,
     waitingFor,
     structure,
     invalidation: focus?.invalidation ?? null,
     ambiguity,
+    dataFailure: null,
     setupA,
     setupB,
     narrative,
-  };
+  });
 }
 
 export function narrativeEnvelope(assessment: LabAssessment): Record<string, unknown> {
   const focus = assessment.closestSetup === "A" ? assessment.setupA : assessment.closestSetup === "B" ? assessment.setupB : null;
   return {
+    analysisId: assessment.analysisId,
     analysisState: assessment.analysisState,
     side: assessment.side,
     closestSetup: assessment.closestSetup ?? "none",
+    closestTie: assessment.closestTie,
     nextTrigger: assessment.waitingFor ?? "none",
     regime: assessment.regime,
     btcRegime: assessment.btcRegime,
@@ -487,7 +812,10 @@ export function narrativeEnvelope(assessment: LabAssessment): Record<string, unk
     reference: focus?.reference ?? null,
     zoneLow: focus?.zone?.low ?? null,
     zoneHigh: focus?.zone?.high ?? null,
+    stop: focus?.stop ?? null,
     failedA: assessment.setupA.failed,
     failedB: assessment.setupB.failed,
+    missingA: assessment.setupA.missing,
+    missingB: assessment.setupB.missing,
   };
 }

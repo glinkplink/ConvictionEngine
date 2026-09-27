@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { assessLabMarket } from "../engine/thousandx-lab/assessment.ts";
+import { assessLabMarket, closerSetup, type SetupReport } from "../engine/thousandx-lab/assessment.ts";
 import { FOUR_H_MS, type LabCandle } from "../engine/thousandx-lab/indicators.ts";
 import { readLabLevels, type LabLevelSnapshot } from "../engine/thousandx-lab/levels.ts";
 
@@ -98,7 +98,12 @@ test("a held base without the breakout close is developing and does not authoriz
   assert.equal(assessment.headline, "No trade yet. Closest setup: A. Waiting for: 4H close at or above 101.");
   assert.equal(assessment.setupA.status, "developing");
   assert.ok(assessment.setupA.satisfied.some((item) => item.includes("unbreached base")));
-  assert.equal(assessment.invalidation, "Setup A is invalidated at stop 89.5.");
+  assert.match(assessment.invalidation ?? "", /not a trade stop/);
+  assert.match(assessment.invalidation ?? "", /89\.5/);
+  assert.equal(assessment.setupA.predicates.some((item) => item.result === "PASS" && item.id === "base_length"), true);
+  assert.equal(assessment.setupA.predicates.find((item) => item.id === "breakout_close")?.result, "UNKNOWN");
+  assert.equal(assessment.revalidation.includes("fresh Analyze"), true);
+  assert.equal(assessment.separateGates.includes("does not assert"), true);
   assert.equal(assessment.regime, "bull");
   assert.equal(assessment.btcRegime, "bull");
   assert.match(assessment.relativePerformance, /positive/);
@@ -141,6 +146,51 @@ test("a chase, an inside-3R swing, a mixed regime, and two matches do not become
   assert.equal(bothMatch.ambiguity, true);
   assert.equal(bothMatch.closestSetup, null);
   assert.match(bothMatch.structure, /does not choose/);
+});
+
+test("stale or unknown evidence stays insufficient and is not called NO_SETUP", () => {
+  const { candles, now } = breakout(160);
+  const stale = assessLabMarket(facts(candles), new Date(now.getTime() + 8 * 60 * 60 * 1000));
+  assert.equal(stale.analysisState, "INSUFFICIENT");
+  assert.equal(stale.analysisState === "NO_SETUP", false);
+  assert.match(stale.headline, /stale/);
+  assert.equal(stale.dataFailure?.includes("stale"), true);
+  assert.equal(stale.facts.find((fact) => fact.id === "atr4h")?.availability, "stale");
+  assert.equal(stale.setupA.predicates.every((item) => item.result === "NOT_APPLICABLE"), true);
+  assert.equal(stale.setupA.failed.length, 0);
+  const unknownRegime = assessLabMarket(facts(candles, { regime: "UNKNOWN" }), now);
+  assert.equal(unknownRegime.analysisState, "INSUFFICIENT");
+  assert.equal(unknownRegime.headline, "regime UNKNOWN");
+  assert.equal(unknownRegime.facts.find((fact) => fact.id === "dailyRegime")?.availability, "missing");
+  const mixed = assessLabMarket(facts(candles, { regime: "mixed" }), now);
+  assert.equal(mixed.analysisState, "NO_SETUP");
+});
+
+test("a short base lists the other open gates and does not mark them passed", () => {
+  const bars = flat(30, { high: 98, low: 92, close: 96 });
+  bars[4] = { high: 160, low: 92, close: 96 };
+  bars[26] = { high: 100, low: 92, close: 96 };
+  bars[29] = { high: 100, low: 92, close: 99 };
+  const { candles, now } = series(bars);
+  const assessment = assessLabMarket(facts(candles, { mark: 99, volumeRatio4h: 1 }), now);
+  assert.equal(assessment.analysisState, "DEVELOPING");
+  assert.equal(assessment.setupA.missing.includes("base is shorter than 6 bars"), true);
+  assert.equal(assessment.setupA.missing.includes("4H close is not through the breakout"), true);
+  assert.equal(assessment.setupA.missing.includes("breakout volume is below 1.3 times the prior average"), true);
+  assert.equal(assessment.setupA.predicates.find((item) => item.id === "breakout_volume")?.result, "UNKNOWN");
+  assert.equal(assessment.setupA.predicates.some((item) => item.id === "breakout_volume" && item.result === "PASS"), false);
+  assert.match(assessment.headline, /Waiting for: 6 completed 4H bars/);
+});
+
+test("closest-setup ties are explicit and a price trigger wins an equal gate count", () => {
+  const report = (setup: "A" | "B", missing: string[], triggerDistance: number | null): SetupReport => ({
+    setup, status: "developing", satisfied: [], missing, failed: [], predicates: [], nextTrigger: "trigger", triggerDistance, reference: 1, zone: { low: 1, high: 2 }, stop: 1, invalidation: null,
+  });
+  assert.deepEqual(closerSetup([report("A", ["one"], 2), report("B", ["one", "two"], 0.1)]), { setup: "A", tie: false });
+  assert.deepEqual(closerSetup([report("A", ["one"], null), report("B", ["one"], 1)]), { setup: "B", tie: false });
+  assert.deepEqual(closerSetup([report("A", ["one"], 1), report("B", ["one"], 1)]), { setup: null, tie: true });
+  const tied = assessLabMarket(facts(breakout(160).candles, { regime: "mixed" }), breakout(160).now);
+  assert.equal(tied.closestTie, false);
 });
 
 test("missing candles or ATR stay insufficient and do not invent a setup", () => {

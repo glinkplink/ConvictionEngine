@@ -150,6 +150,69 @@ export type JevCollectionRow = {
   collectedAt: string;
 };
 
+export type LabAssessmentRow = {
+  id: string;
+  analysisId: string;
+  scopeId: string;
+  snapshotId: string;
+  network: string;
+  marketId: string;
+  dex: string;
+  coin: string;
+  analysisState: string;
+  episodeBarOpen: string | null;
+  marketEvidenceHash: string;
+  assessmentJson: string;
+  policyId: string;
+  schemaVersion: string;
+  createdAt: string;
+};
+
+export type JevObservationRow = {
+  id: string;
+  observationKey: string;
+  assessmentId: string;
+  analysisId: string;
+  snapshotId: string;
+  scopeId: string;
+  network: string;
+  marketId: string;
+  dex: string;
+  coin: string;
+  episodeBarOpen: string | null;
+  marketEvidenceHash: string;
+  requestHash: string;
+  snapshotDigest: string;
+  policyId: string;
+  policyDigest: string;
+  schemaVersion: string;
+  rubricVersion: string;
+  requestedModel: string;
+  resolvedModel: string | null;
+  analysisState: string;
+  candidateSetup: string | null;
+  candidateSide: string | null;
+  campaignId: string | null;
+  outcomeJson: string | null;
+  answersJson: string;
+  availabilityJson: string;
+  collectionStatus: string;
+  evidenceAsOf: string | null;
+  collectedAt: string;
+  error: string | null;
+};
+
+export type JevAttemptRow = {
+  id: string;
+  scopeId: string;
+  snapshotId: string | null;
+  analysisId: string | null;
+  status: string;
+  requestHash: string | null;
+  error: string | null;
+  collectedAt: string;
+};
+
 export interface LabStore {
   ensureSchema(): void;
   transaction<T>(fn: () => T): T;
@@ -188,4 +251,11 @@ export interface LabStore {
   listOi(network: string, marketId: string): OiSampleRow[];
   insertJev(row: JevCollectionRow): void;
   listJev(scopeId: string): JevCollectionRow[];
+  upsertAssessment(row: LabAssessmentRow): LabAssessmentRow;
+  listAssessments(scopeId: string): LabAssessmentRow[];
+  getAssessmentByAnalysisId(analysisId: string): LabAssessmentRow | null;
+  insertObservation(row: JevObservationRow): { row: JevObservationRow; inserted: boolean };
+  listObservations(scopeId: string): JevObservationRow[];
+  insertAttempt(row: JevAttemptRow): void;
+  listAttempts(scopeId: string): JevAttemptRow[];
 }
