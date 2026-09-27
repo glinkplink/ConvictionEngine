@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 export const ARM_SERIALIZER_VERSION = "lab-arm-envelope-v1";
+export const ARM_FACTS_SERIALIZER_VERSION = "lab-arm-envelope-v2";
 
 export function canonicalJson(value: unknown): string {
   return JSON.stringify(canonicalize(value));

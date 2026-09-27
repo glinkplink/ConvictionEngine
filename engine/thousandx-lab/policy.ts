@@ -2,6 +2,8 @@ import { sha256Canonical } from "./hash";
 
 export const LAB_POLICY_ID = "1000x-lab-day0-v1";
 export const LAB_CONFIG_VERSION = "1000x-lab-day0-v1";
+export const LAB_POLICY_V2_ID = "1000x-lab-operator-v2";
+export const LAB_CONFIG_V2_VERSION = "1000x-lab-operator-v2";
 export const LIVE_ARM_BLOCK_MESSAGE = "Live Lab policy adoption required";
 export const LAB_STANDARD_PERPS_ONLY = "HIP-3 and namespaced markets are inspection-only; standard perps only";
 export const LAB_THEME_CLASSIFICATION_INCOMPLETE = "THEME_CLASSIFICATION_INCOMPLETE";
@@ -48,8 +50,27 @@ export const LAB_POLICY = {
   maxThesisAttempts: 2,
 } as const;
 
+/** New paper scopes. Risk numbers match day 0. Exits, runner, and expiry are prescribed here. */
+export const LAB_POLICY_V2 = {
+  ...LAB_POLICY,
+  policyId: LAB_POLICY_V2_ID,
+  configVersion: LAB_CONFIG_V2_VERSION,
+  exitModel: "prescribed-3r-5r",
+  runnerFraction: 0.5,
+  targetFractions: [0.25, 0.25],
+  targetR: [3, 5],
+  expiryBars: 6,
+} as const;
+
 export function policyDigest(): string {
   return sha256Canonical(LAB_POLICY);
+}
+
+/** The digest belongs to one policy id. A day-0 id cannot present the v2 digest, or the reverse. */
+export function policyDigestFor(policyId: string): string | null {
+  if (policyId === LAB_POLICY_ID) return sha256Canonical(LAB_POLICY);
+  if (policyId === LAB_POLICY_V2_ID) return sha256Canonical(LAB_POLICY_V2);
+  return null;
 }
 
 export function selectFractionFor(completedCampaigns: number, validationComplete: boolean): number {

@@ -271,3 +271,16 @@ export function readLabLevels(snapshot: LabLevelSnapshot, now: Date): LabLevelRe
   if (second.ok) return { status: "STRUCTURE", proposal: toProposal(second.measured, snapshot, now) };
   return none(`setup A: ${first.predicate}; setup B: ${second.predicate}`);
 }
+
+/** Nearest opposing swing beyond `entry`. A nearer swing inside 3R fails. Misaligned opens are rejected. */
+export function measuredSwingRoom(side: Side, entry: number, stop: number, candles: LabCandle[]): { swing: number; roomR: number } | { predicate: string } {
+  if (!candles.length) return { predicate: "no confirmed 4H swing" };
+  for (const candle of candles) {
+    if (candle.timeMs % FOUR_H_MS !== 0) return { predicate: "candle is not on an interval boundary" };
+  }
+  const target = opposingTarget(side, entry, stop, swingsOf(candles));
+  if ("predicate" in target) return target;
+  const risk = side === "LONG" ? entry - stop : stop - entry;
+  const reward = side === "LONG" ? target.price - entry : entry - target.price;
+  return { swing: target.price, roomR: reward / risk };
+}

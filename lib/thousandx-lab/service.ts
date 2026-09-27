@@ -2,19 +2,24 @@ import { randomUUID } from "node:crypto";
 
 import type { AccountStateRow, CampaignRow, CashflowRow, LabStore, ReceiptRow, ScopeRow, SnapshotRow } from "@/db/thousandx-lab-store";
 import { isHyperliquidAddress, normalizeHyperliquidAddress } from "@/lib/hyperliquid-client";
-import { ARM_SERIALIZER_VERSION, canonicalJson, sha256Text } from "@/lib/thousandx-lab/hash";
+import { ARM_FACTS_SERIALIZER_VERSION, ARM_SERIALIZER_VERSION, canonicalJson, sha256Text } from "@/lib/thousandx-lab/hash";
 import { buildHandoffPacket } from "@/lib/thousandx-lab/handoff";
 import { assembleLabSnapshot, labDisplaySymbol, labMarketId, readLabMarket, type LabMarketFacts, type LabReadRequest, type LabSnapshotPayload } from "@/lib/thousandx-lab/snapshot";
 import { classifyPerpTheme } from "@/engine/perp-risk";
 import { cooldownReasons, fresh4h, rollWeekOpen, type Attempt } from "@/engine/thousandx-lab/cooldowns";
 import { LAB_MACRO_VETO_REASON, labMacroPermission, type LabMacroFact, type LabMacroPermission } from "@/engine/thousandx-lab/macro";
 import { cashPosition, equityAfterCashflow, type CashflowKind } from "@/engine/thousandx-lab/milestones";
-import { LAB_POLICY, LAB_POLICY_ID, LAB_STANDARD_PERPS_ONLY, LAB_THEME_CLASSIFICATION_INCOMPLETE, LIVE_ARM_BLOCK_MESSAGE, policyDigest } from "@/engine/thousandx-lab/policy";
+import { cancellationReasons, predicatesFor } from "@/engine/thousandx-lab/cancellations";
+import { applyQualitative, operatorEnvelope, verifyModelOutput } from "@/engine/thousandx-lab/echo";
+import { bindPlanFacts, measurePlanGeometry, planFactsIntact, type PlanFacts, type PlanGeometry } from "@/engine/thousandx-lab/facts";
+import { LAB_POLICY, LAB_POLICY_ID, LAB_POLICY_V2_ID, LAB_STANDARD_PERPS_ONLY, LAB_THEME_CLASSIFICATION_INCOMPLETE, LIVE_ARM_BLOCK_MESSAGE, policyDigestFor } from "@/engine/thousandx-lab/policy";
 import { assess, refreshBlockers, type Assessment, type OpenRisk } from "@/engine/thousandx-lab/risk";
 import { readLabLevels } from "@/engine/thousandx-lab/levels";
+import { buildOperatorSkeleton } from "@/engine/thousandx-lab/skeleton";
 import { setupErrors } from "@/engine/thousandx-lab/setups";
 import { IllegalAction, assertTighterStop, transition } from "@/engine/thousandx-lab/state-machine";
 import { RUNNER_EXIT_RULE, emergencyInstruction, formatTicket } from "@/engine/thousandx-lab/ticket";
+import { LAB_PROMPT_VERSION, runLabCodex, type LabCodexResult } from "@/lib/thousandx-lab/lab-codex";
 import { collectJev, jevMarketState, jevRequestBody, type JevMarketState } from "@/lib/thousandx-lab/jev";
 import { ingestErrors, parseManagerReview, parseProposal, type PlannerProposal } from "@/engine/thousandx-lab/validation";
 
@@ -35,7 +40,7 @@ type Reader = (request: LabReadRequest) => Promise<LabMarketFacts>;
 const CASHFLOW_KINDS = new Set<CashflowKind>(["deposit", "withdraw", "reserve_transfer", "reserve_return"]);
 const RESERVED_STATES = new Set(["ARMED", "MANAGING", "HALTED"]);
 
-export function createLabService(store: LabStore, deps: { now?: () => Date; reader?: Reader; jevFetch?: typeof fetch; jevApiKey?: string | null; jevTimeoutMs?: number; macroFact?: () => LabMacroFact } = {}) {
+export function createLabService(store: LabStore, deps: { now?: () => Date; reader?: Reader; jevFetch?: typeof fetch; jevApiKey?: string | null; jevTimeoutMs?: number; macroFact?: () => LabMacroFact; codexEnabled?: boolean; codexRun?: (input: { promptContext: string }) => Promise<LabCodexResult> } = {}) {
   const now = deps.now ?? (() => new Date());
   const reader = deps.reader ?? readLabMarket;
   const readMacro = deps.macroFact ?? (() => null);
@@ -118,7 +123,81 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     return store.listCampaigns(scopeId).filter((item) => item.paper === paper && item.state === "CLOSED" && item.actualNetPnl !== null && (item.exitReason === "stopout" || item.exitReason === "simulated_close") && (item.quantity ?? 0) > 0).length;
   }
 
-  function evaluate(campaign: CampaignRow, proposal: PlannerProposal, snapshot: SnapshotRow, scope: ScopeRow, account: AccountStateRow) {
+  function boundSnapshot(scope: ScopeRow, marketId: string, snapshotId: unknown): SnapshotRow | null {
+    if (scope.policyId !== LAB_POLICY_V2_ID) return null;
+    if (typeof snapshotId !== "string" || !snapshotId) throw new LabServiceError("operator-v2 requires the bound snapshot");
+    const snapshot = store.getSnapshot(snapshotId);
+    if (!snapshot || snapshot.scopeId !== scope.id || snapshot.marketId !== marketId || snapshot.network !== scope.network) {
+      throw new LabServiceError("snapshot identity does not match the scope and market", 409, "identity");
+    }
+    return snapshot;
+  }
+
+  function geometryFor(scope: ScopeRow, proposal: PlannerProposal, snapshot: SnapshotRow): PlanGeometry {
+    const payload = loadPayload(snapshot);
+    if (snapshot.scopeId !== scope.id || snapshot.network !== scope.network || payload.network !== scope.network || payload.marketId !== snapshot.marketId) {
+      throw new LabServiceError("snapshot identity does not match the scope and market", 409, "identity");
+    }
+    const measured = measurePlanGeometry({
+      policyId: scope.policyId,
+      snapshotId: snapshot.id,
+      snapshotDigest: snapshot.digest,
+      atr4h: payload.atr4h,
+      volumeRatio4h: payload.volumeRatio4h,
+      candles: payload.candles4h,
+      proposal,
+      predicateIds: predicatesFor(proposal.setup).map((item) => item.id),
+    });
+    if ("predicate" in measured) throw new LabServiceError(measured.predicate);
+    return measured;
+  }
+
+  function evidenceTime(snapshot: SnapshotRow): Date {
+    const parsed = Date.parse(snapshot.asOf);
+    if (!Number.isFinite(parsed)) throw new LabServiceError("snapshot evidence time is missing");
+    return new Date(parsed);
+  }
+
+  function v2Geometry(scope: ScopeRow, proposal: PlannerProposal, snapshot: SnapshotRow): PlanGeometry {
+    const payload = loadPayload(snapshot);
+    if (payload.network !== scope.network || payload.marketId !== snapshot.marketId) {
+      throw new LabServiceError("snapshot identity does not match the scope and market", 409, "identity");
+    }
+    const skeleton = buildOperatorSkeleton(payload, evidenceTime(snapshot));
+    if (skeleton.status === "NO_STRUCTURE") throw new LabServiceError(skeleton.predicate);
+    const conflict = executionConflict(proposal, skeleton.proposal);
+    if (conflict) throw new LabServiceError(`proposal does not match the operator skeleton (${conflict})`);
+    return geometryFor(scope, proposal, snapshot);
+  }
+
+  function writeFacts(scopeId: string, campaignId: string, geometry: PlanGeometry, binding: { planId: string; revision: number; proposalHash: string }) {
+    const sealed = bindPlanFacts(geometry, binding);
+    store.insertEvent({
+      id: randomUUID(), scopeId, campaignId, kind: "PLAN_FACTS",
+      payloadJson: canonicalJson(sealed), createdAt: stamp(),
+    });
+    return sealed;
+  }
+
+  function sealedFacts(scope: ScopeRow, plan: { id: string; campaignId: string; revision: number; proposalHash: string }): { facts: PlanFacts; digest: string } | null {
+    if (scope.policyId !== LAB_POLICY_V2_ID) return null;
+    const rows = store.listEvents(scope.id).filter((row) => row.kind === "PLAN_FACTS" && row.campaignId === plan.campaignId);
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      const parsed = JSON.parse(rows[index].payloadJson) as { facts?: PlanFacts; digest?: string };
+      if (!parsed.facts || typeof parsed.digest !== "string") continue;
+      const sealed = { facts: parsed.facts, digest: parsed.digest };
+      if (planFactsIntact(sealed, plan) && sealed.facts.policyId === scope.policyId && sealed.facts.snapshotDigest.length > 0) {
+        const source = store.getSnapshot(sealed.facts.snapshotId);
+        if (!source || source.digest !== sealed.facts.snapshotDigest || source.scopeId !== scope.id) {
+          throw new LabServiceError("plan facts do not match the bound snapshot", 409, "integrity");
+        }
+        return sealed;
+      }
+    }
+    throw new LabServiceError("plan facts are missing or do not match this plan", 409, "integrity");
+  }
+
+  function evaluate(campaign: CampaignRow, proposal: PlannerProposal, snapshot: SnapshotRow, scope: ScopeRow, account: AccountStateRow, plan: { id: string; campaignId: string; revision: number; proposalHash: string }) {
     const payload = loadPayload(snapshot);
     if (snapshot.scopeId !== scope.id || snapshot.network !== scope.network || snapshot.marketId !== campaign.marketId || snapshot.dex !== campaign.dex || payload.marketId !== campaign.marketId || payload.network !== scope.network) {
       throw new LabServiceError("snapshot identity does not match the scope and market", 409, "identity");
@@ -149,17 +228,23 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     const evidenceFresh = blockers.length === 0 && Number.isFinite(tradingEquity);
     const history = attemptsFor(scope.id, campaign.thesisId, campaign.id);
     const exposure = openRisks(scope.id, campaign.id);
+    const sealed = sealedFacts(scope, plan);
+    const frozenPayload = sealed ? loadPayload(store.getSnapshot(sealed.facts.snapshotId) as SnapshotRow) : null;
+    const atr = sealed ? sealed.facts.atr4h : payload.atr4h;
     const extra = [...blockers, ...setupErrors(proposal, {
       regime: payload.regime,
       btcRegime: payload.btcRegime,
       relReturn7d: payload.relReturn7d,
       relReturn20d: payload.relReturn20d,
-      atr4h: payload.atr4h,
+      atr4h: atr,
       mark: payload.mark,
-      volumeRatio4h: payload.volumeRatio4h,
+      volumeRatio4h: sealed ? sealed.facts.volumeRatio4h : payload.volumeRatio4h,
       oiStalled: payload.oiStalled,
-      candles4h: payload.candles4h,
+      candles4h: frozenPayload ? frozenPayload.candles4h : payload.candles4h,
     })];
+    if (sealed) {
+      extra.push(...cancellationReasons(sealed.facts, { mark: payload.mark, candles: payload.candles4h, now: current }));
+    }
     if (exposure.unknown) extra.push("reserved exposure is UNKNOWN");
     if (exposure.unclassifiedMaterial || classifyPerpTheme(campaign.coin, campaign.dex) === "UNCLASSIFIED") extra.push(LAB_THEME_CLASSIFICATION_INCOMPLETE);
     if (campaign.dex !== "") extra.push(LAB_STANDARD_PERPS_ONLY);
@@ -192,7 +277,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       openRisks: exposure.risks,
       theme,
       proposal,
-      atr: payload.atr4h,
+      atr,
       szDecimals: payload.szDecimals,
       maxLeverage: payload.maxLeverage,
       makerFee: payload.makerFee,
@@ -218,7 +303,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         assessment = { ...assessment, allowed: false, reasons: [...assessment.reasons, ...added], quantities: [], displayedRungPrices: [], notionals: [], takeProfits: [], leverage: null, plannedLoss: 0, displayedPlannedLoss: 0, totalNotional: 0 };
       }
     }
-    return { assessment, evidenceFresh, payload, week, weeklyUntil: cooldown.weeklyUntil, breachWeek: cooldown.breachWeek, flows, macro };
+    return { assessment, evidenceFresh, payload, week, weeklyUntil: cooldown.weeklyUntil, breachWeek: cooldown.breachWeek, flows, macro, sealed };
   }
 
   function persistAccount(account: AccountStateRow, evaluated: ReturnType<typeof evaluate>) {
@@ -278,6 +363,82 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     if (!store.updateAccount(next, account.revision)) throw new LabServiceError("account state changed; retry", 409, "conflict");
   }
 
+  function marketCampaigns(scopeId: string, marketId: string): CampaignRow[] {
+    return store.listCampaigns(scopeId).filter((row) => row.marketId === marketId);
+  }
+
+  function openCampaign(scopeId: string, marketId: string): CampaignRow | null {
+    return marketCampaigns(scopeId, marketId).filter((row) => row.state === "DRAFT" || row.state === "VALIDATED").at(-1) ?? null;
+  }
+
+  function analysisBinding(scopeId: string, marketId: string) {
+    const open = openCampaign(scopeId, marketId);
+    const plan = open?.planId ? store.getPlan(open.planId) : null;
+    return {
+      campaignId: open?.id ?? null,
+      campaignRevision: open?.revision ?? null,
+      planId: open?.planId ?? null,
+      planRevision: plan?.revision ?? null,
+      existingIds: new Set(marketCampaigns(scopeId, marketId).map((row) => row.id)),
+    };
+  }
+
+  function analysisMoved(scopeId: string, marketId: string, binding: ReturnType<typeof analysisBinding>): { campaignId: string | null } | null {
+    if (binding.campaignId) {
+      const current = store.getCampaign(binding.campaignId);
+      const planRevision = current?.planId ? store.getPlan(current.planId)?.revision ?? null : null;
+      const samePlan = current?.planId === binding.planId && planRevision === binding.planRevision;
+      const editable = current?.state === "DRAFT" || current?.state === "VALIDATED";
+      if (!current || !editable || current.revision !== binding.campaignRevision || !samePlan) return { campaignId: binding.campaignId };
+    }
+    const newcomer = marketCampaigns(scopeId, marketId).find((row) => !binding.existingIds.has(row.id));
+    return newcomer ? { campaignId: newcomer.id } : null;
+  }
+
+  async function enrichProposal(scope: ScopeRow, snapshot: SnapshotRow, payload: LabSnapshotPayload, skeleton: Extract<ReturnType<typeof buildOperatorSkeleton>, { status: "STRUCTURE" }>) {
+    const deterministic = skeleton.proposal;
+    const enabled = deps.codexEnabled ?? process.env.CE_LAB_CODEX === "1";
+    if (!enabled) return { proposal: deterministic, status: "DISABLED" as const, reason: "Codex enrichment is disabled", model: null, reasoningEffort: null, contextualNotes: null };
+    const envelope = operatorEnvelope({
+      scopeId: scope.id, network: scope.network, marketId: snapshot.marketId, dex: snapshot.dex, coin: snapshot.coin,
+      snapshotId: snapshot.id, snapshotDigest: snapshot.digest, policyId: scope.policyId, policyDigest: scope.policyDigest, configDigest: scope.configDigest,
+      triggerClose: new Date(skeleton.triggerCloseMs).toISOString(), measuredSwing: skeleton.measuredSwing, structuralRoomR: skeleton.structuralRoomR,
+      theme: classifyPerpTheme(snapshot.coin, snapshot.dex), predicateIds: skeleton.predicateIds, proposal: deterministic,
+    });
+    const runner = deps.codexRun ?? runLabCodex;
+    let result: LabCodexResult;
+    try {
+      result = await runner({ promptContext: canonicalJson({ envelope, mark: payload.mark, atr4h: payload.atr4h, funding: payload.funding, openInterest: payload.openInterest, regime: payload.regime, relReturn7d: payload.relReturn7d, relReturn20d: payload.relReturn20d }) });
+    } catch (error) {
+      return { proposal: deterministic, status: "UNAVAILABLE" as const, reason: error instanceof Error ? error.message : "Codex is unavailable", model: null, reasoningEffort: null, contextualNotes: null };
+    }
+    if (!result.ok) return { proposal: deterministic, status: result.status, reason: result.reason, model: null, reasoningEffort: null, contextualNotes: null };
+    const verified = verifyModelOutput(envelope, result.output);
+    if (!verified.ok) return { proposal: deterministic, status: "REJECTED" as const, reason: verified.code, model: null, reasoningEffort: null, contextualNotes: null };
+    return {
+      proposal: { ...applyQualitative(deterministic, verified.qualitative), model_if_known: result.model },
+      status: "AVAILABLE" as const,
+      reason: null,
+      model: result.model,
+      reasoningEffort: result.reasoningEffort,
+      contextualNotes: verified.qualitative.contextual_notes,
+    };
+  }
+
+  function evidenceIsStale(snapshot: SnapshotRow, account: AccountStateRow, scope: ScopeRow): boolean {
+    const current = now().getTime();
+    const asOf = snapshot.asOf === null ? Number.NaN : Date.parse(snapshot.asOf);
+    const staleMs = LAB_POLICY.staleAccountSeconds * 1000;
+    if (!Number.isFinite(asOf) || asOf > current || current - asOf > staleMs) return true;
+    if (scope.mode === "live-read") {
+      const accountStamp = snapshot.accountAsOf;
+      const accountAsOf = accountStamp === null ? Number.NaN : Date.parse(accountStamp);
+      return !Number.isFinite(accountAsOf) || accountAsOf > current || current - accountAsOf > staleMs;
+    }
+    const updated = Date.parse(account.updatedAt);
+    return !Number.isFinite(updated) || updated > current || current - updated > staleMs;
+  }
+
   function legalTransition(scopeId: string, campaign: CampaignRow, action: string): string | { error: LabServiceError } {
     try {
       return transition(campaign.state, action);
@@ -288,7 +449,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     }
   }
 
-  return {
+  const service = {
     load() {
       const scopes = store.listScopes();
       return {
@@ -313,9 +474,12 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       if (mode === "paper" && body.accountAddress) throw new LabServiceError("paper scopes do not attach an account");
       if (mode === "live-read" && (typeof body.accountAddress !== "string" || !isHyperliquidAddress(body.accountAddress))) throw new LabServiceError("live-read requires the actual account address");
       const created = stamp();
+      const policyId = mode === "paper" ? LAB_POLICY_V2_ID : LAB_POLICY_ID;
+      const digest = policyDigestFor(policyId);
+      if (!digest) throw new LabServiceError("policy/config digest mismatch", 409, "integrity");
       const scope: ScopeRow = {
         id: randomUUID(), mode, network, accountAddress: mode === "live-read" ? normalizeHyperliquidAddress(String(body.accountAddress)) : null,
-        policyId: LAB_POLICY_ID, policyDigest: policyDigest(), configDigest: policyDigest(), adoptionStatus: "unresolved", revision: 1, createdAt: created, updatedAt: created,
+        policyId, policyDigest: digest, configDigest: digest, adoptionStatus: "unresolved", revision: 1, createdAt: created, updatedAt: created,
       };
       store.transaction(() => {
         store.insertScope(scope);
@@ -357,11 +521,12 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
           store.insertOi({ id: randomUUID(), scopeId: scope.id, network: scope.network, marketId, dex, oi: facts.openInterest, sampledAt: current.toISOString() });
         }
       });
-      return { snapshotId: row.id, asOf: row.asOf, accountAsOf: row.accountAsOf, digest: row.digest, readErrors: payload.readErrors, oiStalled: payload.oiStalled, regime: payload.regime, equitySource: payload.equitySource, network: scope.network, paper: scope.mode === "paper", requests: facts.requests, levels: readLabLevels(payload, current) };
+      const levels = scope.policyId === LAB_POLICY_V2_ID ? buildOperatorSkeleton(payload, current) : readLabLevels(payload, current);
+      return { snapshotId: row.id, asOf: row.asOf, accountAsOf: row.accountAsOf, digest: row.digest, readErrors: payload.readErrors, oiStalled: payload.oiStalled, regime: payload.regime, equitySource: payload.equitySource, network: scope.network, paper: scope.mode === "paper", requests: facts.requests, levels };
     },
 
     createPlan(input: unknown) {
-      const body = object(input, ["scopeId", "marketId", "dex", "coin", "proposal"]);
+      const body = object(input, ["scopeId", "marketId", "dex", "coin", "proposal", "snapshotId"]);
       const scope = requireScope(String(body.scopeId ?? ""));
       const dex = typeof body.dex === "string" ? body.dex : null;
       const coin = typeof body.coin === "string" ? body.coin.trim() : "";
@@ -371,25 +536,29 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       if (proposal.symbol !== labDisplaySymbol(coin)) throw new LabServiceError("proposal symbol is the display symbol; the market id is stored separately");
       const errors = ingestErrors(proposal, now());
       if (errors.length) throw new LabServiceError(errors.join("; "));
+      const snapshot = boundSnapshot(scope, marketId, body.snapshotId);
+      const geometry = snapshot ? v2Geometry(scope, proposal, snapshot) : null;
       const created = stamp();
       const campaignId = randomUUID();
       const planId = randomUUID();
       const proposalJson = canonicalJson(proposal);
+      const proposalHash = sha256Text(proposalJson);
       store.transaction(() => {
         store.insertCampaign({
           id: campaignId, scopeId: scope.id, state: "DRAFT", symbol: proposal.symbol, marketId, dex, coin, displaySymbol: labDisplaySymbol(coin),
-          side: proposal.side, setup: proposal.setup, thesisId: thesisId(proposal), thesis: proposal.thesis, theme: classifyPerpTheme(coin, dex),
+          side: proposal.side, setup: proposal.setup, thesisId: thesisId(proposal, scope.policyId), thesis: proposal.thesis, theme: classifyPerpTheme(coin, dex),
           provider: proposal.provider, revision: 1, createdAt: created, armedAt: null, closedAt: null, planId, authorizedR0: null, stopPrice: null,
           quantity: null, exitReason: null, signalCandleMs: null, actualNetPnl: null, appliedNetPnl: null, reserved: 0, paper: scope.mode === "paper" ? 1 : 0, operatorReportedStop: null,
         });
-        store.insertPlan({ id: planId, campaignId, scopeId: scope.id, revision: 1, proposalJson, proposalHash: sha256Text(proposalJson), createdAt: created });
+        store.insertPlan({ id: planId, campaignId, scopeId: scope.id, revision: 1, proposalJson, proposalHash, createdAt: created });
+        if (geometry) writeFacts(scope.id, campaignId, geometry, { planId, revision: 1, proposalHash });
         store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId, kind: "DRAFT", payloadJson: canonicalJson({ planId }), createdAt: created });
       });
       return { campaignId, planId, state: "DRAFT", decision: proposal.decision, paper: scope.mode === "paper" };
     },
 
     revisePlan(campaignId: string, input: unknown) {
-      const body = object(input, ["proposal"]);
+      const body = object(input, ["proposal", "snapshotId"]);
       const result = store.transaction(() => {
         const campaign = requireCampaign(campaignId);
         if (campaign.state !== "DRAFT" && campaign.state !== "VALIDATED") {
@@ -401,14 +570,18 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         if (proposal.symbol !== campaign.displaySymbol) throw new LabServiceError("proposal symbol does not match the campaign display symbol");
         const errors = ingestErrors(proposal, now());
         if (errors.length) throw new LabServiceError(errors.join("; "));
+        const scope = requireScope(campaign.scopeId);
+        const snapshot = boundSnapshot(scope, campaign.marketId, body.snapshotId);
+        const geometry = snapshot ? v2Geometry(scope, proposal, snapshot) : null;
         const latest = store.latestPlan(campaign.id);
         const proposalJson = canonicalJson(proposal);
         const plan = { id: randomUUID(), campaignId: campaign.id, scopeId: campaign.scopeId, revision: (latest?.revision ?? 0) + 1, proposalJson, proposalHash: sha256Text(proposalJson), createdAt: stamp() };
         store.insertPlan(plan);
+        if (geometry) writeFacts(scope.id, campaign.id, geometry, { planId: plan.id, revision: plan.revision, proposalHash: plan.proposalHash });
         store.invalidateChecks(campaign.id);
         const next = {
           ...campaign, state: "DRAFT", planId: plan.id, revision: campaign.revision + 1,
-          side: proposal.side, setup: proposal.setup, thesisId: thesisId(proposal), thesis: proposal.thesis, theme: classifyPerpTheme(campaign.coin, campaign.dex), provider: proposal.provider,
+          side: proposal.side, setup: proposal.setup, thesisId: thesisId(proposal, scope.policyId), thesis: proposal.thesis, theme: classifyPerpTheme(campaign.coin, campaign.dex), provider: proposal.provider,
         };
         if (!store.updateCampaign(next, campaign.revision)) throw new LabServiceError("campaign changed; retry the edit", 409, "conflict");
         return { error: null, campaignId: campaign.id, planId: plan.id, revision: plan.revision, state: "DRAFT" as const };
@@ -434,7 +607,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
           return { error: new LabServiceError("proposal hash mismatch", 409, "integrity") };
         }
         const proposal = parseProposal(JSON.parse(plan.proposalJson));
-        const evaluated = evaluate(campaign, proposal, snapshot, scope, account);
+        const evaluated = evaluate(campaign, proposal, snapshot, scope, account, plan);
         const persisted = persistAccount(account, evaluated);
         const preview = ticketBody(evaluated.assessment);
         const previewJson = canonicalJson(preview);
@@ -442,7 +615,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         const checkId = randomUUID();
         store.insertCheck({
           id: checkId, planId: plan.id, campaignId: campaign.id, scopeId: scope.id, snapshotId: snapshot.id, planRevision: plan.revision,
-          assessmentJson: canonicalJson(evaluated.assessment), ticketPreviewJson: previewJson, ticketDigest: sha256Text(previewJson),
+          assessmentJson: canonicalJson({ ...evaluated.assessment, planFactsDigest: evaluated.sealed?.digest ?? null }), ticketPreviewJson: previewJson, ticketDigest: sha256Text(previewJson),
           policyDigest: scope.policyDigest, configDigest: scope.configDigest, snapshotDigest: snapshot.digest,
           allowed: evaluated.assessment.allowed ? 1 : 0, persistedAccount: persisted ? 1 : 0, valid: 1, createdAt: stamp(),
         });
@@ -460,7 +633,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       return checked;
     },
 
-    arm(campaignId: string, input: unknown) {
+    async arm(campaignId: string, input: unknown) {
       const body = object(input, ["checkId", "confirmation", "idempotencyKey"]);
       const checkId = typeof body.checkId === "string" ? body.checkId : "";
       const confirmation = typeof body.confirmation === "string" ? body.confirmation : "";
@@ -469,6 +642,23 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       const existingCampaign = requireCampaign(campaignId);
       const scope = requireScope(existingCampaign.scopeId);
       if (scope.mode !== "paper") throw new LabServiceError(LIVE_ARM_BLOCK_MESSAGE, 403, "live_arm_blocked");
+      const existingReceipt = store.receiptByKey(scope.id, idempotencyKey);
+      if (existingReceipt) {
+        if (existingReceipt.campaignId === campaignId && existingReceipt.checkId === checkId && existingReceipt.confirmation === confirmation) {
+          return { idempotent: true, receiptId: existingReceipt.id, ticketText: existingReceipt.ticketText, receiptHash: existingReceipt.receiptHash };
+        }
+        throw new LabServiceError("idempotency key was already used for different terms", 409, "conflict");
+      }
+      if (scope.policyId === LAB_POLICY_V2_ID) {
+        const preview = store.getCheck(checkId);
+        const account = store.getAccount(scope.id);
+        const bound = preview ? store.getSnapshot(preview.snapshotId) : null;
+        if (preview && account && bound && preview.valid === 1 && preview.campaignId === campaignId && evidenceIsStale(bound, account, scope)) {
+          const snap = await service.takeSnapshot({ scopeId: scope.id, marketId: existingCampaign.marketId, dex: existingCampaign.dex, coin: existingCampaign.coin });
+          const checked = service.check(campaignId, { snapshotId: snap.snapshotId });
+          return { refreshed: true, idempotent: false, submitted: false, confirmationRequired: true, ...checked };
+        }
+      }
       return store.transaction(() => {
         const campaign = requireCampaign(campaignId);
         const account = store.getAccount(scope.id);
@@ -483,7 +673,11 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
           throw new LabServiceError("idempotency key was already used for different terms", 409, "conflict");
         }
         const proposal = parseProposal(JSON.parse(plan.proposalJson));
-        const evaluated = evaluate(campaign, proposal, snapshot, scope, account);
+        const evaluated = evaluate(campaign, proposal, snapshot, scope, account, plan);
+        const recordedDigest = (JSON.parse(check.assessmentJson) as { planFactsDigest?: string | null }).planFactsDigest ?? null;
+        if (scope.policyId === LAB_POLICY_V2_ID && (!evaluated.sealed || recordedDigest !== evaluated.sealed.digest)) {
+          throw new LabServiceError("plan facts do not match this plan", 409, "integrity");
+        }
         const previewJson = canonicalJson(ticketBody(evaluated.assessment));
         const ticketDigest = sha256Text(previewJson);
         if (campaign.state === "ARMED" || campaign.state === "MANAGING" || campaign.state === "HALTED") {
@@ -502,8 +696,9 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
           stop: evaluated.assessment.displayedStop, takeProfits: evaluated.assessment.takeProfits, szDecimals: evaluated.payload.szDecimals, estimates: true,
         });
         const envelope = {
-          serializerVersion: ARM_SERIALIZER_VERSION,
+          serializerVersion: evaluated.sealed ? ARM_FACTS_SERIALIZER_VERSION : ARM_SERIALIZER_VERSION,
           proposalHash: plan.proposalHash,
+          planFactsDigest: evaluated.sealed?.digest ?? null,
           proposal,
           scope: { id: scope.id, mode: scope.mode, network: scope.network, accountAddress: scope.accountAddress },
           market: { marketId: campaign.marketId, dex: campaign.dex, coin: campaign.coin, displaySymbol: campaign.displaySymbol },
@@ -519,13 +714,13 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         const receiptId = randomUUID();
         store.insertReceipt({
           id: receiptId, planId: plan.id, checkId: check.id, campaignId: campaign.id, scopeId: scope.id, snapshotId: snapshot.id,
-          proposalHash: plan.proposalHash, receiptHash: hash, canonicalBytes, serializerVersion: ARM_SERIALIZER_VERSION,
+          proposalHash: plan.proposalHash, receiptHash: hash, canonicalBytes, serializerVersion: envelope.serializerVersion,
           ticketJson: previewJson, ticketText, confirmation, idempotencyKey, createdAt: stamp(),
         });
         const armed = {
           ...campaign, state: transition(campaign.state === "DRAFT" ? transition("DRAFT", "validate") : campaign.state, "arm"), revision: campaign.revision + 1,
           armedAt: stamp(), planId: plan.id, authorizedR0: evaluated.assessment.r0, stopPrice: evaluated.assessment.displayedStop, quantity: evaluated.assessment.quantities.reduce((sum, qty) => sum + qty, 0),
-          signalCandleMs: evaluated.payload.candles4h.at(-1)?.timeMs ?? null, reserved: 1,
+          signalCandleMs: evaluated.sealed?.facts.triggerOpenMs ?? evaluated.payload.candles4h.at(-1)?.timeMs ?? null, reserved: 1,
         };
         if (!store.updateCampaign(armed, campaign.revision)) throw new LabServiceError("campaign changed; retry ARM", 409, "conflict");
         store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: campaign.id, kind: "ARM", payloadJson: canonicalJson({ receiptId, hash, submitted: false, paper: true }), createdAt: stamp() });
@@ -722,15 +917,63 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       const snapshot = store.getSnapshot(snapshotId);
       if (!snapshot || snapshot.scopeId !== scope.id) throw new LabServiceError("snapshot is missing", 404, "not_found");
       const payload = loadPayload(snapshot);
-      const state: JevMarketState = jevMarketState({ network: scope.network, marketId: snapshot.marketId, dex: snapshot.dex, coin: snapshot.coin, mark: payload.mark, asOf: snapshot.asOf, atr4h: payload.atr4h });
+      const state: JevMarketState = jevMarketState({
+        network: scope.network, marketId: snapshot.marketId, dex: snapshot.dex, coin: snapshot.coin, mark: payload.mark, asOf: snapshot.asOf, atr4h: payload.atr4h,
+        regime: payload.regime, btcRegime: payload.btcRegime, funding: payload.funding, openInterest: payload.openInterest, relReturn7d: payload.relReturn7d, relReturn20d: payload.relReturn20d,
+      });
       const apiKey = deps.jevApiKey !== undefined ? deps.jevApiKey : process.env.TYPESAFE_API_KEY?.trim() || null;
-      const collected = await collectJev({ apiKey, state, timeoutMs: jevTimeoutMs, fetchImpl: deps.jevFetch });
+      const collected = await collectJev({ apiKey, state, snapshotHash: snapshot.digest, timeoutMs: jevTimeoutMs, fetchImpl: deps.jevFetch });
       store.insertJev({
         id: randomUUID(), scopeId: scope.id, snapshotId: snapshot.id, network: scope.network, marketId: snapshot.marketId, dex: snapshot.dex, coin: snapshot.coin,
         status: collected.status, requestHash: collected.requestHash, requestJson: canonicalJson(jevRequestBody(state)), providerVersion: collected.providerVersion,
         responseJson: collected.responseJson, error: collected.error, collectedAt: stamp(),
       });
       return { status: collected.status, providerVersion: collected.providerVersion, error: collected.error, requestHash: collected.requestHash, influencedDecision: false };
+    },
+
+    async analyze(input: unknown) {
+      const body = object(input, ["scopeId", "snapshotId", "coin"]);
+      const scope = requireScope(String(body.scopeId ?? ""));
+      if (scope.policyId !== LAB_POLICY_V2_ID) throw new LabServiceError("operator analysis requires 1000x-lab-operator-v2");
+      const snapshotId = typeof body.snapshotId === "string" ? body.snapshotId : "";
+      const coin = typeof body.coin === "string" ? body.coin.trim().toUpperCase() : "";
+      const snapshot = store.getSnapshot(snapshotId);
+      if (!snapshot || snapshot.scopeId !== scope.id || snapshot.coin !== coin) throw new LabServiceError("snapshot identity does not match the scope and market", 409, "identity");
+      const payload = loadPayload(snapshot);
+      if (payload.network !== scope.network || payload.marketId !== snapshot.marketId || payload.coin !== snapshot.coin) {
+        throw new LabServiceError("snapshot identity does not match the scope and market", 409, "identity");
+      }
+      const skeleton = buildOperatorSkeleton(payload, evidenceTime(snapshot));
+      if (skeleton.status === "NO_STRUCTURE") return { status: "NO_STRUCTURE", predicate: skeleton.predicate, saved: false, codexInvoked: false };
+      const binding = analysisBinding(scope.id, snapshot.marketId);
+      const enriched = await enrichProposal(scope, snapshot, payload, skeleton);
+      const provenance = {
+        snapshotId: snapshot.id, snapshotDigest: snapshot.digest, asOf: snapshot.asOf, status: enriched.status, reason: enriched.reason,
+        model: enriched.model, reasoningEffort: enriched.reasoningEffort, promptVersion: LAB_PROMPT_VERSION, policyId: scope.policyId, contextualNotes: enriched.contextualNotes,
+      };
+      const persisted = store.transaction(() => {
+        const late = analysisMoved(scope.id, snapshot.marketId, binding);
+        if (late) {
+          if (late.campaignId) {
+            store.insertEvent({
+              id: randomUUID(), scopeId: scope.id, campaignId: late.campaignId, kind: "LATE_ENRICHMENT",
+              payloadJson: canonicalJson(provenance), createdAt: stamp(),
+            });
+          }
+          return { status: "LATE" as const, saved: false as const, campaignId: late.campaignId, planId: null, enrichment: enriched.status, reason: enriched.reason };
+        }
+        const saved = binding.campaignId
+          ? service.revisePlan(binding.campaignId, { proposal: enriched.proposal, snapshotId: snapshot.id })
+          : service.createPlan({ scopeId: scope.id, marketId: snapshot.marketId, dex: snapshot.dex, coin: snapshot.coin, proposal: enriched.proposal, snapshotId: snapshot.id });
+        store.insertEvent({
+          id: randomUUID(), scopeId: scope.id, campaignId: saved.campaignId, kind: "ENRICHMENT",
+          payloadJson: canonicalJson(provenance), createdAt: stamp(),
+        });
+        return { status: "SAVED" as const, saved: true as const, campaignId: saved.campaignId, planId: saved.planId, enrichment: enriched.status, reason: enriched.reason };
+      });
+      if (persisted.status === "LATE") return persisted;
+      const checked = service.check(persisted.campaignId, { snapshotId: snapshot.id });
+      return { ...persisted, proposal: enriched.proposal, check: checked };
     },
 
     handoff(campaignId: string) {
@@ -742,11 +985,12 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       return { packet: buildHandoffPacket({ role: "planner", proposal, payload, campaignId: campaign.id }), invokedModel: false };
     },
   };
+  return service;
 }
 
 function assertPolicy(scope: ScopeRow) {
-  const digest = policyDigest();
-  if (scope.policyId !== LAB_POLICY_ID || scope.policyDigest !== digest || scope.configDigest !== digest) {
+  const digest = policyDigestFor(scope.policyId);
+  if (!digest || scope.policyDigest !== digest || scope.configDigest !== digest) {
     throw new LabServiceError("policy/config digest mismatch", 409, "integrity");
   }
 }
@@ -792,7 +1036,7 @@ function decisionView(input: { assessment: Assessment; proposal: PlannerProposal
     marginRequired: sized ? input.assessment.marginRequired : null,
     marginReserve: input.assessment.marginReserve,
     leverage: input.assessment.leverage,
-    policyId: LAB_POLICY_ID,
+    policyId: input.scope.policyId,
     snapshotAsOf: input.snapshot.asOf,
     snapshotId: input.snapshot.id,
     planRevision: input.planRevision,
@@ -806,7 +1050,32 @@ function decisionView(input: { assessment: Assessment; proposal: PlannerProposal
   };
 }
 
-function thesisId(proposal: PlannerProposal): string {
+const NARRATIVE_FIELDS = new Set([
+  "thesis", "strongest_bear_case", "positioning_assessment", "evidence_for", "evidence_against", "unknowns",
+  "factual_invalidation", "model_if_known", "timestamp", "correlated_theme",
+]);
+
+function executionConflict(submitted: PlannerProposal, skeleton: PlannerProposal): string | null {
+  const keys = new Set([...Object.keys(submitted), ...Object.keys(skeleton)]);
+  for (const key of [...keys].sort()) {
+    if (NARRATIVE_FIELDS.has(key)) continue;
+    const left = (submitted as unknown as Record<string, unknown>)[key];
+    const right = (skeleton as unknown as Record<string, unknown>)[key];
+    if (canonicalJson(left) !== canonicalJson(right)) return key;
+  }
+  return null;
+}
+
+function thesisId(proposal: PlannerProposal, policyId: string): string {
+  if (policyId === LAB_POLICY_V2_ID) {
+    const structure = [
+      proposal.symbol, proposal.side, proposal.setup, proposal.reference_level,
+      proposal.support_zone.low, proposal.support_zone.high,
+      proposal.entry_rungs.map((rung) => `${rung.price}:${rung.risk_weight}`).join(","),
+      proposal.structural_stop, proposal.expiry,
+    ].join("|");
+    return sha256Text(structure).slice(0, 16);
+  }
   const normalized = proposal.thesis.toLowerCase().split(/\s+/).filter(Boolean).join(" ");
   return sha256Text(`${proposal.symbol}|${proposal.side}|${proposal.setup}|${normalized}`).slice(0, 16);
 }

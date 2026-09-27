@@ -12,6 +12,7 @@ export const labClient = {
   load: () => send("/api/1000x-lab", "GET"),
   createScope: (body: unknown) => send("/api/1000x-lab/scopes", "POST", body),
   snapshot: (body: unknown) => send("/api/1000x-lab/snapshots", "POST", body),
+  analyze: (body: unknown) => send("/api/1000x-lab/analyze/llm", "POST", body),
   createPlan: (body: unknown) => send("/api/1000x-lab/plans", "POST", body),
   revisePlan: (id: string, body: unknown) => send(`/api/1000x-lab/plans/${id}`, "PATCH", body),
   check: (id: string, body: unknown) => send(`/api/1000x-lab/plans/${id}/check`, "POST", body),

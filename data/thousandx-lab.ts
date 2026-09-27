@@ -204,6 +204,9 @@ function formFromLevelProposal(proposal: Record<string, unknown>): LabForm | nul
   const target = levelNumber((targets[0] as Record<string, unknown>).price);
   if (!reference || !supportLow || !supportHigh || !entry || !stop || !target) return null;
   const bars = (value: unknown) => typeof value === "number" && Number.isInteger(value) ? String(value) : "";
+  const runner = typeof proposal.runner_fraction === "number" && Number.isFinite(proposal.runner_fraction) ? String(proposal.runner_fraction) : "";
+  const expiry = typeof proposal.expiry === "string" ? proposal.expiry.slice(0, 10) : "";
+  const cancellation = Array.isArray(proposal.cancellation_conditions) ? proposal.cancellation_conditions.filter((item) => typeof item === "string").join("\n") : "";
   return {
     side,
     setup,
@@ -217,12 +220,12 @@ function formFromLevelProposal(proposal: Record<string, unknown>): LabForm | nul
     entry,
     stop,
     target,
-    runnerFraction: "",
+    runnerFraction: runner,
     pullbackBars: bars(proposal.pullback_bars),
     consolidationBars: bars(proposal.consolidation_bars),
-    expiry: "",
+    expiry,
     fresh4h: proposal.fresh_4h_signal === true,
-    cancellation: "",
+    cancellation,
   };
 }
 
@@ -237,6 +240,9 @@ export function applyLevelRead(value: unknown): { form: LabForm | null; notice: 
   if (read.status !== "STRUCTURE" || !read.proposal || typeof read.proposal !== "object" || Array.isArray(read.proposal)) return unread;
   const form = formFromLevelProposal(read.proposal as Record<string, unknown>);
   if (!form) return unread;
+  if (form.runnerFraction && form.expiry && form.cancellation) {
+    return { form, notice: { heading: "Operator ticket", text: "3R and 5R exits, the runner, and expiry come from Lab policy. Qualitative notes cannot change them." } };
+  }
   return {
     form,
     notice: {

@@ -44,7 +44,14 @@ test("Lab labels distinguish paper, manual tickets, and native SQLite", () => {
   assert.match(lab, /labClient\.revisePlan/);
   assert.match(lab, /labClient\.check/);
   assert.match(lab, /Validate/);
+  assert.match(lab, /Refresh \/ Re-check/);
   assert.match(lab, /Namespaced DEX markets are inspection-only/);
+  const recheck = lab.slice(lab.indexOf("async function recheck"), lab.indexOf("async function arm"));
+  assert.match(recheck, /labClient\.snapshot/);
+  assert.match(recheck, /labClient\.check/);
+  assert.equal(recheck.includes("revisePlan"), false);
+  assert.equal(recheck.includes("createPlan"), false);
+  assert.equal(recheck.includes(".analyze("), false);
 });
 
 test("a level read fills measured prices and leaves runner, cancellation, and expiry blank", () => {

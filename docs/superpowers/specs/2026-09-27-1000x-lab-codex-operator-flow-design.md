@@ -191,3 +191,16 @@ Update `lib/thousandx-lab/jev.ts` to ask the SystemOne model the 5 specific clas
 6. **Full Suite & Linter**:
    - All tests pass with zero warnings.
    - TypeScript compilation and ESLint pass cleanly.
+
+## Implementation checklist
+
+Accepted while implementing:
+
+- Day-0 text above remains the contract for scopes stamped `1000x-lab-day0-v1`. Operator v2 is the contract for newly created paper scopes. New live-read scopes stay on day 0. Live ARM stays blocked.
+- Frozen plan facts are sealed to the plan id, revision, and proposal hash. Check and ARM recompute the digest. A miss or mismatch blocks v2. The receipt includes that digest.
+- The nearest-swing ≥3R gate runs inside every v2 create and revise, including manual import.
+- Geometry stays frozen. Fresh mark, completed bars, account evidence, expiry, and the cancellation predicates still run. An expired plan does not stay eligible.
+- Each policy id matches only its own policy digest and config digest.
+- ARM reads an existing receipt before it refreshes stale evidence. A duplicate success returns that receipt.
+- Trigger close is the stored candle open plus 4 hours. An open that is off the 4H boundary is rejected.
+- Day-0 level-reader tests stay. UI copy follows the selected scope's policy.
