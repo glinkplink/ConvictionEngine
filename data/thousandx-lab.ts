@@ -1,0 +1,227 @@
+export type LabLoad = {
+  unavailable?: boolean;
+  error?: string;
+  policyId?: string;
+  liveArmBlocked?: boolean;
+  liveArmMessage?: string;
+  scopes?: LabScope[];
+  accounts?: Array<Record<string, unknown> | null>;
+  campaigns?: LabCampaign[];
+  snapshots?: LabSnapshotSummary[];
+  milestones?: Array<Record<string, unknown>>;
+};
+
+export type LabScope = {
+  id: string;
+  mode: "paper" | "live-read";
+  network: "testnet" | "mainnet";
+  accountAddress: string | null;
+  policyId: string;
+  adoptionStatus: string;
+};
+
+export type LabCampaign = {
+  id: string;
+  scopeId: string;
+  state: string;
+  displaySymbol: string;
+  marketId: string;
+  dex: string;
+  side: string;
+  setup: string;
+  paper: number;
+  reserved: number;
+  planId: string | null;
+  revision?: number;
+  planRevision?: number | null;
+};
+
+export type LabSnapshotSummary = {
+  id: string;
+  scopeId: string;
+  network: string;
+  marketId: string;
+  dex: string;
+  displaySymbol: string;
+  asOf: string | null;
+  accountAsOf: string | null;
+};
+
+export type LabCheckResult = {
+  error?: string;
+  checkId?: string;
+  allowed?: boolean;
+  reasons?: string[];
+  ticketDigest?: string;
+  persistedAccount?: boolean;
+  paper?: boolean;
+  liveArmBlocked?: boolean;
+  assessment?: {
+    labProtectedCapitalFloor: number | null;
+    riskBasis: number;
+    r0: number;
+    riskFraction: number;
+    objectiveNav: number;
+    fundingReview: boolean;
+    feeSource: string;
+    notCePermission: boolean;
+    macroPermission?: "NOT EVALUATED" | "VETO";
+    bookRisk?: number;
+    themeRisk?: number;
+  };
+  view?: LabDecisionView;
+};
+
+export type LabDecisionView = {
+  eligibility: "calculated" | "blocked";
+  macroPermission: "NOT EVALUATED" | "VETO";
+  blockers: string[];
+  direction: string;
+  setup: string;
+  entryPrices: number[];
+  entryCondition: string;
+  quantities: number[];
+  quantityStatus: "planned" | "not sized";
+  stop: number | null;
+  stopStatus: string;
+  takeProfits: Array<{ price: number; quantity: number; fraction: number }>;
+  runnerQuantity: number | null;
+  runnerRule: string;
+  expiry: string;
+  cancellation: string[];
+  dollarRisk: number | null;
+  authorizedR0: number;
+  riskFraction: number;
+  riskBasis: number;
+  bookRisk: number;
+  themeRisk: number;
+  theme: string;
+  marginRequired: number | null;
+  marginReserve: number;
+  leverage: number | null;
+  policyId: string;
+  snapshotAsOf: string | null;
+  snapshotId: string;
+  planRevision: number;
+  marketId: string;
+  scopeId: string;
+  campaignId: string;
+  estimates: string[];
+  hypothetical: boolean;
+  liveAuthorized: boolean;
+  remainingSize: string;
+};
+
+export type LabForm = {
+  side: "" | "LONG" | "SHORT";
+  setup: "" | "A" | "B";
+  thesis: string;
+  strongestBear: string;
+  invalidation: string;
+  positioning: string;
+  reference: string;
+  supportLow: string;
+  supportHigh: string;
+  entry: string;
+  stop: string;
+  target: string;
+  runnerFraction: string;
+  pullbackBars: string;
+  consolidationBars: string;
+  expiry: string;
+  fresh4h: boolean;
+  cancellation: string;
+};
+
+export function emptyLabForm(): LabForm {
+  return {
+    side: "", setup: "", thesis: "", strongestBear: "", invalidation: "", positioning: "",
+    reference: "", supportLow: "", supportHigh: "", entry: "", stop: "", target: "", runnerFraction: "",
+    pullbackBars: "", consolidationBars: "", expiry: "", fresh4h: false, cancellation: "",
+  };
+}
+
+export function missingStructuralInputs(form: LabForm): string[] {
+  const missing: string[] = [];
+  if (form.side !== "LONG" && form.side !== "SHORT") missing.push("direction");
+  if (form.setup !== "A" && form.setup !== "B") missing.push("setup");
+  if (!form.thesis.trim()) missing.push("thesis");
+  if (!form.strongestBear.trim()) missing.push("bear case");
+  if (!form.invalidation.trim()) missing.push("invalidation");
+  if (!form.positioning.trim()) missing.push("positioning");
+  for (const [key, label] of [
+    ["reference", "reference level"],
+    ["supportLow", "support low"],
+    ["supportHigh", "support high"],
+    ["entry", "entry"],
+    ["stop", "stop"],
+    ["target", "target"],
+  ] as const) {
+    const value = Number(form[key]);
+    if (!form[key].trim() || !Number.isFinite(value) || value <= 0) missing.push(label);
+  }
+  const runner = Number(form.runnerFraction);
+  if (!form.runnerFraction.trim() || !Number.isFinite(runner) || runner < 0 || runner >= 1) missing.push("runner fraction");
+  if (form.setup === "B") {
+    const bars = Number(form.pullbackBars);
+    if (!form.pullbackBars.trim() || !Number.isInteger(bars)) missing.push("pullback bars");
+  }
+  if (form.setup === "A") {
+    const bars = Number(form.consolidationBars);
+    if (!form.consolidationBars.trim() || !Number.isInteger(bars)) missing.push("consolidation bars");
+  }
+  if (!form.expiry.trim() || !Number.isFinite(Date.parse(`${form.expiry}T23:59:59Z`))) missing.push("expiry");
+  return missing;
+}
+
+export function structuralProposal(form: LabForm, symbol: string, now: Date): Record<string, unknown> | null {
+  if (missingStructuralInputs(form).length || !symbol.trim()) return null;
+  const runner = Number(form.runnerFraction);
+  return {
+    provider: "human",
+    model_if_known: null,
+    timestamp: now.toISOString(),
+    symbol: symbol.trim().toUpperCase(),
+    side: form.side,
+    setup: form.setup,
+    decision: "ENTER",
+    thesis: form.thesis.trim(),
+    strongest_bear_case: form.strongestBear.trim(),
+    factual_invalidation: form.invalidation.trim(),
+    benchmark: "BTC",
+    correlated_theme: "",
+    reference_level: Number(form.reference),
+    support_zone: { low: Number(form.supportLow), high: Number(form.supportHigh) },
+    entry_rungs: [{ price: Number(form.entry), risk_weight: 1 }],
+    structural_stop: Number(form.stop),
+    targets: [{ type: "PRICE", fraction: Number((1 - runner).toFixed(8)), price: Number(form.target), r_multiple: null }],
+    runner_fraction: runner,
+    expiry: new Date(`${form.expiry}T23:59:59Z`).toISOString(),
+    cancellation_conditions: form.cancellation.split("\n").map((item) => item.trim()).filter(Boolean),
+    next_review: null,
+    event_blackout: false,
+    positioning_assessment: form.positioning.trim(),
+    evidence_for: [],
+    evidence_against: [],
+    unknowns: [],
+    consolidation_bars: form.setup === "A" ? Number(form.consolidationBars) : null,
+    pullback_bars: form.setup === "B" ? Number(form.pullbackBars) : null,
+    fresh_4h_signal: form.fresh4h,
+  };
+}
+
+export type LabBound = { scopeId: string; marketId: string; campaignId: string; planRevision: number; snapshotId: string };
+
+export function sameBound(bound: LabBound | null | undefined, selection: LabBound): boolean {
+  if (!bound) return false;
+  return bound.scopeId === selection.scopeId && bound.marketId === selection.marketId && bound.campaignId === selection.campaignId && bound.planRevision === selection.planRevision && bound.snapshotId === selection.snapshotId;
+}
+
+export type SavedTicket = { campaignId: string; scopeId: string; snapshotId: string; marketId: string; ticketText: string };
+
+export function visibleTicket(ticket: SavedTicket | null, selection: { campaignId: string; scopeId: string; snapshotId: string; marketId: string }): SavedTicket | null {
+  if (!ticket) return null;
+  if (ticket.campaignId !== selection.campaignId || ticket.scopeId !== selection.scopeId || ticket.marketId !== selection.marketId) return null;
+  if (selection.snapshotId && ticket.snapshotId !== selection.snapshotId) return null;
+  return ticket;
+}

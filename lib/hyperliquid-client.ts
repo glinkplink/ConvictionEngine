@@ -14,6 +14,7 @@ import {
   type HyperliquidMarketContext,
   type HyperliquidMarketTrade,
   type HyperliquidOrder,
+  type HyperliquidOrderCoverage,
   type HyperliquidOrderKind,
   type HyperliquidPosition,
   type HyperliquidSpotUsdc,
@@ -67,6 +68,11 @@ function numberOrNull(value: unknown): number | null {
   if (typeof value !== "number" && typeof value !== "string") return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+function integerOrNull(value: unknown): number | null {
+  const parsed = numberOrNull(value);
+  return parsed !== null && Number.isInteger(parsed) ? parsed : null;
 }
 
 function positiveNumberOrNull(value: unknown): number | null {
@@ -228,6 +234,11 @@ function normalizeContexts(raw: unknown, dex: string): Map<string, HyperliquidMa
       marketId: id, coin, dex, markPrice: numberOrNull(context.markPx), midPrice: numberOrNull(context.midPx),
       funding: numberOrNull(context.funding), openInterest: numberOrNull(context.openInterest),
       previousDayPrice: numberOrNull(context.prevDayPx), dayNotionalVolume: numberOrNull(context.dayNtlVlm),
+      szDecimals: integerOrNull(descriptor.szDecimals),
+      maxLeverage: (() => {
+        const leverage = integerOrNull(descriptor.maxLeverage);
+        return leverage !== null && leverage > 0 ? leverage : null;
+      })(),
     });
   });
   return normalized;
@@ -354,6 +365,28 @@ export class HyperliquidClient {
         return [];
       }
     });
+  }
+
+  /** Lab coverage. A malformed order is incomplete coverage, not proof of an empty book. */
+  async getOpenOrdersCoverage(address: string, dex = ""): Promise<HyperliquidOrderCoverage> {
+    let raw: unknown[];
+    try {
+      raw = asArray(await this.info({ type: "frontendOpenOrders", user: normalizeHyperliquidAddress(address), dex }), "frontend open orders");
+    } catch (error) {
+      return { dex, orders: [], malformedCount: 0, complete: false, error: error instanceof Error ? error.message : "open-order read failed" };
+    }
+    const orders: HyperliquidOrder[] = [];
+    let malformedCount = 0;
+    for (const order of raw) {
+      try {
+        const normalized = normalizeOrder(order, dex);
+        if (normalized) orders.push(normalized);
+        else malformedCount += 1;
+      } catch {
+        malformedCount += 1;
+      }
+    }
+    return { dex, orders, malformedCount, complete: malformedCount === 0, error: null };
   }
 
   async getRecentFills(address: string, knownMarkets: Map<string, string[]>): Promise<HyperliquidFill[]> {

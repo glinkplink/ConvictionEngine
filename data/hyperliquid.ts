@@ -75,6 +75,17 @@ export type HyperliquidMarketContext = {
   openInterest: number | null;
   previousDayPrice: number | null;
   dayNotionalVolume: number | null;
+  /** Exchange size precision. Zero is a real precision, not a missing value. */
+  szDecimals: number | null;
+  maxLeverage: number | null;
+};
+
+export type HyperliquidOrderCoverage = {
+  dex: string;
+  orders: HyperliquidOrder[];
+  malformedCount: number;
+  complete: boolean;
+  error: string | null;
 };
 
 export type HyperliquidPosition = {

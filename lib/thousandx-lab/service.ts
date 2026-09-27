@@ -1,0 +1,844 @@
+import { randomUUID } from "node:crypto";
+
+import type { AccountStateRow, CampaignRow, CashflowRow, LabStore, ReceiptRow, ScopeRow, SnapshotRow } from "@/db/thousandx-lab-store";
+import { isHyperliquidAddress, normalizeHyperliquidAddress } from "@/lib/hyperliquid-client";
+import { ARM_SERIALIZER_VERSION, canonicalJson, sha256Text } from "@/lib/thousandx-lab/hash";
+import { buildHandoffPacket } from "@/lib/thousandx-lab/handoff";
+import { assembleLabSnapshot, labDisplaySymbol, labMarketId, readLabMarket, type LabMarketFacts, type LabReadRequest, type LabSnapshotPayload } from "@/lib/thousandx-lab/snapshot";
+import { classifyPerpTheme } from "@/engine/perp-risk";
+import { cooldownReasons, fresh4h, rollWeekOpen, type Attempt } from "@/engine/thousandx-lab/cooldowns";
+import { LAB_MACRO_VETO_REASON, labMacroPermission, type LabMacroFact, type LabMacroPermission } from "@/engine/thousandx-lab/macro";
+import { cashPosition, equityAfterCashflow, type CashflowKind } from "@/engine/thousandx-lab/milestones";
+import { LAB_POLICY, LAB_POLICY_ID, LAB_STANDARD_PERPS_ONLY, LAB_THEME_CLASSIFICATION_INCOMPLETE, LIVE_ARM_BLOCK_MESSAGE, policyDigest } from "@/engine/thousandx-lab/policy";
+import { assess, refreshBlockers, type Assessment, type OpenRisk } from "@/engine/thousandx-lab/risk";
+import { setupErrors } from "@/engine/thousandx-lab/setups";
+import { IllegalAction, assertTighterStop, transition } from "@/engine/thousandx-lab/state-machine";
+import { RUNNER_EXIT_RULE, emergencyInstruction, formatTicket } from "@/engine/thousandx-lab/ticket";
+import { collectJev, jevMarketState, jevRequestBody, type JevMarketState } from "@/lib/thousandx-lab/jev";
+import { ingestErrors, parseManagerReview, parseProposal, type PlannerProposal } from "@/engine/thousandx-lab/validation";
+
+export class LabServiceError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details: Record<string, unknown>;
+  constructor(message: string, status = 400, code = "rejected", details: Record<string, unknown> = {}) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+type Reader = (request: LabReadRequest) => Promise<LabMarketFacts>;
+
+const CASHFLOW_KINDS = new Set<CashflowKind>(["deposit", "withdraw", "reserve_transfer", "reserve_return"]);
+const RESERVED_STATES = new Set(["ARMED", "MANAGING", "HALTED"]);
+
+export function createLabService(store: LabStore, deps: { now?: () => Date; reader?: Reader; jevFetch?: typeof fetch; jevApiKey?: string | null; jevTimeoutMs?: number; macroFact?: () => LabMacroFact } = {}) {
+  const now = deps.now ?? (() => new Date());
+  const reader = deps.reader ?? readLabMarket;
+  const readMacro = deps.macroFact ?? (() => null);
+  const jevTimeoutMs = deps.jevTimeoutMs ?? 8000;
+  const stamp = () => now().toISOString();
+
+  function requireScope(id: string): ScopeRow {
+    const scope = store.getScope(id);
+    if (!scope) throw new LabServiceError("unknown scope", 404, "not_found");
+    assertPolicy(scope);
+    return scope;
+  }
+
+  function requireCampaign(id: string): CampaignRow {
+    const campaign = store.getCampaign(id);
+    if (!campaign) throw new LabServiceError("unknown campaign", 404, "not_found");
+    return campaign;
+  }
+
+  function loadPayload(row: SnapshotRow): LabSnapshotPayload {
+    if (sha256Text(row.payloadJson) !== row.digest) throw new LabServiceError("snapshot digest mismatch", 409, "integrity");
+    return JSON.parse(row.payloadJson) as LabSnapshotPayload;
+  }
+
+  function equityFor(scope: ScopeRow, account: AccountStateRow, payload: LabSnapshotPayload): { tradingEquity: number | null; equitySource: "paper" | "venue" | "unknown"; margin: number | null } {
+    if (scope.mode === "paper") return { tradingEquity: account.paperTradingEquity, equitySource: "paper", margin: null };
+    if (payload.equitySource !== "venue" || payload.accountAddress !== scope.accountAddress || payload.tradingEquity === null) {
+      return { tradingEquity: null, equitySource: "unknown", margin: null };
+    }
+    return { tradingEquity: payload.tradingEquity, equitySource: "venue", margin: payload.marginUsed };
+  }
+
+  function openRisks(scopeId: string, exceptId: string): { risks: OpenRisk[]; unknown: boolean; unclassifiedMaterial: boolean } {
+    const risks: OpenRisk[] = [];
+    let unknown = false;
+    let unclassifiedMaterial = false;
+    for (const other of store.listCampaigns(scopeId)) {
+      if (other.id === exceptId || other.reserved !== 1 || !RESERVED_STATES.has(other.state)) continue;
+      const receipt = store.receiptForCampaign(other.id);
+      const envelope = receipt ? verifiedEnvelope(receipt) : null;
+      const notional = envelope && typeof envelope.ticket.totalNotional === "number" ? envelope.ticket.totalNotional : null;
+      const leverage = envelope && typeof envelope.ticket.leverage === "number" ? envelope.ticket.leverage : null;
+      const plannedLoss = envelope && typeof envelope.assessment.r0 === "number" ? envelope.assessment.r0 : null;
+      if (plannedLoss === null || notional === null || leverage === null) {
+        unknown = true;
+        continue;
+      }
+      const theme = classifyPerpTheme(other.coin);
+      if (theme === "UNCLASSIFIED") {
+        if (plannedLoss > 0) unclassifiedMaterial = true;
+        continue;
+      }
+      risks.push({ campaignId: other.id, theme, plannedLoss, notional, leverage });
+    }
+    return { risks, unknown, unclassifiedMaterial };
+  }
+
+  function attemptsFor(scopeId: string, thesisId: string, exceptId: string): { attempts: Attempt[]; priorCandle: number | null; stopouts: Date[] } {
+    const attempts: Attempt[] = [];
+    let priorCandle: number | null = null;
+    const stopouts: Date[] = [];
+    for (const other of store.listCampaigns(scopeId)) {
+      if (other.id === exceptId) continue;
+      if (other.thesisId === thesisId && other.armedAt && other.authorizedR0 !== null) {
+        if (priorCandle === null || (other.signalCandleMs ?? 0) > priorCandle) priorCandle = other.signalCandleMs;
+        attempts.push({
+          thesisId,
+          at: new Date(other.armedAt),
+          realizedLoss: other.actualNetPnl === null ? null : Math.max(0, -other.actualNetPnl),
+          originalR0: other.authorizedR0,
+        });
+      }
+      if (other.exitReason === "stopout" && other.closedAt && other.actualNetPnl !== null) stopouts.push(new Date(other.closedAt));
+    }
+    return { attempts, priorCandle, stopouts };
+  }
+
+  function completedCount(scopeId: string): number {
+    const paper = store.getScope(scopeId)?.mode === "paper" ? 1 : 0;
+    return store.listCampaigns(scopeId).filter((item) => item.paper === paper && item.state === "CLOSED" && item.actualNetPnl !== null && (item.exitReason === "stopout" || item.exitReason === "simulated_close") && (item.quantity ?? 0) > 0).length;
+  }
+
+  function evaluate(campaign: CampaignRow, proposal: PlannerProposal, snapshot: SnapshotRow, scope: ScopeRow, account: AccountStateRow) {
+    const payload = loadPayload(snapshot);
+    if (snapshot.scopeId !== scope.id || snapshot.network !== scope.network || snapshot.marketId !== campaign.marketId || snapshot.dex !== campaign.dex || payload.marketId !== campaign.marketId || payload.network !== scope.network) {
+      throw new LabServiceError("snapshot identity does not match the scope and market", 409, "identity");
+    }
+    const equity = equityFor(scope, account, payload);
+    const flows = cashPosition(store.listCashflows(scope.id).map((row) => ({ kind: row.kind as CashflowKind, amount: row.amount })));
+    const current = now();
+    const tradingEquity = equity.tradingEquity ?? Number.NaN;
+    const week = Number.isFinite(tradingEquity) ? rollWeekOpen(account.weekId, account.weekOpenTradingEquity, current, tradingEquity) : { week: account.weekId ?? "", equity: account.weekOpenTradingEquity ?? Number.NaN };
+    const blockers = refreshBlockers({
+      readErrors: payload.readErrors,
+      mark: payload.mark,
+      atr4h: payload.atr4h,
+      szDecimals: payload.szDecimals,
+      maxLeverage: payload.maxLeverage,
+      regime: payload.regime,
+      btcRegime: payload.btcRegime,
+      relReturn7d: payload.relReturn7d,
+      relReturn20d: payload.relReturn20d,
+      tradingEquity: equity.tradingEquity,
+      asOf: snapshot.asOf,
+      equitySource: equity.equitySource,
+      accountAsOf: snapshot.accountAsOf,
+      addressConfigured: scope.mode === "live-read",
+      orderCoverageComplete: payload.orderCoverageComplete,
+      now: current,
+    });
+    const evidenceFresh = blockers.length === 0 && Number.isFinite(tradingEquity);
+    const history = attemptsFor(scope.id, campaign.thesisId, campaign.id);
+    const exposure = openRisks(scope.id, campaign.id);
+    const extra = [...blockers, ...setupErrors(proposal, {
+      regime: payload.regime,
+      btcRegime: payload.btcRegime,
+      relReturn7d: payload.relReturn7d,
+      relReturn20d: payload.relReturn20d,
+      atr4h: payload.atr4h,
+      mark: payload.mark,
+      volumeRatio4h: payload.volumeRatio4h,
+      oiStalled: payload.oiStalled,
+      candles4h: payload.candles4h,
+    })];
+    if (exposure.unknown) extra.push("reserved exposure is UNKNOWN");
+    if (exposure.unclassifiedMaterial || classifyPerpTheme(campaign.coin) === "UNCLASSIFIED") extra.push(LAB_THEME_CLASSIFICATION_INCOMPLETE);
+    if (campaign.dex !== "") extra.push(LAB_STANDARD_PERPS_ONLY);
+    const macro = labMacroPermission(readMacro());
+    if (macro.vetoNewRisk) extra.push(LAB_MACRO_VETO_REASON);
+    const theme = classifyPerpTheme(campaign.coin);
+    const cooldown = evidenceFresh ? cooldownReasons({
+      now: current,
+      stopoutTimes: history.stopouts,
+      weekOpenEquity: week.equity,
+      tradingEquity,
+      weeklyLockExisting: account.weeklyLockUntil ? new Date(account.weeklyLockUntil) : null,
+      weeklyBreachWeek: account.weeklyBreachWeek,
+      attempts: history.attempts,
+      thesisId: campaign.thesisId,
+      fresh: fresh4h(proposal.fresh_4h_signal, history.priorCandle, payload.candles4h.at(-1)?.timeMs ?? null),
+      newDownside: 0,
+    }) : { reasons: [], weeklyUntil: null, breachWeek: account.weeklyBreachWeek };
+    extra.push(...cooldown.reasons);
+    let assessment = assess({
+      tradingEquity: evidenceFresh ? tradingEquity : 0,
+      protectedReserve: flows.reserve,
+      externalPrincipal: flows.external,
+      lockedMilestone: account.lockedMilestone,
+      highWater: account.highWaterNav,
+      protectionAckMilestone: account.protectionAckMilestone,
+      latch: account.dayLatchDay && account.dayLatchFraction !== null && account.dayLatchDollarCeiling !== null ? { day: account.dayLatchDay, fraction: account.dayLatchFraction, dollarCeiling: account.dayLatchDollarCeiling } : null,
+      now: current,
+      completedCampaigns: completedCount(scope.id),
+      openRisks: exposure.risks,
+      theme,
+      proposal,
+      atr: payload.atr4h,
+      szDecimals: payload.szDecimals,
+      maxLeverage: payload.maxLeverage,
+      makerFee: payload.makerFee,
+      takerFee: payload.takerFee,
+      extraReasons: extra,
+      existingMargin: equity.margin,
+    });
+    if (evidenceFresh && history.attempts.length && assessment.r0 > 0) {
+      const retry = cooldownReasons({
+        now: current,
+        stopoutTimes: [],
+        weekOpenEquity: week.equity,
+        tradingEquity,
+        weeklyLockExisting: null,
+        weeklyBreachWeek: cooldown.breachWeek,
+        attempts: history.attempts,
+        thesisId: campaign.thesisId,
+        fresh: fresh4h(proposal.fresh_4h_signal, history.priorCandle, payload.candles4h.at(-1)?.timeMs ?? null),
+        newDownside: assessment.r0,
+      });
+      const added = retry.reasons.filter((reason) => !assessment.reasons.includes(reason) && reason !== "weekly equity loss cooldown");
+      if (added.length) {
+        assessment = { ...assessment, allowed: false, reasons: [...assessment.reasons, ...added], quantities: [], displayedRungPrices: [], notionals: [], takeProfits: [], leverage: null, plannedLoss: 0, displayedPlannedLoss: 0, totalNotional: 0 };
+      }
+    }
+    return { assessment, evidenceFresh, payload, week, weeklyUntil: cooldown.weeklyUntil, breachWeek: cooldown.breachWeek, flows, macro };
+  }
+
+  function persistAccount(account: AccountStateRow, evaluated: ReturnType<typeof evaluate>) {
+    if (!evaluated.evidenceFresh) return false;
+    const milestone = evaluated.assessment.milestone.milestone;
+    const next = {
+      ...account,
+      highWaterNav: evaluated.assessment.highWater,
+      lockedMilestone: milestone,
+      dayLatchDay: evaluated.assessment.latch.day,
+      dayLatchFraction: evaluated.assessment.latch.fraction,
+      dayLatchDollarCeiling: evaluated.assessment.latch.dollarCeiling,
+      weekId: evaluated.week.week,
+      weekOpenTradingEquity: evaluated.week.equity,
+      weeklyLockUntil: evaluated.weeklyUntil ? evaluated.weeklyUntil.toISOString() : account.weeklyLockUntil,
+      weeklyBreachWeek: evaluated.breachWeek,
+      revision: account.revision + 1,
+      updatedAt: stamp(),
+    };
+    if (!store.updateAccount(next, account.revision)) throw new LabServiceError("account state changed; retry the check", 409, "conflict");
+    if (milestone !== null && evaluated.assessment.milestone.protectedFloor !== null && !store.listMilestones(account.scopeId).some((row) => row.milestone === milestone)) {
+      store.insertMilestone({
+        id: randomUUID(), scopeId: account.scopeId, milestone, lockedAt: stamp(),
+        protectedFloor: evaluated.assessment.milestone.protectedFloor,
+        milestoneBasis: evaluated.assessment.milestone.milestoneBasis,
+        campaignNav: evaluated.assessment.milestone.campaignNav,
+      });
+    }
+    return true;
+  }
+
+  function ticketBody(assessment: Assessment) {
+    return {
+      leverage: assessment.leverage,
+      quantities: assessment.quantities,
+      prices: assessment.displayedRungPrices,
+      stop: assessment.displayedStop,
+      takeProfits: assessment.takeProfits,
+      r0: assessment.r0,
+      displayedPlannedLoss: assessment.displayedPlannedLoss,
+      totalNotional: assessment.totalNotional,
+      plannedLoss: assessment.plannedLoss,
+    };
+  }
+
+  function violation(scopeId: string, campaignId: string | null, rule: string, command: string, detail: string) {
+    store.insertViolation({ id: randomUUID(), scopeId, campaignId, rule, command, detail, createdAt: stamp() });
+  }
+
+  function addPaperEquity(scopeId: string, delta: number) {
+    if (delta === 0) return;
+    const account = store.getAccount(scopeId);
+    if (!account) throw new LabServiceError("account state is missing", 404, "not_found");
+    const nextEquity = account.paperTradingEquity + delta;
+    if (!Number.isFinite(nextEquity)) throw new LabServiceError("paper equity is not finite");
+    const next = { ...account, paperTradingEquity: nextEquity, revision: account.revision + 1, updatedAt: stamp() };
+    if (!store.updateAccount(next, account.revision)) throw new LabServiceError("account state changed; retry", 409, "conflict");
+  }
+
+  function legalTransition(scopeId: string, campaign: CampaignRow, action: string): string | { error: LabServiceError } {
+    try {
+      return transition(campaign.state, action);
+    } catch (error) {
+      const illegal = error instanceof IllegalAction ? error : new IllegalAction("illegal_transition", "rejected");
+      violation(scopeId, campaign.id, illegal.rule, action, illegal.detail);
+      return { error: new LabServiceError(illegal.detail, 400, "violation") };
+    }
+  }
+
+  return {
+    load() {
+      const scopes = store.listScopes();
+      return {
+        unavailable: false,
+        policyId: LAB_POLICY_ID,
+        policy: LAB_POLICY,
+        liveArmBlocked: true,
+        liveArmMessage: LIVE_ARM_BLOCK_MESSAGE,
+        scopes,
+        accounts: scopes.map((scope) => store.getAccount(scope.id)),
+        campaigns: scopes.flatMap((scope) => store.listCampaigns(scope.id).map((campaign) => ({ ...campaign, planRevision: campaign.planId ? store.getPlan(campaign.planId)?.revision ?? null : null }))),
+        snapshots: scopes.flatMap((scope) => store.listSnapshots(scope.id).map((row) => ({ id: row.id, scopeId: row.scopeId, network: row.network, marketId: row.marketId, dex: row.dex, displaySymbol: row.displaySymbol, asOf: row.asOf, accountAsOf: row.accountAsOf, digest: row.digest, createdAt: row.createdAt }))),
+        milestones: scopes.flatMap((scope) => store.listMilestones(scope.id)),
+      };
+    },
+
+    createScope(input: unknown) {
+      const body = object(input, ["mode", "network", "accountAddress"]);
+      const mode = body.mode === "paper" || body.mode === "live-read" ? body.mode : null;
+      const network = body.network === "testnet" || body.network === "mainnet" ? body.network : null;
+      if (!mode || !network) throw new LabServiceError("mode and network are required");
+      if (mode === "paper" && body.accountAddress) throw new LabServiceError("paper scopes do not attach an account");
+      if (mode === "live-read" && (typeof body.accountAddress !== "string" || !isHyperliquidAddress(body.accountAddress))) throw new LabServiceError("live-read requires the actual account address");
+      const created = stamp();
+      const scope: ScopeRow = {
+        id: randomUUID(), mode, network, accountAddress: mode === "live-read" ? normalizeHyperliquidAddress(String(body.accountAddress)) : null,
+        policyId: LAB_POLICY_ID, policyDigest: policyDigest(), configDigest: policyDigest(), adoptionStatus: "unresolved", revision: 1, createdAt: created, updatedAt: created,
+      };
+      store.transaction(() => {
+        store.insertScope(scope);
+        store.insertAccount({ scopeId: scope.id, highWaterNav: null, lockedMilestone: null, dayLatchDay: null, dayLatchFraction: null, dayLatchDollarCeiling: null, weekId: null, weekOpenTradingEquity: null, weeklyLockUntil: null, weeklyBreachWeek: null, protectionAckMilestone: null, humanRecovery: 0, paperTradingEquity: LAB_POLICY.dryRunTradingEquity, revision: 1, updatedAt: created });
+      });
+      return { scope, paper: mode === "paper", liveArmBlocked: mode === "live-read", liveArmMessage: LIVE_ARM_BLOCK_MESSAGE };
+    },
+
+    async takeSnapshot(input: unknown) {
+      const body = object(input, ["scopeId", "marketId", "dex", "coin"]);
+      const scope = requireScope(String(body.scopeId ?? ""));
+      const dex = typeof body.dex === "string" ? body.dex : null;
+      const coin = typeof body.coin === "string" && body.coin.trim() ? body.coin.trim() : null;
+      const marketId = typeof body.marketId === "string" ? body.marketId : null;
+      if (dex === null || !coin || !marketId || labMarketId(dex, coin) !== marketId) throw new LabServiceError("market id, DEX, and coin do not match");
+      const current = now();
+      let facts: LabMarketFacts;
+      try {
+        facts = await reader({ network: scope.network, mode: scope.mode, accountAddress: scope.accountAddress, marketId, dex, coin, now: current });
+      } catch (error) {
+        store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: null, kind: "SNAPSHOT_FAILED", payloadJson: canonicalJson({ error: error instanceof Error ? error.message : "read failed" }), createdAt: stamp() });
+        throw new LabServiceError(error instanceof Error ? error.message : "market read failed", 502, "read_failed");
+      }
+      if (scope.mode === "live-read" && facts.equitySource !== "venue") facts.tradingEquity = null;
+      const samples = store.listOi(scope.network, marketId).map((row) => ({ atMs: Date.parse(row.sampledAt), oi: row.oi }));
+      if (facts.openInterest !== null && Number.isFinite(facts.openInterest)) samples.push({ atMs: current.getTime(), oi: facts.openInterest });
+      const equitySource = scope.mode === "paper" ? "paper" as const : facts.equitySource;
+      const tradingEquity = scope.mode === "paper" ? store.getAccount(scope.id)?.paperTradingEquity ?? null : facts.tradingEquity;
+      const payload = assembleLabSnapshot({ facts, oiSamples: samples, now: current, network: scope.network, marketId, dex, coin, displaySymbol: labDisplaySymbol(coin), accountAddress: scope.accountAddress, equitySource, tradingEquity });
+      const payloadJson = canonicalJson(payload);
+      const row: SnapshotRow = {
+        id: randomUUID(), scopeId: scope.id, network: scope.network, marketId, dex, coin, displaySymbol: labDisplaySymbol(coin),
+        asOf: current.toISOString(), accountAsOf: scope.mode === "live-read" ? facts.accountAsOf : null,
+        payloadJson, coverageJson: canonicalJson(facts.orderCoverage), digest: sha256Text(payloadJson), createdAt: current.toISOString(),
+      };
+      store.transaction(() => {
+        store.insertSnapshot(row);
+        if (facts.openInterest !== null && Number.isFinite(facts.openInterest)) {
+          store.insertOi({ id: randomUUID(), scopeId: scope.id, network: scope.network, marketId, dex, oi: facts.openInterest, sampledAt: current.toISOString() });
+        }
+      });
+      return { snapshotId: row.id, asOf: row.asOf, accountAsOf: row.accountAsOf, digest: row.digest, readErrors: payload.readErrors, oiStalled: payload.oiStalled, regime: payload.regime, equitySource: payload.equitySource, network: scope.network, paper: scope.mode === "paper", requests: facts.requests };
+    },
+
+    createPlan(input: unknown) {
+      const body = object(input, ["scopeId", "marketId", "dex", "coin", "proposal"]);
+      const scope = requireScope(String(body.scopeId ?? ""));
+      const dex = typeof body.dex === "string" ? body.dex : null;
+      const coin = typeof body.coin === "string" ? body.coin.trim() : "";
+      const marketId = typeof body.marketId === "string" ? body.marketId : "";
+      if (dex === null || !coin || labMarketId(dex, coin) !== marketId) throw new LabServiceError("market id, DEX, and coin do not match");
+      const proposal = parseProposal(body.proposal);
+      if (proposal.symbol !== labDisplaySymbol(coin)) throw new LabServiceError("proposal symbol is the display symbol; the market id is stored separately");
+      const errors = ingestErrors(proposal, now());
+      if (errors.length) throw new LabServiceError(errors.join("; "));
+      const created = stamp();
+      const campaignId = randomUUID();
+      const planId = randomUUID();
+      const proposalJson = canonicalJson(proposal);
+      store.transaction(() => {
+        store.insertCampaign({
+          id: campaignId, scopeId: scope.id, state: "DRAFT", symbol: proposal.symbol, marketId, dex, coin, displaySymbol: labDisplaySymbol(coin),
+          side: proposal.side, setup: proposal.setup, thesisId: thesisId(proposal), thesis: proposal.thesis, theme: classifyPerpTheme(coin),
+          provider: proposal.provider, revision: 1, createdAt: created, armedAt: null, closedAt: null, planId, authorizedR0: null, stopPrice: null,
+          quantity: null, exitReason: null, signalCandleMs: null, actualNetPnl: null, appliedNetPnl: null, reserved: 0, paper: scope.mode === "paper" ? 1 : 0, operatorReportedStop: null,
+        });
+        store.insertPlan({ id: planId, campaignId, scopeId: scope.id, revision: 1, proposalJson, proposalHash: sha256Text(proposalJson), createdAt: created });
+        store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId, kind: "DRAFT", payloadJson: canonicalJson({ planId }), createdAt: created });
+      });
+      return { campaignId, planId, state: "DRAFT", decision: proposal.decision, paper: scope.mode === "paper" };
+    },
+
+    revisePlan(campaignId: string, input: unknown) {
+      const body = object(input, ["proposal"]);
+      const result = store.transaction(() => {
+        const campaign = requireCampaign(campaignId);
+        if (campaign.state !== "DRAFT" && campaign.state !== "VALIDATED") {
+          const message = `cannot edit a ${campaign.state} plan`;
+          violation(campaign.scopeId, campaign.id, "locked_plan", "edit", message);
+          return { error: new LabServiceError(message, 409, "locked_plan") };
+        }
+        const proposal = parseProposal(body.proposal);
+        if (proposal.symbol !== campaign.displaySymbol) throw new LabServiceError("proposal symbol does not match the campaign display symbol");
+        const errors = ingestErrors(proposal, now());
+        if (errors.length) throw new LabServiceError(errors.join("; "));
+        const latest = store.latestPlan(campaign.id);
+        const proposalJson = canonicalJson(proposal);
+        const plan = { id: randomUUID(), campaignId: campaign.id, scopeId: campaign.scopeId, revision: (latest?.revision ?? 0) + 1, proposalJson, proposalHash: sha256Text(proposalJson), createdAt: stamp() };
+        store.insertPlan(plan);
+        store.invalidateChecks(campaign.id);
+        const next = {
+          ...campaign, state: "DRAFT", planId: plan.id, revision: campaign.revision + 1,
+          side: proposal.side, setup: proposal.setup, thesisId: thesisId(proposal), thesis: proposal.thesis, theme: classifyPerpTheme(campaign.coin), provider: proposal.provider,
+        };
+        if (!store.updateCampaign(next, campaign.revision)) throw new LabServiceError("campaign changed; retry the edit", 409, "conflict");
+        return { error: null, campaignId: campaign.id, planId: plan.id, revision: plan.revision, state: "DRAFT" as const };
+      });
+      if (result.error) throw result.error;
+      return result;
+    },
+
+    check(campaignId: string, input: unknown) {
+      const body = object(input, ["snapshotId"]);
+      const snapshotId = typeof body.snapshotId === "string" ? body.snapshotId : "";
+      const checked = store.transaction(() => {
+        const campaign = requireCampaign(campaignId);
+        const scope = requireScope(campaign.scopeId);
+        const account = store.getAccount(scope.id);
+        const plan = store.latestPlan(campaign.id);
+        const snapshot = store.getSnapshot(snapshotId);
+        if (!account || !plan || !snapshot) throw new LabServiceError("snapshot, plan, or account state is missing", 404, "not_found");
+        if (sha256Text(plan.proposalJson) !== plan.proposalHash) {
+          violation(scope.id, campaign.id, "locked_plan", "check", "proposal hash mismatch");
+          const halted = { ...campaign, state: "HALTED", reserved: campaign.reserved === 1 || campaign.state === "ARMED" ? 1 : campaign.reserved, revision: campaign.revision + 1 };
+          if (!store.updateCampaign(halted, campaign.revision)) throw new LabServiceError("campaign changed; retry the check", 409, "conflict");
+          return { error: new LabServiceError("proposal hash mismatch", 409, "integrity") };
+        }
+        const proposal = parseProposal(JSON.parse(plan.proposalJson));
+        const evaluated = evaluate(campaign, proposal, snapshot, scope, account);
+        const persisted = persistAccount(account, evaluated);
+        const preview = ticketBody(evaluated.assessment);
+        const previewJson = canonicalJson(preview);
+        store.invalidateChecks(campaign.id);
+        const checkId = randomUUID();
+        store.insertCheck({
+          id: checkId, planId: plan.id, campaignId: campaign.id, scopeId: scope.id, snapshotId: snapshot.id, planRevision: plan.revision,
+          assessmentJson: canonicalJson(evaluated.assessment), ticketPreviewJson: previewJson, ticketDigest: sha256Text(previewJson),
+          policyDigest: scope.policyDigest, configDigest: scope.configDigest, snapshotDigest: snapshot.digest,
+          allowed: evaluated.assessment.allowed ? 1 : 0, persistedAccount: persisted ? 1 : 0, valid: 1, createdAt: stamp(),
+        });
+        if (campaign.state === "DRAFT" || campaign.state === "VALIDATED") {
+          const state = evaluated.assessment.allowed ? "VALIDATED" : "DRAFT";
+          if (state !== campaign.state) {
+            const next = { ...campaign, state, revision: campaign.revision + 1 };
+            if (!store.updateCampaign(next, campaign.revision)) throw new LabServiceError("campaign changed; retry the check", 409, "conflict");
+          }
+        }
+        const view = decisionView({ assessment: evaluated.assessment, proposal, snapshot, planRevision: plan.revision, campaign, scope, macroPermission: evaluated.macro.permission });
+        return { error: null, checkId, allowed: evaluated.assessment.allowed, reasons: evaluated.assessment.reasons, ticket: preview, ticketDigest: sha256Text(previewJson), persistedAccount: persisted, paper: scope.mode === "paper", liveArmBlocked: scope.mode === "live-read", assessment: publicAssessment(evaluated.assessment, evaluated.macro.permission), view };
+      });
+      if (checked.error) throw checked.error;
+      return checked;
+    },
+
+    arm(campaignId: string, input: unknown) {
+      const body = object(input, ["checkId", "confirmation", "idempotencyKey"]);
+      const checkId = typeof body.checkId === "string" ? body.checkId : "";
+      const confirmation = typeof body.confirmation === "string" ? body.confirmation : "";
+      const idempotencyKey = typeof body.idempotencyKey === "string" ? body.idempotencyKey : "";
+      if (!checkId || !confirmation || !idempotencyKey) throw new LabServiceError("check id, confirmation, and idempotency key are required");
+      const existingCampaign = requireCampaign(campaignId);
+      const scope = requireScope(existingCampaign.scopeId);
+      if (scope.mode !== "paper") throw new LabServiceError(LIVE_ARM_BLOCK_MESSAGE, 403, "live_arm_blocked");
+      return store.transaction(() => {
+        const campaign = requireCampaign(campaignId);
+        const account = store.getAccount(scope.id);
+        const plan = store.latestPlan(campaign.id);
+        const check = store.getCheck(checkId);
+        const prior = store.receiptByKey(scope.id, idempotencyKey);
+        if (!account || !plan || !check || check.campaignId !== campaign.id || check.valid !== 1 || check.planId !== plan.id) throw new LabServiceError("confirmation does not match the current check", 409, "conflict");
+        const snapshot = store.getSnapshot(check.snapshotId);
+        if (!snapshot) throw new LabServiceError("snapshot is missing", 404, "not_found");
+        if (prior) {
+          if (prior.checkId === check.id && prior.confirmation === confirmation) return { idempotent: true, receiptId: prior.id, ticketText: prior.ticketText, receiptHash: prior.receiptHash };
+          throw new LabServiceError("idempotency key was already used for different terms", 409, "conflict");
+        }
+        const proposal = parseProposal(JSON.parse(plan.proposalJson));
+        const evaluated = evaluate(campaign, proposal, snapshot, scope, account);
+        const previewJson = canonicalJson(ticketBody(evaluated.assessment));
+        const ticketDigest = sha256Text(previewJson);
+        if (campaign.state === "ARMED" || campaign.state === "MANAGING" || campaign.state === "HALTED") {
+          if (!prior) throw new LabServiceError("campaign is already locked", 409, "conflict");
+        }
+        if (confirmation !== check.ticketDigest) throw new LabServiceError("confirmation does not match the displayed ticket", 409, "conflict");
+        if (campaign.dex !== "" || evaluated.assessment.reasons.includes(LAB_STANDARD_PERPS_ONLY)) throw new LabServiceError(LAB_STANDARD_PERPS_ONLY, 409, "universe");
+        if (evaluated.assessment.reasons.includes(LAB_THEME_CLASSIFICATION_INCOMPLETE)) throw new LabServiceError(LAB_THEME_CLASSIFICATION_INCOMPLETE, 409, "theme");
+        if (evaluated.assessment.reasons.includes(LAB_MACRO_VETO_REASON)) throw new LabServiceError(LAB_MACRO_VETO_REASON, 409, "macro");
+        if (ticketDigest !== check.ticketDigest || !evaluated.assessment.allowed || !evaluated.evidenceFresh || evaluated.payload.szDecimals === null || evaluated.assessment.leverage === null || evaluated.assessment.displayedStop === null) {
+          throw new LabServiceError("terms changed; run another check and confirm the new ticket", 409, "conflict", { reasons: evaluated.assessment.reasons });
+        }
+        const ticketText = formatTicket({
+          paper: true, network: scope.network, symbol: campaign.displaySymbol, marketId: campaign.marketId, dex: campaign.dex, side: proposal.side,
+          leverage: evaluated.assessment.leverage, quantities: evaluated.assessment.quantities, prices: evaluated.assessment.displayedRungPrices,
+          stop: evaluated.assessment.displayedStop, takeProfits: evaluated.assessment.takeProfits, szDecimals: evaluated.payload.szDecimals, estimates: true,
+        });
+        const envelope = {
+          serializerVersion: ARM_SERIALIZER_VERSION,
+          proposalHash: plan.proposalHash,
+          proposal,
+          scope: { id: scope.id, mode: scope.mode, network: scope.network, accountAddress: scope.accountAddress },
+          market: { marketId: campaign.marketId, dex: campaign.dex, coin: campaign.coin, displaySymbol: campaign.displaySymbol },
+          policyId: scope.policyId, policyDigest: scope.policyDigest, configDigest: scope.configDigest,
+          snapshotId: snapshot.id, snapshotDigest: snapshot.digest,
+          ticket: JSON.parse(previewJson) as unknown,
+          ticketText,
+          assessment: { allowed: true, reasons: evaluated.assessment.reasons, r0: evaluated.assessment.r0, riskFraction: evaluated.assessment.riskFraction, bookRisk: evaluated.assessment.bookRisk, themeRisk: evaluated.assessment.themeRisk, leverage: evaluated.assessment.leverage, liquidationMultiple: evaluated.assessment.liquidationMultiple, fundingReview: evaluated.assessment.fundingReview },
+        };
+        const canonicalBytes = canonicalJson(envelope);
+        const hash = sha256Text(canonicalBytes);
+        if (campaign.state === "ARMED" || campaign.state === "MANAGING" || campaign.state === "HALTED") throw new LabServiceError("campaign is already locked", 409, "conflict");
+        const receiptId = randomUUID();
+        store.insertReceipt({
+          id: receiptId, planId: plan.id, checkId: check.id, campaignId: campaign.id, scopeId: scope.id, snapshotId: snapshot.id,
+          proposalHash: plan.proposalHash, receiptHash: hash, canonicalBytes, serializerVersion: ARM_SERIALIZER_VERSION,
+          ticketJson: previewJson, ticketText, confirmation, idempotencyKey, createdAt: stamp(),
+        });
+        const armed = {
+          ...campaign, state: transition(campaign.state === "DRAFT" ? transition("DRAFT", "validate") : campaign.state, "arm"), revision: campaign.revision + 1,
+          armedAt: stamp(), planId: plan.id, authorizedR0: evaluated.assessment.r0, stopPrice: evaluated.assessment.displayedStop, quantity: evaluated.assessment.quantities.reduce((sum, qty) => sum + qty, 0),
+          signalCandleMs: evaluated.payload.candles4h.at(-1)?.timeMs ?? null, reserved: 1,
+        };
+        if (!store.updateCampaign(armed, campaign.revision)) throw new LabServiceError("campaign changed; retry ARM", 409, "conflict");
+        store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: campaign.id, kind: "ARM", payloadJson: canonicalJson({ receiptId, hash, submitted: false, paper: true }), createdAt: stamp() });
+        return { idempotent: false, receiptId, receiptHash: hash, ticketText, submitted: false, paper: true };
+      });
+    },
+
+    ticket(campaignId: string) {
+      const campaign = requireCampaign(campaignId);
+      const receipt = store.receiptForCampaign(campaign.id);
+      if (!receipt) throw new LabServiceError("no locked ticket", 404, "not_found");
+      const envelope = verifiedEnvelope(receipt);
+      if (!envelope) {
+        violation(campaign.scopeId, campaign.id, "integrity", "ticket", "receipt hash mismatch");
+        throw new LabServiceError("stored receipt failed tamper detection", 409, "integrity");
+      }
+      const plan = store.latestPlan(campaign.id);
+      return {
+        ticketText: envelope.ticketText, receiptHash: receipt.receiptHash, proposalHash: receipt.proposalHash, serializerVersion: receipt.serializerVersion,
+        paper: campaign.paper === 1, submitted: false, campaignId: campaign.id, scopeId: campaign.scopeId, snapshotId: receipt.snapshotId,
+        marketId: campaign.marketId, planRevision: plan?.revision ?? null,
+      };
+    },
+
+    act(campaignId: string, input: unknown) {
+      const body = object(input, ["action", "phase", "reduceFraction", "newStop", "realizedPnl", "outcome"]);
+      const action = typeof body.action === "string" ? body.action : "";
+      const phase = body.phase === "operator-report" ? "operator-report" : body.phase === undefined || body.phase === "instruction" ? "instruction" : null;
+      if (!phase) throw new LabServiceError("phase must be instruction or operator-report");
+      const acted = store.transaction(() => {
+        const campaign = requireCampaign(campaignId);
+        const scope = requireScope(campaign.scopeId);
+        if (!["cancel", "reduce", "close", "tighten"].includes(action)) {
+          violation(scope.id, campaign.id, "illegal_command", action || "unknown", "only cancel, reduce, close, and tighten are accepted");
+          return { error: new LabServiceError("only cancel, reduce, close, and tighten are accepted", 400, "violation") };
+        }
+        const plan = store.latestPlan(campaign.id);
+        const proposal = plan ? parseProposal(JSON.parse(plan.proposalJson)) : null;
+        const entry = proposal?.entry_rungs[0]?.price ?? null;
+        if (action === "tighten") {
+          const nextStop = typeof body.newStop === "number" && Number.isFinite(body.newStop) ? body.newStop : null;
+          const currentStop = campaign.operatorReportedStop ?? campaign.stopPrice;
+          if (nextStop === null || currentStop === null || entry === null) {
+            violation(scope.id, campaign.id, "widen_stop", "tighten", "tighten requires a finite stop on the loss side of entry");
+            return { error: new LabServiceError("tighten requires a finite stop on the loss side of entry", 400, "violation") };
+          }
+          try {
+            assertTighterStop(campaign.side, currentStop, nextStop, entry);
+          } catch (error) {
+            const illegal = error instanceof IllegalAction ? error : new IllegalAction("widen_stop", "rejected");
+            violation(scope.id, campaign.id, illegal.rule, "tighten", illegal.detail);
+            return { error: new LabServiceError(illegal.detail, 400, "violation") };
+          }
+        }
+        if (phase === "instruction") {
+          if (["DRAFT", "VALIDATED"].includes(campaign.state) && action === "cancel") {
+            const next = { ...campaign, state: "CANCELLED", revision: campaign.revision + 1, reserved: 0, exitReason: "cancel" };
+            if (!store.updateCampaign(next, campaign.revision)) throw new LabServiceError("campaign changed", 409, "conflict");
+          }
+          const text = emergencyInstruction(action, action === "tighten" ? `Proposed stop ${String(body.newStop)}. The locked receipt was not changed.` : "Reduce-only. Do not add size.");
+          store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: campaign.id, kind: "INSTRUCTION", payloadJson: canonicalJson({ action, phase, text }), createdAt: stamp() });
+          return { ok: true, released: false, text, paper: scope.mode === "paper" };
+        }
+        if (scope.mode !== "paper") {
+          store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: campaign.id, kind: "OPERATOR_STATEMENT", payloadJson: canonicalJson({ action, realizedPnl: body.realizedPnl ?? null }), createdAt: stamp() });
+          return { ok: true, released: false, text: "Recorded as an operator statement. Live completion does not release reserved risk until a completion standard is adopted." };
+        }
+        const exitReason = body.outcome === "stopped" ? "stopout" : "simulated_close";
+        if (campaign.state === "CLOSED" || campaign.state === "CANCELLED") {
+          const sameClose = action === "close" && campaign.state === "CLOSED" && campaign.exitReason === exitReason && campaign.actualNetPnl === body.realizedPnl;
+          const sameCancel = action === "cancel" && body.outcome === "unfilled" && campaign.state === "CANCELLED" && campaign.exitReason === "cancel";
+          if (sameClose || sameCancel) return { ok: true, idempotent: true, released: campaign.reserved === 0, text: "Duplicate paper report ignored. The recorded outcome was not changed." };
+          violation(scope.id, campaign.id, "immutable_outcome", action, "terminal outcome is immutable");
+          return { error: new LabServiceError("terminal outcome is immutable", 409, "immutable") };
+        }
+        if (action === "cancel" && body.outcome === "unfilled") {
+          const nextState = legalTransition(scope.id, campaign, "cancel");
+          if (typeof nextState !== "string") return nextState;
+          if (nextState !== "CANCELLED") return { error: new LabServiceError(`${action} is not a completion from ${campaign.state}`, 400, "violation") };
+          const next = { ...campaign, state: nextState, revision: campaign.revision + 1, reserved: 0, exitReason: "cancel", closedAt: stamp() };
+          if (!store.updateCampaign(next, campaign.revision)) throw new LabServiceError("campaign changed", 409, "conflict");
+          store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: campaign.id, kind: "OPERATOR_REPORT", payloadJson: canonicalJson({ action, outcome: "unfilled", paper: true }), createdAt: stamp() });
+          return { ok: true, idempotent: false, released: true, countedCompletion: false, text: "PAPER cancellation recorded. No venue order was sent." };
+        }
+        if (action === "close" || action === "reduce") {
+          if (typeof body.realizedPnl !== "number" || !Number.isFinite(body.realizedPnl)) throw new LabServiceError("realized outcome UNKNOWN");
+          const nextState = legalTransition(scope.id, campaign, action);
+          if (typeof nextState !== "string") return nextState;
+          if (action === "reduce") {
+            const applied = (campaign.appliedNetPnl ?? 0) + body.realizedPnl;
+            addPaperEquity(scope.id, body.realizedPnl);
+            const next = { ...campaign, state: nextState, revision: campaign.revision + 1, appliedNetPnl: applied, reserved: 1 };
+            if (!store.updateCampaign(next, campaign.revision)) throw new LabServiceError("campaign changed", 409, "conflict");
+            store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: campaign.id, kind: "OPERATOR_REPORT", payloadJson: canonicalJson({ action, realizedPnl: body.realizedPnl, applied: body.realizedPnl, released: false }), createdAt: stamp() });
+            return { ok: true, idempotent: false, released: false, text: "PAPER reduce recorded. Reserved exposure remains until a full simulated close." };
+          }
+          if (nextState !== "CLOSED") return { error: new LabServiceError(`${action} is not a completion from ${campaign.state}`, 400, "violation") };
+          const applied = campaign.appliedNetPnl ?? 0;
+          const delta = body.realizedPnl - applied;
+          addPaperEquity(scope.id, delta);
+          const next = { ...campaign, state: "CLOSED", revision: campaign.revision + 1, reserved: 0, exitReason, actualNetPnl: body.realizedPnl, appliedNetPnl: body.realizedPnl, closedAt: stamp() };
+          if (!store.updateCampaign(next, campaign.revision)) throw new LabServiceError("campaign changed", 409, "conflict");
+          store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: campaign.id, kind: "OPERATOR_REPORT", payloadJson: canonicalJson({ action, exitReason, realizedPnl: body.realizedPnl, appliedDelta: delta, paper: true }), createdAt: stamp() });
+          return { ok: true, idempotent: false, released: true, countedCompletion: true, paper: true, text: "PAPER completion recorded. This does not qualify a live scope." };
+        }
+        if (action === "tighten") {
+          const nextState = legalTransition(scope.id, campaign, "tighten");
+          if (typeof nextState !== "string") return nextState;
+          const next = { ...campaign, state: nextState, operatorReportedStop: Number(body.newStop), revision: campaign.revision + 1 };
+          if (!store.updateCampaign(next, campaign.revision)) throw new LabServiceError("campaign changed", 409, "conflict");
+          store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: campaign.id, kind: "OPERATOR_REPORT", payloadJson: canonicalJson({ action, stop: body.newStop, receiptUnchanged: true }), createdAt: stamp() });
+          return { ok: true, idempotent: false, released: false, text: "PAPER tighter stop recorded. The locked receipt was not rewritten." };
+        }
+        throw new LabServiceError("unsupported operator report");
+      });
+      if ("error" in acted && acted.error) throw acted.error;
+      return acted;
+    },
+
+    cashflow(input: unknown) {
+      const body = object(input, ["scopeId", "kind", "amount", "note"]);
+      const scope = requireScope(String(body.scopeId ?? ""));
+      const kind = typeof body.kind === "string" && CASHFLOW_KINDS.has(body.kind as CashflowKind) ? body.kind as CashflowKind : null;
+      if (!kind || typeof body.amount !== "number" || !Number.isFinite(body.amount) || body.amount <= 0) throw new LabServiceError("cashflow amount must be a positive finite number");
+      if (scope.mode !== "paper") throw new LabServiceError("paper cashflows are not applied to a live account");
+      const note = typeof body.note === "string" ? body.note : "";
+      return store.transaction(() => {
+        const account = store.getAccount(scope.id);
+        if (!account) throw new LabServiceError("account state is missing", 404, "not_found");
+        const existing = store.listCashflows(scope.id).map((row: CashflowRow) => ({ kind: row.kind as CashflowKind, amount: row.amount }));
+        let nextEquity = account.paperTradingEquity;
+        try {
+          const position = cashPosition(existing);
+          nextEquity = equityAfterCashflow(kind, body.amount, account.paperTradingEquity, position);
+          const nextPosition = cashPosition([...existing, { kind, amount: body.amount }]);
+          const beforeNav = account.paperTradingEquity + position.reserve;
+          const afterNav = nextEquity + nextPosition.reserve;
+          if ((kind === "reserve_transfer" || kind === "reserve_return") && Math.abs(afterNav - beforeNav) > 1e-6) throw new Error("reserve transfer did not conserve NAV");
+        } catch (error) {
+          throw new LabServiceError(error instanceof LabServiceError ? error.message : error instanceof Error ? error.message : "cashflow rejected");
+        }
+        const before = account.lockedMilestone;
+        store.insertCashflow({ id: randomUUID(), scopeId: scope.id, kind, amount: body.amount, note, createdAt: stamp() });
+        const bumped = { ...account, paperTradingEquity: nextEquity, revision: account.revision + 1, updatedAt: stamp() };
+        if (!store.updateAccount(bumped, account.revision)) throw new LabServiceError("account state changed; retry the cashflow", 409, "conflict");
+        const totals = cashPosition(store.listCashflows(scope.id).map((row: CashflowRow) => ({ kind: row.kind as CashflowKind, amount: row.amount })));
+        const after = store.getAccount(scope.id)?.lockedMilestone ?? null;
+        return { ...totals, tradingEquity: nextEquity, nav: nextEquity + totals.reserve, lockedMilestone: after, milestoneUnchanged: before === after, sent: false };
+      });
+    },
+
+    acknowledge(input: unknown) {
+      const body = object(input, ["scopeId", "kind"]);
+      const scope = requireScope(String(body.scopeId ?? ""));
+      if (body.kind !== "protection" && body.kind !== "recovery") throw new LabServiceError("acknowledgement kind must be protection or recovery");
+      return store.transaction(() => {
+        const account = store.getAccount(scope.id);
+        if (!account) throw new LabServiceError("account state is missing", 404, "not_found");
+        if (body.kind === "protection") {
+          if (account.lockedMilestone === null) throw new LabServiceError("no milestone is locked");
+          const next = { ...account, protectionAckMilestone: account.lockedMilestone, revision: account.revision + 1, updatedAt: stamp() };
+          if (!store.updateAccount(next, account.revision)) throw new LabServiceError("account state changed", 409, "conflict");
+          store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: null, kind: "PROTECTION_ACK", payloadJson: canonicalJson({ milestone: account.lockedMilestone, sent: false }), createdAt: stamp() });
+          return { ok: true, text: `Protection acknowledgement recorded for ${account.lockedMilestone}. No transfer was sent. The floor was not lowered.` };
+        }
+        const next = { ...account, humanRecovery: 1, revision: account.revision + 1, updatedAt: stamp() };
+        if (!store.updateAccount(next, account.revision)) throw new LabServiceError("account state changed", 409, "conflict");
+        store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: null, kind: "RECOVERY_ACK", payloadJson: canonicalJson({ restoresCapacity: false }), createdAt: stamp() });
+        return { ok: true, text: "Recovery acknowledgement recorded. It does not lower the Lab protected capital floor or restore risk capacity." };
+      });
+    },
+
+    review(input: unknown) {
+      const review = parseManagerReview(input);
+      const campaign = requireCampaign(review.campaign_id);
+      store.insertEvent({ id: randomUUID(), scopeId: campaign.scopeId, campaignId: campaign.id, kind: "MANAGEMENT_REVIEW", payloadJson: canonicalJson(review), createdAt: stamp() });
+      return { ok: true, executed: false, text: "Review stored. It was not executed and it did not change the locked ticket." };
+    },
+
+    journal(scopeId: string) {
+      requireScope(scopeId);
+      return { events: store.listEvents(scopeId) };
+    },
+
+    violations(scopeId: string) {
+      requireScope(scopeId);
+      return { violations: store.listViolations(scopeId) };
+    },
+
+    async collectShadow(input: unknown) {
+      const body = object(input, ["scopeId", "snapshotId"]);
+      const scope = requireScope(String(body.scopeId ?? ""));
+      const snapshotId = typeof body.snapshotId === "string" ? body.snapshotId : "";
+      const snapshot = store.getSnapshot(snapshotId);
+      if (!snapshot || snapshot.scopeId !== scope.id) throw new LabServiceError("snapshot is missing", 404, "not_found");
+      const payload = loadPayload(snapshot);
+      const state: JevMarketState = jevMarketState({ network: scope.network, marketId: snapshot.marketId, dex: snapshot.dex, coin: snapshot.coin, mark: payload.mark, asOf: snapshot.asOf, atr4h: payload.atr4h });
+      const apiKey = deps.jevApiKey !== undefined ? deps.jevApiKey : process.env.TYPESAFE_API_KEY?.trim() || null;
+      const collected = await collectJev({ apiKey, state, timeoutMs: jevTimeoutMs, fetchImpl: deps.jevFetch });
+      store.insertJev({
+        id: randomUUID(), scopeId: scope.id, snapshotId: snapshot.id, network: scope.network, marketId: snapshot.marketId, dex: snapshot.dex, coin: snapshot.coin,
+        status: collected.status, requestHash: collected.requestHash, requestJson: canonicalJson(jevRequestBody(state)), providerVersion: collected.providerVersion,
+        responseJson: collected.responseJson, error: collected.error, collectedAt: stamp(),
+      });
+      return { status: collected.status, providerVersion: collected.providerVersion, error: collected.error, requestHash: collected.requestHash, influencedDecision: false };
+    },
+
+    handoff(campaignId: string) {
+      const campaign = requireCampaign(campaignId);
+      const plan = store.latestPlan(campaign.id);
+      const snapshot = store.listSnapshots(campaign.scopeId).filter((row) => row.marketId === campaign.marketId).at(-1) ?? null;
+      const proposal = plan ? parseProposal(JSON.parse(plan.proposalJson)) : null;
+      const payload = snapshot ? loadPayload(snapshot) : null;
+      return { packet: buildHandoffPacket({ role: "planner", proposal, payload, campaignId: campaign.id }), invokedModel: false };
+    },
+  };
+}
+
+function assertPolicy(scope: ScopeRow) {
+  const digest = policyDigest();
+  if (scope.policyId !== LAB_POLICY_ID || scope.policyDigest !== digest || scope.configDigest !== digest) {
+    throw new LabServiceError("policy/config digest mismatch", 409, "integrity");
+  }
+}
+
+function verifiedEnvelope(receipt: ReceiptRow): { ticketText: string; ticket: { totalNotional?: number; leverage?: number }; assessment: { r0?: number } } | null {
+  if (sha256Text(receipt.canonicalBytes) !== receipt.receiptHash) return null;
+  try {
+    const envelope = JSON.parse(receipt.canonicalBytes) as { ticketText?: unknown; ticket?: { totalNotional?: number; leverage?: number }; assessment?: { r0?: number } };
+    if (typeof envelope.ticketText !== "string" || !envelope.ticket || typeof envelope.ticket !== "object") return null;
+    return { ticketText: envelope.ticketText, ticket: envelope.ticket, assessment: envelope.assessment ?? {} };
+  } catch {
+    return null;
+  }
+}
+
+function decisionView(input: { assessment: Assessment; proposal: PlannerProposal; snapshot: SnapshotRow; planRevision: number; campaign: CampaignRow; scope: ScopeRow; macroPermission: LabMacroPermission }) {
+  const sized = input.assessment.allowed;
+  return {
+    eligibility: sized ? "calculated" as const : "blocked" as const,
+    macroPermission: input.macroPermission,
+    blockers: input.assessment.reasons,
+    direction: input.proposal.side,
+    setup: input.proposal.setup,
+    entryPrices: sized && input.assessment.displayedRungPrices.length ? input.assessment.displayedRungPrices : input.proposal.entry_rungs.map((rung) => rung.price),
+    entryCondition: "Operator-supplied structural levels. The Lab does not invent a swing window, support zone, or target.",
+    quantities: input.assessment.quantities,
+    quantityStatus: sized ? "planned" as const : "not sized" as const,
+    stop: sized ? input.assessment.displayedStop : input.proposal.structural_stop,
+    stopStatus: sized ? "planned" as const : "operator input" as const,
+    takeProfits: input.assessment.takeProfits,
+    operatorTargets: input.proposal.targets,
+    runnerQuantity: input.assessment.runnerQuantity,
+    runnerRule: RUNNER_EXIT_RULE,
+    expiry: input.proposal.expiry,
+    cancellation: input.proposal.cancellation_conditions,
+    dollarRisk: sized ? input.assessment.displayedPlannedLoss : null,
+    authorizedR0: input.assessment.r0,
+    riskFraction: input.assessment.riskFraction,
+    riskBasis: input.assessment.milestone.riskBasis,
+    bookRisk: input.assessment.bookRisk,
+    themeRisk: input.assessment.themeRisk,
+    theme: classifyPerpTheme(input.campaign.coin),
+    marginRequired: sized ? input.assessment.marginRequired : null,
+    marginReserve: input.assessment.marginReserve,
+    leverage: input.assessment.leverage,
+    policyId: LAB_POLICY_ID,
+    snapshotAsOf: input.snapshot.asOf,
+    snapshotId: input.snapshot.id,
+    planRevision: input.planRevision,
+    marketId: input.campaign.marketId,
+    scopeId: input.scope.id,
+    campaignId: input.campaign.id,
+    estimates: ["fees", "slippage", "funding", "liquidation distance"],
+    hypothetical: input.scope.mode === "paper",
+    liveAuthorized: false,
+    remainingSize: "unknown",
+  };
+}
+
+function thesisId(proposal: PlannerProposal): string {
+  const normalized = proposal.thesis.toLowerCase().split(/\s+/).filter(Boolean).join(" ");
+  return sha256Text(`${proposal.symbol}|${proposal.side}|${proposal.setup}|${normalized}`).slice(0, 16);
+}
+
+function publicAssessment(assessment: Assessment, macroPermission: LabMacroPermission) {
+  return {
+    stage: assessment.stage,
+    riskFraction: assessment.riskFraction,
+    r0: assessment.r0,
+    highWater: assessment.highWater,
+    drawdownFromH: assessment.drawdownFromH,
+    milestone: assessment.milestone.milestone,
+    labProtectedCapitalFloor: assessment.milestone.protectedFloor,
+    cushion: assessment.milestone.cushion,
+    riskBasis: assessment.milestone.riskBasis,
+    objectiveNav: assessment.milestone.objectiveNav,
+    bookRisk: assessment.bookRisk,
+    themeRisk: assessment.themeRisk,
+    marginReserve: assessment.marginReserve,
+    liquidationMultiple: assessment.liquidationMultiple,
+    fundingReview: assessment.fundingReview,
+    frictionR: assessment.frictionR,
+    feeSource: "estimate",
+    notCePermission: true,
+    macroPermission,
+  };
+}
+
+function object(value: unknown, allowed: string[]): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new LabServiceError("request body must be an object");
+  const body = value as Record<string, unknown>;
+  for (const key of Object.keys(body)) if (!allowed.includes(key)) throw new LabServiceError(`${key} is not allowed`);
+  return body;
+}
+
+export type LabService = ReturnType<typeof createLabService>;

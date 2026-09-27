@@ -1,0 +1,62 @@
+import { sha256Canonical } from "./hash";
+
+export const LAB_POLICY_ID = "1000x-lab-day0-v1";
+export const LAB_CONFIG_VERSION = "1000x-lab-day0-v1";
+export const LIVE_ARM_BLOCK_MESSAGE = "Live Lab policy adoption required";
+export const LAB_STANDARD_PERPS_ONLY = "HIP-3 and namespaced markets are inspection-only; standard perps only";
+export const LAB_THEME_CLASSIFICATION_INCOMPLETE = "THEME_CLASSIFICATION_INCOMPLETE";
+export const LAB_SQLITE_REQUIRED = "1000x Lab requires native SQLite";
+export const MANUAL_ONLY_BANNER = "MANUAL ONLY — nothing submitted.";
+export const PAPER_EQUITY = 280;
+export const STALE_SECONDS = 90;
+
+/** Day-0 experiment policy. Exceptional 6% is stored and never selected. */
+export const LAB_POLICY = {
+  policyId: LAB_POLICY_ID,
+  configVersion: LAB_CONFIG_VERSION,
+  orderEntry: "manual",
+  milestoneFloorMode: "soft",
+  validationComplete: false,
+  preValidationRiskFraction: 0.02,
+  validationCampaignTarget: 10,
+  standardCampaignRiskFraction: 0.04,
+  exceptionalCampaignRiskFraction: 0.06,
+  exceptionalRiskEnabled: false,
+  maxTotalOpenRiskFraction: 0.08,
+  maxCorrelatedThemeRiskFraction: 0.06,
+  maxGrossNotionalMultiple: 3,
+  minMarginReserveFraction: 0.35,
+  maxCampaigns: 3,
+  minRewardR: 3,
+  maxFrictionR: 0.2,
+  fundingReviewR: 0.15,
+  liquidationDistanceMultiple: 3,
+  milestones: [25000, 50000, 100000, 200000],
+  objectiveNav: 280000,
+  floorFraction: 0.7,
+  estimatedMakerFeeRate: 0.00015,
+  estimatedTakerFeeRate: 0.00045,
+  estimatedSlippageRate: 0.0005,
+  estimatedFundingRate: 0.0001,
+  maintenanceMarginRate: 0.005,
+  extremeFundingRate: 0.001,
+  dryRunTradingEquity: PAPER_EQUITY,
+  staleAccountSeconds: STALE_SECONDS,
+  weeklyLossFraction: 0.1,
+  cooldownHours: 48,
+  thesisAttemptWindowDays: 7,
+  maxThesisAttempts: 2,
+} as const;
+
+export function policyDigest(): string {
+  return sha256Canonical(LAB_POLICY);
+}
+
+export function selectFractionFor(completedCampaigns: number, validationComplete: boolean): number {
+  if (!validationComplete || completedCampaigns < LAB_POLICY.validationCampaignTarget) return LAB_POLICY.preValidationRiskFraction;
+  return LAB_POLICY.standardCampaignRiskFraction;
+}
+
+export function selectFraction(completedCampaigns: number): number {
+  return selectFractionFor(completedCampaigns, LAB_POLICY.validationComplete);
+}
