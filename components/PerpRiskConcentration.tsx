@@ -168,7 +168,9 @@ export function PerpRiskConcentration({ risk, collateralStress }: { risk: PerpPo
     risk.posture.theme,
   );
   const bookTag = risk.accountRiskState === "CRITICAL" ? "BOOK ABOVE CRITICAL" : "BOOK BELOW CRITICAL";
-  const themeFromSymbol = risk.posture.symbol ? classifyPerpTheme(risk.posture.symbol) : "UNCLASSIFIED";
+  const themeFromSymbol = risk.posture.symbol
+    ? risk.themes.find((theme) => theme.symbols.includes(risk.posture.symbol!))?.theme ?? classifyPerpTheme(risk.posture.symbol)
+    : "UNCLASSIFIED";
   const actionTheme = risk.posture.theme ?? (isRecognizedPerpTheme(themeFromSymbol) ? themeFromSymbol : undefined);
   const positionPct = resolvePerpPosturePositionPct(risk.posture, risk.worstPositionRiskSymbol, risk.worstPositionRiskPctOfAccount);
   const themePct = resolvePerpPostureThemePct(actionTheme, risk.themes);

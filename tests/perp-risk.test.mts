@@ -34,14 +34,21 @@ function fill(id: string, side: "BUY" | "SELL", size: number, startPosition: num
   return { id, marketId: "SOL", coin: "SOL", direction: null, side, price: 100, size, closedPnl, fee: 0.1, feeToken: "USDC", timestamp, startPosition, orderId: null };
 }
 
+const HIP3_THEME_SYMBOLS = new Set(["MU", "DRAM", "SNDK", "WDC", "STX", "SKHYNIX", "SKHX", "000660", "GOLD", "XAU", "SILVER", "XAG", "PAXG", "XAUT", "NVDA", "AMD", "AVGO", "TSM", "ASML", "ARM", "SMCI", "CRWV", "ORCL", "MSFT", "GOOGL", "META", "OIL", "WTI", "CL", "NATGAS", "NG", "XLE", "XOM", "CVX", "COP", "SLB"]);
+
 function position(overrides: Partial<HyperliquidPosition> = {}): HyperliquidPosition {
+  const displaySymbol = overrides.displaySymbol ?? "SOL";
+  const normalized = displaySymbol.toUpperCase().replace(/^.*:/, "").replace(/[^A-Z0-9]/g, "");
+  const dex = overrides.dex ?? (HIP3_THEME_SYMBOLS.has(normalized) ? "xyz" : "");
   const item: HyperliquidPosition = {
-    id: "SOL:master", accountId: "master", accountAddress: "0x1", accountName: null, dex: "", marketId: "SOL", coin: "SOL", displaySymbol: "SOL",
+    id: "SOL:master", accountId: "master", accountAddress: "0x1", accountName: null, dex, marketId: "SOL", coin: "SOL", displaySymbol,
     side: "LONG", size: 2, entryPrice: 100, markPrice: 110, positionValue: 220, unrealizedPnl: 20, returnOnEquity: 0.1, leverage: 5,
     marginMode: "cross", marginUsed: 44, liquidationPrice: 78, fundingSinceOpen: null, fundingAllTime: null, funding: null, openInterest: null,
     previousDayPrice: null, dayNotionalVolume: null, distanceToLiquidationPct: null, notionalToAccountValuePct: null, unrealizedPnlToAccountValuePct: null,
     orders: [], recentFills: [],
     ...overrides,
+    dex,
+    displaySymbol,
   };
   if (overrides.historicalFills === undefined) {
     item.historicalFills = [fill("entry", item.side === "LONG" ? "BUY" : "SELL", item.size, 0)];
@@ -71,11 +78,12 @@ function takeProfit(id: string, price: number | null, size: number | null, side:
 }
 
 /** Build a fully protected LONG with exact riskPctOfAccount (entry 100, size sized so stop loss = target $). */
-function downsidePosition(symbol: string, riskPct: number, accountValue: number, unrealizedPnl = 0): HyperliquidPosition {
+function downsidePosition(symbol: string, riskPct: number, accountValue: number, unrealizedPnl = 0, dex?: string): HyperliquidPosition {
   const riskDollars = (riskPct / 100) * accountValue;
   const size = riskDollars / 10; // entry 100 → stop 90 = $10 loss per unit
   return position({
     id: `${symbol}:master`,
+    ...(dex !== undefined ? { dex } : {}),
     displaySymbol: symbol,
     marketId: symbol,
     coin: symbol,
@@ -89,12 +97,13 @@ function downsidePosition(symbol: string, riskPct: number, accountValue: number,
   });
 }
 
-function protectedProfitPosition(symbol: string, lockedProfit: number): HyperliquidPosition {
+function protectedProfitPosition(symbol: string, lockedProfit: number, dex?: string): HyperliquidPosition {
   const size = 2;
   // entry 100, stop 100 + lockedProfit/size → positive net at stops
   const stopPrice = 100 + lockedProfit / size;
   return position({
     id: `${symbol}:master`,
+    ...(dex !== undefined ? { dex } : {}),
     displaySymbol: symbol,
     marketId: symbol,
     coin: symbol,
@@ -601,7 +610,7 @@ test("net-at-stops excludes funding so a sign flip cannot change stop simulation
 });
 
 test("live risk policy version is explicit and aggregate high max is 25", () => {
-  assert.equal(CE_PERP_LIVE_RISK_POLICY_VERSION, "ce-perps-live-risk-v4");
+  assert.equal(CE_PERP_LIVE_RISK_POLICY_VERSION, "ce-perps-live-risk-v5");
   assert.equal(CE_PERP_RISK_POLICY.aggregate.highMaxPctOfAccount, 25);
   assert.equal(CE_PERP_RISK_POLICY.theme.highMaxPctOfAccount, 12);
 });
@@ -1002,10 +1011,30 @@ test("partial position risk makes its theme total unavailable rather than zero",
   assert.equal(crypto!.state, "CRITICAL");
 });
 
+test("native Hyperliquid perps are Crypto without a hand-maintained ticker", () => {
+  assert.equal(classifyPerpTheme("WIF", ""), "Crypto");
+  assert.equal(classifyPerpTheme("kPEPE", ""), "Crypto");
+  assert.equal(classifyPerpTheme("STX", ""), "Crypto");
+  assert.equal(classifyPerpTheme("PAXG", ""), "Crypto");
+  assert.equal(classifyPerpTheme("WIF"), "UNCLASSIFIED");
+  assert.equal(classifyPerpTheme("STX", "xyz"), "Memory");
+  assert.equal(classifyPerpTheme("PAXG"), "Metals");
+  assert.equal(classifyPerpTheme("AAPL", "xyz"), "UNCLASSIFIED");
+  assert.equal(classifyPerpTheme("xyz:NVDA", "xyz"), "AI / Compute");
+  const accountValue = 1_000;
+  const total = calculatePerpPortfolioRisk([
+    downsidePosition("WIF", 2, accountValue),
+    downsidePosition("PEPE", 2, accountValue),
+  ], accountValue);
+  const crypto = total.themes.find((theme) => theme.theme === "Crypto");
+  assert.deepEqual(crypto?.symbols.slice().sort(), ["PEPE", "WIF"]);
+  assert.deepEqual(total.unclassifiedSymbols, []);
+});
+
 test("unrelated unclassified symbols are not summed into one correlated theme", () => {
   const accountValue = 1_000;
-  const a = downsidePosition("FOO", 3, accountValue);
-  const b = downsidePosition("BAR", 3, accountValue);
+  const a = downsidePosition("FOO", 3, accountValue, 0, "xyz");
+  const b = downsidePosition("BAR", 3, accountValue, 0, "xyz");
   const total = calculatePerpPortfolioRisk([a, b], accountValue);
   assert.deepEqual(total.themes, []);
   assert.deepEqual(total.unclassifiedSymbols, ["BAR", "FOO"]);
@@ -1015,7 +1044,7 @@ test("unrelated unclassified symbols are not summed into one correlated theme", 
 });
 
 test("zero-risk unclassified protected profit does not poison theme coverage", () => {
-  const winner = protectedProfitPosition("ZZZ", 10);
+  const winner = protectedProfitPosition("ZZZ", 10, "xyz");
   assert.equal(classifyPerpTheme("ZZZ"), "UNCLASSIFIED");
   const total = calculatePerpPortfolioRisk([winner], 1_000);
   assert.equal(total.themeCoverageExact, true);
@@ -1218,8 +1247,8 @@ test("unprotected symbols outrank defined downside as the top risk driver", () =
 });
 
 test("unclassified top risk driver uses risk-to-stops among unclassified symbols only", () => {
-  const foo = downsidePosition("FOO", 3, 1_000);
-  const bar = downsidePosition("BAR", 1, 1_000);
+  const foo = downsidePosition("FOO", 3, 1_000, 0, "xyz");
+  const bar = downsidePosition("BAR", 1, 1_000, 0, "xyz");
   const total = calculatePerpPortfolioRisk([foo, bar], 1_000);
   assert.deepEqual(total.themes, []);
   assert.equal(total.unclassifiedTopRiskDriver, "FOO");

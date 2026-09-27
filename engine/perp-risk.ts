@@ -2,7 +2,7 @@ import type { HyperliquidFill, HyperliquidOrder, HyperliquidPosition } from "@/d
 import { classifyOrderForPosition, formatOrderChipPrice, sortTakeProfitOrders, takeProfitCoverage, takeProfitOrders, takeProfitSharePct } from "@/lib/hyperliquid-order-classify";
 
 /** Live-position / book risk policy version. Distinct from trading strategy version `ce-perps-v1`. */
-export const CE_PERP_LIVE_RISK_POLICY_VERSION = "ce-perps-live-risk-v4" as const;
+export const CE_PERP_LIVE_RISK_POLICY_VERSION = "ce-perps-live-risk-v5" as const;
 
 export type RecognizedPerpTheme = "Crypto" | "Memory" | "Metals" | "AI / Compute" | "Energy";
 export type PerpTheme = RecognizedPerpTheme | "UNCLASSIFIED";
@@ -73,7 +73,11 @@ const POSITION_RISK_CLASSIFICATIONS: Record<PerpPositionRiskLevel, PerpPositionR
   },
 };
 
-/** One deterministic registry; normalized keys make namespaced HIP-3 symbols work unchanged. */
+/**
+ * Explicit registry for HIP-3 / namespaced markets. The native Hyperliquid perp
+ * book is Crypto, including symbols this registry uses for tradfi names.
+ * Normalized keys make namespaced HIP-3 symbols work unchanged.
+ */
 const THEMES: Record<RecognizedPerpTheme, ReadonlySet<string>> = {
   Crypto: new Set(["BTC", "ETH", "SOL", "BNB", "HYPE", "LIT", "JTO", "ENA", "ONDO", "XRP", "DOGE", "AVAX", "SUI", "LINK", "AAVE", "UNI", "ARB", "OP", "LTC", "BCH", "ZEC", "FARTCOIN"]),
   Memory: new Set(["MU", "DRAM", "SNDK", "WDC", "STX", "SKHYNIX", "SKHX", "000660"]),
@@ -537,8 +541,10 @@ function unavailablePositionRisk(
   };
 }
 
-export function classifyPerpTheme(symbol: string): PerpTheme {
+export function classifyPerpTheme(symbol: string, dex?: string): PerpTheme {
   const normalized = symbol.toUpperCase().trim().replace(/^.*:/, "").replace(/[^A-Z0-9]/g, "");
+  // Native book first. STX is Stacks there and Seagate only on a namespaced market.
+  if (dex !== undefined && dex.trim() === "" && !symbol.includes(":")) return "Crypto";
   return (Object.keys(THEMES) as RecognizedPerpTheme[])
     .find((theme) => THEMES[theme].has(normalized)) ?? "UNCLASSIFIED";
 }
@@ -1157,7 +1163,7 @@ export function calculatePerpPortfolioRisk(
   const accountRiskState = classifyAggregatePerpRisk(riskPctOfAccount);
 
   const positionRows = positions.map((position, index) => {
-    const theme = classifyPerpTheme(position.displaySymbol);
+    const theme = classifyPerpTheme(position.displaySymbol, position.dex);
     const risk = risks[index];
     // Missing size risk is handled by exactness/protection warnings; it is not fabricated as an EXTREME size band.
     const state = risk.riskPctOfAccount === null ? "NORMAL" : classifyPerpPositionPosture(risk.riskPctOfAccount);
@@ -1322,7 +1328,7 @@ export function sortPerpPositions(
 ): HyperliquidPosition[] {
   const numeric = (value: number | null) => value ?? (direction === "asc" ? Infinity : -Infinity);
   const compare = (left: HyperliquidPosition, right: HyperliquidPosition) => {
-    if (key === "theme") return classifyPerpTheme(left.displaySymbol).localeCompare(classifyPerpTheme(right.displaySymbol));
+    if (key === "theme") return classifyPerpTheme(left.displaySymbol, left.dex).localeCompare(classifyPerpTheme(right.displaySymbol, right.dex));
     if (key === "risk") return numeric(risks.get(left.id)?.maxPlannedRiskPnl ?? null) - numeric(risks.get(right.id)?.maxPlannedRiskPnl ?? null);
     if (key === "pnl") return numeric(left.unrealizedPnl) - numeric(right.unrealizedPnl);
     if (key === "roe") return numeric(left.returnOnEquity) - numeric(right.returnOnEquity);

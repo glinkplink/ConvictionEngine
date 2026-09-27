@@ -431,14 +431,14 @@ Maximum values for **entry-attempt risk** and **campaign risk** remain **OPEN PO
 
 Operating Model research ranges (10–15% strategic leader, 2–7% satellite, 35–50% correlated-cluster) are explicitly **not personalized capital policy** and are **not** adopted as perp limits.
 
-Live position / book monitoring thresholds are adopted separately in **§15A**. They were introduced under `ce-perps-live-risk-v1` and are currently governed by `ce-perps-live-risk-v4`; neither version rewrites historical `ce-perps-v1` trade reviews or replays.
+Live position / book monitoring thresholds are adopted separately in **§15A**. They were introduced under `ce-perps-live-risk-v1` and are currently governed by `ce-perps-live-risk-v5`; neither version rewrites historical `ce-perps-v1` trade reviews or replays.
 
 ---
 
-## 15A. Adopted live position and book risk policy (`ce-perps-live-risk-v4`)
+## 15A. Adopted live position and book risk policy (`ce-perps-live-risk-v5`)
 
 **Adopted:** 2026-08-26
-**Policy version:** `ce-perps-live-risk-v4` (originally adopted as `ce-perps-live-risk-v1`)
+**Policy version:** `ce-perps-live-risk-v5` (originally adopted as `ce-perps-live-risk-v1`)
 **Scope:** Current live-position risk, current book downside at stops, correlated theme concentration, and deterministic risk-posture labels on the Perps risk surface.
 
 This section does **not** resolve entry-attempt sizing (OPQ-1), campaign-risk caps (OPQ-2), macro→risk mapping (OPQ-12), or ADD NOW veto wiring beyond naming measurable live-risk facts. Historical reviews/replays produced under `ce-perps-v1` / `ce-perps-v1-open-policy` must continue to treat those as `POLICY OPEN` unless recomputed under a later strategy version.
@@ -500,7 +500,7 @@ Account risk is derived **only** from aggregate defined book downside. A single-
 
 Severity uses **defined downside risk-to-stop as % of account value**, aggregated from the same reconciled position-risk objects used for single-position risk. Notional is secondary context only.
 
-Recognized themes come from the explicit deterministic registry (Crypto, Memory, Metals, AI / Compute, Energy). Unmapped symbols are `UNCLASSIFIED`.
+Recognized themes come from the explicit deterministic registry (Crypto, Memory, Metals, AI / Compute, Energy). The native Hyperliquid perp book (empty DEX) is Crypto. Memory, Metals, AI / Compute, and Energy apply to HIP-3 / namespaced markets through that registry. Unmapped namespaced symbols are `UNCLASSIFIED`.
 
 Do **not** treat all unclassified symbols as one correlated `Other` theme.
 
@@ -881,6 +881,7 @@ Changelog for this version:
 | 2026-08-24 | Adopted live position/book/theme risk monitoring as `ce-perps-live-risk-v1` (§15A). Does not change historical `ce-perps-v1` review grading of still-open entry/campaign OPQs. |
 | 2026-08-26 | Live-risk `ce-perps-live-risk-v3`: book/position/theme severity uses max planned stop-path downside, measured from entry basis. Campaign floor remains realized + remaining stop P&L and is not live book downside. Threshold percentages unchanged. |
 | 2026-08-26 | Live-risk `ce-perps-live-risk-v4`: recalibrates single-position labels for the aggressive mandate (`LOW` / `NORMAL` / `ASSERTIVE` / `ELEVATED` / `HIGH` / `EXTREME`). Aggregate and theme thresholds unchanged. Giveback and correlation remain separate. |
+| 2026-09-27 | Live-risk `ce-perps-live-risk-v5`: native Hyperliquid perp markets are Crypto. Memory, Metals, AI / Compute, and Energy apply to namespaced markets. Unmapped HIP-3 symbols stay `UNCLASSIFIED` and are not one correlated theme. Thresholds unchanged. |
 | 2026-08-27 | Clarified current Decision Journal, replay, Trade Review, and analysis implementation status. No trading behavior or open policy question changed. |
 
 ---
@@ -925,7 +926,7 @@ Do not resolve these by importing generic best practices. Each needs an explicit
 
 ### OPQ-3 — Maximum total book risk
 
-**Partial adoption (2026-08-24):** Live monitoring severity for aggregate defined downside uses §15A (`NORMAL ≤10%`, `ELEVATED ≤15%`, `HIGH ≤25%`, `CRITICAL >25%`), originally under `ce-perps-live-risk-v1` and currently under `ce-perps-live-risk-v4`.
+**Partial adoption (2026-08-24):** Live monitoring severity for aggregate defined downside uses §15A (`NORMAL ≤10%`, `ELEVATED ≤15%`, `HIGH ≤25%`, `CRITICAL >25%`), originally under `ce-perps-live-risk-v1` and currently under `ce-perps-live-risk-v5`.
 **Still open:** Whether those same caps hard-block `ADD NOW` / entry sizing, and how campaign-level book risk interacts with live position risk.
 **Controls:** `HOLD / ADD BLOCKED` versus `ADD NOW` when several campaigns are live.  
 **Plausible remaining options:** (a) monitoring-only labels until entry engine exists; (b) hard veto at CRITICAL; (c) hard veto at HIGH.

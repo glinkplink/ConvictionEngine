@@ -83,7 +83,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         unknown = true;
         continue;
       }
-      const theme = classifyPerpTheme(other.coin);
+      const theme = classifyPerpTheme(other.coin, other.dex);
       if (theme === "UNCLASSIFIED") {
         if (plannedLoss > 0) unclassifiedMaterial = true;
         continue;
@@ -161,11 +161,11 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       candles4h: payload.candles4h,
     })];
     if (exposure.unknown) extra.push("reserved exposure is UNKNOWN");
-    if (exposure.unclassifiedMaterial || classifyPerpTheme(campaign.coin) === "UNCLASSIFIED") extra.push(LAB_THEME_CLASSIFICATION_INCOMPLETE);
+    if (exposure.unclassifiedMaterial || classifyPerpTheme(campaign.coin, campaign.dex) === "UNCLASSIFIED") extra.push(LAB_THEME_CLASSIFICATION_INCOMPLETE);
     if (campaign.dex !== "") extra.push(LAB_STANDARD_PERPS_ONLY);
     const macro = labMacroPermission(readMacro());
     if (macro.vetoNewRisk) extra.push(LAB_MACRO_VETO_REASON);
-    const theme = classifyPerpTheme(campaign.coin);
+    const theme = classifyPerpTheme(campaign.coin, campaign.dex);
     const cooldown = evidenceFresh ? cooldownReasons({
       now: current,
       stopoutTimes: history.stopouts,
@@ -378,7 +378,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       store.transaction(() => {
         store.insertCampaign({
           id: campaignId, scopeId: scope.id, state: "DRAFT", symbol: proposal.symbol, marketId, dex, coin, displaySymbol: labDisplaySymbol(coin),
-          side: proposal.side, setup: proposal.setup, thesisId: thesisId(proposal), thesis: proposal.thesis, theme: classifyPerpTheme(coin),
+          side: proposal.side, setup: proposal.setup, thesisId: thesisId(proposal), thesis: proposal.thesis, theme: classifyPerpTheme(coin, dex),
           provider: proposal.provider, revision: 1, createdAt: created, armedAt: null, closedAt: null, planId, authorizedR0: null, stopPrice: null,
           quantity: null, exitReason: null, signalCandleMs: null, actualNetPnl: null, appliedNetPnl: null, reserved: 0, paper: scope.mode === "paper" ? 1 : 0, operatorReportedStop: null,
         });
@@ -408,7 +408,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         store.invalidateChecks(campaign.id);
         const next = {
           ...campaign, state: "DRAFT", planId: plan.id, revision: campaign.revision + 1,
-          side: proposal.side, setup: proposal.setup, thesisId: thesisId(proposal), thesis: proposal.thesis, theme: classifyPerpTheme(campaign.coin), provider: proposal.provider,
+          side: proposal.side, setup: proposal.setup, thesisId: thesisId(proposal), thesis: proposal.thesis, theme: classifyPerpTheme(campaign.coin, campaign.dex), provider: proposal.provider,
         };
         if (!store.updateCampaign(next, campaign.revision)) throw new LabServiceError("campaign changed; retry the edit", 409, "conflict");
         return { error: null, campaignId: campaign.id, planId: plan.id, revision: plan.revision, state: "DRAFT" as const };
@@ -788,7 +788,7 @@ function decisionView(input: { assessment: Assessment; proposal: PlannerProposal
     riskBasis: input.assessment.milestone.riskBasis,
     bookRisk: input.assessment.bookRisk,
     themeRisk: input.assessment.themeRisk,
-    theme: classifyPerpTheme(input.campaign.coin),
+    theme: classifyPerpTheme(input.campaign.coin, input.campaign.dex),
     marginRequired: sized ? input.assessment.marginRequired : null,
     marginReserve: input.assessment.marginReserve,
     leverage: input.assessment.leverage,

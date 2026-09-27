@@ -96,7 +96,7 @@ export function buildPerpAnalysisPacket(snapshot: HyperliquidAccountSnapshot, po
   const accountValue = accountValues.get(position.accountId) ?? snapshot.overview.accountValue;
   const risk = calculatePerpPositionRisk(position, accountValue);
   const portfolioRisk = calculatePerpPortfolioRisk(snapshot.positions, snapshot.overview.accountValue, accountValues);
-  const theme = classifyPerpTheme(position.displaySymbol);
+  const theme = classifyPerpTheme(position.displaySymbol, position.dex);
   const themeRiskPct = theme === "UNCLASSIFIED" ? portfolioRisk.unclassifiedRiskPctOfAccount : portfolioRisk.themes.find((item) => item.theme === theme)?.riskPctOfAccount ?? null;
   const takeProfitPath = buildTakeProfitPathAnalysis(position);
   const pathStepsByOrderId = new Map(takeProfitPath.steps.map((step) => [step.orderId, step]));

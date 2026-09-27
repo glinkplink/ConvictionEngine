@@ -184,7 +184,9 @@ test("macro permission vetoes only a fresh B2 or C code", () => {
   assert.equal(labMacroPermission({ code: "C1", fresh: true }).vetoNewRisk, true);
   assert.equal(classifyPerpTheme("ETH"), "Crypto");
   assert.equal(classifyPerpTheme("xyz:ETH"), "Crypto");
+  assert.equal(classifyPerpTheme("WIF", ""), "Crypto");
   assert.equal(classifyPerpTheme("AAPL"), "UNCLASSIFIED");
+  assert.equal(classifyPerpTheme("AAPL", "xyz"), "UNCLASSIFIED");
   const blocked = assess({
     tradingEquity: 10000, protectedReserve: 0, externalPrincipal: 0, lockedMilestone: null, highWater: null, protectionAckMilestone: null, latch: null, now: NOW, completedCampaigns: 0, openRisks: [],
     theme: "UNCLASSIFIED", proposal: proposal(), atr: 2, szDecimals: 2, maxLeverage: 50, makerFee: LAB_POLICY.estimatedMakerFeeRate, takerFee: LAB_POLICY.estimatedTakerFeeRate, existingMargin: null,
