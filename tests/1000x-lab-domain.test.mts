@@ -180,6 +180,7 @@ test("macro permission vetoes only a fresh B2 or C code", () => {
   assert.equal(labMacroPermission({ code: "B1", fresh: true }).permission, "NOT EVALUATED");
   assert.equal(labMacroPermission({ code: "B1", fresh: true }).vetoNewRisk, false);
   assert.equal(labMacroPermission({ code: "B2", fresh: true }).permission, "VETO");
+  assert.equal(labMacroPermission({ code: "b2", fresh: true }).vetoNewRisk, true);
   assert.equal(labMacroPermission({ code: "C1", fresh: true }).vetoNewRisk, true);
   assert.equal(classifyPerpTheme("ETH"), "Crypto");
   assert.equal(classifyPerpTheme("xyz:ETH"), "Crypto");

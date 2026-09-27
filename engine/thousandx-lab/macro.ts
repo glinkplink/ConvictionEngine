@@ -8,7 +8,7 @@ export function labMacroPermission(fact: LabMacroFact): { permission: LabMacroPe
   if (!fact || fact.fresh !== true || typeof fact.code !== "string" || !fact.code.trim()) {
     return { permission: "NOT EVALUATED", vetoNewRisk: false };
   }
-  const code = fact.code.trim();
+  const code = fact.code.trim().toUpperCase();
   if (code === "B2" || code.startsWith("C")) return { permission: "VETO", vetoNewRisk: true };
   return { permission: "NOT EVALUATED", vetoNewRisk: false };
 }
