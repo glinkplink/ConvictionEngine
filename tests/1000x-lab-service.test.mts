@@ -69,6 +69,7 @@ test("paper check, ARM, replay, instruction, and completion stay local", async (
   assert.equal(scope.paper, true);
   const snap = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
   assert.equal(snap.paper, true);
+  assert.equal(snap.levels.status === "NO_STRUCTURE" || snap.levels.status === "STRUCTURE", true);
   assert.equal(snap.equitySource, "paper");
   const plan = service.createPlan({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH", proposal: proposal() });
   const checked = service.check(plan.campaignId, { snapshotId: snap.snapshotId });

@@ -174,6 +174,78 @@ export function missingStructuralInputs(form: LabForm): string[] {
   return missing;
 }
 
+export type LevelNotice = { heading: string; text: string };
+
+function levelNumber(value: unknown): string | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null;
+  return String(value);
+}
+
+function levelText(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function formFromLevelProposal(proposal: Record<string, unknown>): LabForm | null {
+  const side = proposal.side === "LONG" || proposal.side === "SHORT" ? proposal.side : null;
+  const setup = proposal.setup === "A" || proposal.setup === "B" ? proposal.setup : null;
+  if (!side || !setup) return null;
+  const zone = proposal.support_zone;
+  if (!zone || typeof zone !== "object" || Array.isArray(zone)) return null;
+  const zoneRecord = zone as Record<string, unknown>;
+  const rungs = proposal.entry_rungs;
+  const targets = proposal.targets;
+  if (!Array.isArray(rungs) || !rungs[0] || typeof rungs[0] !== "object") return null;
+  if (!Array.isArray(targets) || !targets[0] || typeof targets[0] !== "object") return null;
+  const reference = levelNumber(proposal.reference_level);
+  const supportLow = levelNumber(zoneRecord.low);
+  const supportHigh = levelNumber(zoneRecord.high);
+  const entry = levelNumber((rungs[0] as Record<string, unknown>).price);
+  const stop = levelNumber(proposal.structural_stop);
+  const target = levelNumber((targets[0] as Record<string, unknown>).price);
+  if (!reference || !supportLow || !supportHigh || !entry || !stop || !target) return null;
+  const bars = (value: unknown) => typeof value === "number" && Number.isInteger(value) ? String(value) : "";
+  return {
+    side,
+    setup,
+    thesis: levelText(proposal.thesis),
+    strongestBear: levelText(proposal.strongest_bear_case),
+    invalidation: levelText(proposal.factual_invalidation),
+    positioning: levelText(proposal.positioning_assessment),
+    reference,
+    supportLow,
+    supportHigh,
+    entry,
+    stop,
+    target,
+    runnerFraction: "",
+    pullbackBars: bars(proposal.pullback_bars),
+    consolidationBars: bars(proposal.consolidation_bars),
+    expiry: "",
+    fresh4h: proposal.fresh_4h_signal === true,
+    cancellation: "",
+  };
+}
+
+export function applyLevelRead(value: unknown): { form: LabForm | null; notice: LevelNotice } {
+  const unread = { form: null, notice: { heading: "NO STRUCTURE", text: "Level read is unknown. No plan was saved." } };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return unread;
+  const read = value as { status?: unknown; predicate?: unknown; proposal?: unknown };
+  if (read.status === "NO_STRUCTURE") {
+    const predicate = typeof read.predicate === "string" && read.predicate.trim() ? read.predicate.trim() : "Level read is unknown.";
+    return { form: null, notice: { heading: "NO STRUCTURE", text: `${predicate} No plan was saved.` } };
+  }
+  if (read.status !== "STRUCTURE" || !read.proposal || typeof read.proposal !== "object" || Array.isArray(read.proposal)) return unread;
+  const form = formFromLevelProposal(read.proposal as Record<string, unknown>);
+  if (!form) return unread;
+  return {
+    form,
+    notice: {
+      heading: "Levels measured",
+      text: "Runner fraction, the cancellation list, and expiry are undefined. No plan was saved and the check was not run.",
+    },
+  };
+}
+
 export function structuralProposal(form: LabForm, symbol: string, now: Date): Record<string, unknown> | null {
   if (missingStructuralInputs(form).length || !symbol.trim()) return null;
   const runner = Number(form.runnerFraction);

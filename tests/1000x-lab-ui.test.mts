@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 
-import { emptyLabForm, missingStructuralInputs, sameBound, visibleTicket } from "../data/thousandx-lab.ts";
+import { applyLevelRead, emptyLabForm, missingStructuralInputs, sameBound, structuralProposal, visibleTicket } from "../data/thousandx-lab.ts";
 
 const dashboard = fs.readFileSync(new URL("../components/Dashboard.tsx", import.meta.url), "utf8");
 const lab = fs.readFileSync(new URL("../components/ThousandXLab.tsx", import.meta.url), "utf8");
@@ -35,7 +35,57 @@ test("Lab labels distinguish paper, manual tickets, and native SQLite", () => {
   assert.equal(result.includes("Eligible hypothetical"), false);
   const editor = fs.readFileSync(new URL("../components/thousandx-lab/PlanEditor.tsx", import.meta.url), "utf8");
   assert.equal(editor.includes(">Theme<"), false);
+  assert.equal(editor.includes("placeholder=\"0.5\""), false);
+  assert.match(editor, /does not ask for a substitute swing/);
+  assert.match(editor, /Validate/);
+  assert.match(lab, /applyLevelRead/);
+  assert.match(lab, /missingStructuralInputs/);
+  assert.match(lab, /labClient\.createPlan/);
+  assert.match(lab, /labClient\.revisePlan/);
+  assert.match(lab, /labClient\.check/);
+  assert.match(lab, /Validate/);
   assert.match(lab, /Namespaced DEX markets are inspection-only/);
+});
+
+test("a level read fills measured prices and leaves runner, cancellation, and expiry blank", () => {
+  const absent = applyLevelRead({ status: "NO_STRUCTURE", predicate: "no confirmed 4H swing" });
+  assert.equal(absent.form, null);
+  assert.equal(absent.notice.heading, "NO STRUCTURE");
+  assert.match(absent.notice.text, /no confirmed 4H swing/);
+  assert.match(absent.notice.text, /No plan was saved/);
+  const measured = applyLevelRead({
+    status: "STRUCTURE",
+    proposal: {
+      side: "LONG",
+      setup: "A",
+      thesis: "Long setup A uses reference 100, zone 92 to 100, and stop 89.5.",
+      strongest_bear_case: "Long setup A fails if price accepts through the zone from 92 to 100.",
+      factual_invalidation: "Long setup A is invalidated at stop 89.5.",
+      positioning_assessment: "Positioning is unknown.",
+      reference_level: 100,
+      support_zone: { low: 92, high: 100 },
+      entry_rungs: [{ price: 101, risk_weight: 1 }],
+      structural_stop: 89.5,
+      targets: [{ type: "PRICE", price: 160, r_multiple: null }],
+      consolidation_bars: 6,
+      pullback_bars: null,
+      fresh_4h_signal: true,
+    },
+  });
+  assert.equal(measured.form?.reference, "100");
+  assert.equal(measured.form?.supportLow, "92");
+  assert.equal(measured.form?.supportHigh, "100");
+  assert.equal(measured.form?.entry, "101");
+  assert.equal(measured.form?.stop, "89.5");
+  assert.equal(measured.form?.target, "160");
+  assert.equal(measured.form?.consolidationBars, "6");
+  assert.equal(measured.form?.runnerFraction, "");
+  assert.equal(measured.form?.expiry, "");
+  assert.equal(measured.form?.cancellation, "");
+  assert.equal(measured.notice.heading, "Levels measured");
+  assert.match(measured.notice.text, /undefined/);
+  assert.equal(measured.notice.text.includes("0.5"), false);
+  assert.equal(applyLevelRead({ status: "STRUCTURE", proposal: { side: "LONG" } }).form, null);
 });
 
 test("missing structural inputs and foreign tickets are not displayed", () => {
@@ -43,9 +93,49 @@ test("missing structural inputs and foreign tickets are not displayed", () => {
   assert.ok(missing.includes("direction"));
   assert.ok(missing.includes("entry"));
   assert.ok(missing.includes("stop"));
+  assert.equal(structuralProposal(emptyLabForm(), "ETH", new Date()), null);
   assert.equal(sameBound({ scopeId: "a", marketId: "ETH", campaignId: "c", planRevision: 2, snapshotId: "s" }, { scopeId: "b", marketId: "ETH", campaignId: "c", planRevision: 2, snapshotId: "s" }), false);
   const ticket = { campaignId: "c", scopeId: "a", snapshotId: "s", marketId: "ETH", ticketText: "ETH ticket" };
   assert.equal(visibleTicket(ticket, { campaignId: "other", scopeId: "a", snapshotId: "s", marketId: "ETH" }), null);
   assert.equal(visibleTicket(ticket, { campaignId: "c", scopeId: "a", snapshotId: "s", marketId: "BTC" }), null);
   assert.equal(visibleTicket(ticket, { campaignId: "c", scopeId: "a", snapshotId: "", marketId: "ETH" })?.ticketText, "ETH ticket");
+});
+
+test("structuralProposal produces a valid proposal when runner and expiry are supplied", () => {
+  const measured = applyLevelRead({
+    status: "STRUCTURE",
+    proposal: {
+      side: "LONG",
+      setup: "A",
+      thesis: "Long setup A uses reference 100, zone 92 to 100, and stop 89.5.",
+      strongest_bear_case: "Long setup A fails if price accepts through the zone from 92 to 100.",
+      factual_invalidation: "Long setup A is invalidated at stop 89.5.",
+      positioning_assessment: "Positioning is unknown.",
+      reference_level: 100,
+      support_zone: { low: 92, high: 100 },
+      entry_rungs: [{ price: 101, risk_weight: 1 }],
+      structural_stop: 89.5,
+      targets: [{ type: "PRICE", price: 160, r_multiple: null }],
+      consolidation_bars: 6,
+      pullback_bars: null,
+      fresh_4h_signal: true,
+    },
+  });
+  assert.ok(measured.form);
+  const completed = {
+    ...measured.form,
+    runnerFraction: "0.2",
+    expiry: "2026-10-01",
+    cancellation: "mark below stop\nmanual exit",
+  };
+  assert.deepEqual(missingStructuralInputs(completed), []);
+  const proposal = structuralProposal(completed, "ETH", new Date("2026-09-26T00:00:00Z"));
+  assert.ok(proposal);
+  assert.equal(proposal.symbol, "ETH");
+  assert.equal(proposal.side, "LONG");
+  assert.equal(proposal.setup, "A");
+  assert.equal(proposal.runner_fraction, 0.2);
+  assert.deepEqual(proposal.targets, [{ type: "PRICE", fraction: 0.8, price: 160, r_multiple: null }]);
+  assert.equal(proposal.provider, "human");
+  assert.deepEqual(proposal.cancellation_conditions, ["mark below stop", "manual exit"]);
 });

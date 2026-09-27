@@ -42,6 +42,14 @@ Role-specific Grokbot contracts under `docs/agents/grokbots/` are **not** standa
 
 **Read when** touching perp positions, risk, campaigns, Hyperliquid data, pending orders, TP/payoff paths, LLM analysis packets, position sizing, risk classification, trade review, or replay.
 
+## 1000x Lab
+
+**Authority**
+
+- `docs/1000X_LAB.md` — Lab contract
+
+**Read when** touching the 1000x Lab.
+
 ## IRA
 
 There is no separate IRA strategy canon. Strategic conviction remains the Thesis Canon.

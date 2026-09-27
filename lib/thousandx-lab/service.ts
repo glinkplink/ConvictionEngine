@@ -11,6 +11,7 @@ import { LAB_MACRO_VETO_REASON, labMacroPermission, type LabMacroFact, type LabM
 import { cashPosition, equityAfterCashflow, type CashflowKind } from "@/engine/thousandx-lab/milestones";
 import { LAB_POLICY, LAB_POLICY_ID, LAB_STANDARD_PERPS_ONLY, LAB_THEME_CLASSIFICATION_INCOMPLETE, LIVE_ARM_BLOCK_MESSAGE, policyDigest } from "@/engine/thousandx-lab/policy";
 import { assess, refreshBlockers, type Assessment, type OpenRisk } from "@/engine/thousandx-lab/risk";
+import { readLabLevels } from "@/engine/thousandx-lab/levels";
 import { setupErrors } from "@/engine/thousandx-lab/setups";
 import { IllegalAction, assertTighterStop, transition } from "@/engine/thousandx-lab/state-machine";
 import { RUNNER_EXIT_RULE, emergencyInstruction, formatTicket } from "@/engine/thousandx-lab/ticket";
@@ -356,7 +357,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
           store.insertOi({ id: randomUUID(), scopeId: scope.id, network: scope.network, marketId, dex, oi: facts.openInterest, sampledAt: current.toISOString() });
         }
       });
-      return { snapshotId: row.id, asOf: row.asOf, accountAsOf: row.accountAsOf, digest: row.digest, readErrors: payload.readErrors, oiStalled: payload.oiStalled, regime: payload.regime, equitySource: payload.equitySource, network: scope.network, paper: scope.mode === "paper", requests: facts.requests };
+      return { snapshotId: row.id, asOf: row.asOf, accountAsOf: row.accountAsOf, digest: row.digest, readErrors: payload.readErrors, oiStalled: payload.oiStalled, regime: payload.regime, equitySource: payload.equitySource, network: scope.network, paper: scope.mode === "paper", requests: facts.requests, levels: readLabLevels(payload, current) };
     },
 
     createPlan(input: unknown) {
