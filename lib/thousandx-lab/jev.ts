@@ -5,7 +5,7 @@ import { canonicalJson, sha256Canonical, sha256Text } from "@/lib/thousandx-lab/
 export const JEV_ENDPOINT = "https://api.typesafe.ai/v1/systemone";
 /** Docs request the flagship alias. The response `model` field is the resolved version. */
 export const JEV_MODEL = "jev-latest";
-export const JEV_RUBRIC_VERSION = "1000x-lab-jev-rubric-1";
+export const JEV_RUBRIC_VERSION = "1000x-lab-jev-rubric-2";
 /**
  * The API says choice probabilities are floats that sum to 1 and does not publish a separate epsilon.
  * This is the Lab's acceptance bound for that sum. It is not a trading threshold.
@@ -17,7 +17,7 @@ export const JEV_FUTURE_EVALUATION = "Future evaluation needs predefined horizon
 
 const DEFERRED_MARKET_CONTEXT = "Deferred. Daily regime, Bitcoin regime, and relative returns are already computed in code, and no separate quality rubric is defined.";
 
-export type JevAvailability = "ASKED" | "SKIPPED" | "DEFERRED";
+export type JevAvailability = "ASKED" | "SKIPPED" | "DEFERRED" | "NOT_APPLICABLE";
 
 export type JevQuestionAvailability = {
   id: string;
@@ -91,8 +91,10 @@ function regimeSign(value: string): string {
 }
 
 function liveCandidate(assessment: LabAssessment): SetupReport | null {
-  const live = [assessment.setupA, assessment.setupB].filter((report) => (report.status === "actionable" || report.status === "developing") && report.reference !== null && report.zone);
-  return live.length === 1 ? live[0] : null;
+  if (assessment.ambiguity || assessment.closestTie || !assessment.closestSetup) return null;
+  const chosen = assessment.closestSetup === "A" ? assessment.setupA : assessment.setupB;
+  if ((chosen.status !== "actionable" && chosen.status !== "developing") || chosen.reference === null || !chosen.zone) return null;
+  return chosen;
 }
 
 export function projectJevEvidence(assessment: LabAssessment): { state: JevProjection; questions: Record<string, ChoiceQuestion>; availability: JevQuestionAvailability[] } {
@@ -150,20 +152,23 @@ export function projectJevEvidence(assessment: LabAssessment): { state: JevProje
   };
   const questions: Record<string, ChoiceQuestion> = {};
   const availability: JevQuestionAvailability[] = [{ id: "market_context_quality", availability: "DEFERRED", reason: DEFERRED_MARKET_CONTEXT }];
-  const positioningReady = state.openInterest !== null && state.funding !== null && state.oiStall !== "unknown";
+  const positioningReady = state.openInterest !== null && state.funding !== null && state.oiStall !== "unknown" && state.fundingSign !== "unknown";
+  const fundingOpposed = (state.side === "LONG" && state.fundingSign === "negative") || (state.side === "SHORT" && state.fundingSign === "positive");
   if (!positioningReady) {
     availability.push({ id: "positioning_quality", availability: "SKIPPED", reason: "Open interest or funding is missing. That absence is not a neutral positioning reading." });
   } else if (!state.side) {
-    availability.push({ id: "positioning_quality", availability: "SKIPPED", reason: "No directional side is available, so positioning is not rated against a trade direction." });
+    availability.push({ id: "positioning_quality", availability: "NOT_APPLICABLE", reason: "No directional side is available, so positioning is not rated against a trade direction." });
+  } else if (state.oiStall === "not_stalled" && fundingOpposed) {
+    availability.push({ id: "positioning_quality", availability: "DEFERRED", reason: "No rubric covers non-stalled open interest when funding is opposed to the side. That cell is not scored." });
   } else {
     questions.positioning_quality = {
       type: "choice",
-      instructions: "Classify the supplied open interest, oiStall, and fundingSign for the supplied side. Use those supplied fields. Do not treat a missing input as neutral, and do not infer a trade. This is an experimental classification of the supplied evidence, not a probability of a profitable trade.",
+      instructions: "Use only the supplied oiStall and fundingSign for the supplied side. Agreement means LONG with positive funding, or SHORT with negative funding. Flat funding is not agreement and not opposition. Do not infer a trade. This is an experimental classification of the supplied evidence, not a probability of a profitable trade.",
       criteria: {
-        SUPPORTIVE: "oiStall is not_stalled and fundingSign agrees with the supplied side.",
+        SUPPORTIVE: "oiStall is not_stalled and funding agrees with the supplied side.",
         NEUTRAL: "oiStall is not_stalled and fundingSign is flat.",
-        CROWDED: "oiStall is stalled and fundingSign is flat or agrees with the supplied side.",
-        DANGEROUS: "oiStall is stalled and fundingSign is opposed to the supplied side.",
+        CROWDED: "oiStall is stalled and funding is flat or agrees with the supplied side.",
+        DANGEROUS: "oiStall is stalled and funding is opposed to the supplied side.",
       },
     };
     availability.push({ id: "positioning_quality", availability: "ASKED", reason: null });
@@ -174,27 +179,34 @@ export function projectJevEvidence(assessment: LabAssessment): { state: JevProje
   } else {
     questions.evidence_conflict = {
       type: "choice",
-      instructions: "Do the supplied regimeSign, btcRegimeSign, relReturn7dSign, and relReturn20dSign point in more than one direction? Use those signs. Do not recalculate them. This is not a trade decision.",
+      instructions: "Compare only the known supplied signs. Map bull and positive to up, bear and negative to down, mixed to mixed, and flat to flat. Ignore unknown. Do not recalculate the signs. This is not a trade decision.",
       criteria: {
-        YES: "At least two known signs point in different directions.",
-        NO: "The known signs point in the same direction.",
+        YES: "The known mapped tokens contain more than one distinct token.",
+        NO: "The known mapped tokens are all the same token.",
       },
     };
     availability.push({ id: "evidence_conflict", availability: "ASKED", reason: null });
   }
-  const structureReady = Boolean(state.side && state.candidate && state.closeBucket !== "unknown");
-  if (!structureReady) {
-    const reason = "No single directional reference is available, so continuation and false-break risk are not rated.";
-    availability.push({ id: "continuation_quality", availability: "SKIPPED", reason });
-    availability.push({ id: "false_break_risk", availability: "SKIPPED", reason: state.extension === "unknown" || state.oiStall === "unknown" ? "Extension or open-interest stall is unknown, so false-break risk is not rated." : reason });
+  const setupA = state.candidate?.setup === "A";
+  if (!state.candidate) {
+    const reason = "No single A or B candidate is present, so continuation and false-break risk are not rated.";
+    availability.push({ id: "continuation_quality", availability: "NOT_APPLICABLE", reason });
+    availability.push({ id: "false_break_risk", availability: "NOT_APPLICABLE", reason });
+  } else if (!setupA) {
+    const reason = "The 0.1 ATR close buffer, the 1.5 ATR extension, and the 1.3 volume multiple are Setup A facts. No separate Setup B rubric is defined.";
+    availability.push({ id: "continuation_quality", availability: "DEFERRED", reason });
+    availability.push({ id: "false_break_risk", availability: "DEFERRED", reason });
+  } else if (!state.side || state.closeBucket === "unknown") {
+    availability.push({ id: "continuation_quality", availability: "SKIPPED", reason: "The Setup A close bucket is unknown, so continuation is not rated." });
+    availability.push({ id: "false_break_risk", availability: "SKIPPED", reason: "The Setup A close bucket is unknown, so false-break risk is not rated." });
   } else {
     questions.continuation_quality = {
       type: "choice",
-      instructions: "Classify continuation quality from the supplied closeBucket and relative-return signs for the supplied side. Do not calculate a new threshold. EXCEPTIONAL is not a label because the evidence does not define it. This is not a probability of a profitable trade.",
+      instructions: "Use only the supplied closeBucket and the two relative-return signs for the supplied side. Agreement means both signs are positive for LONG, or both are negative for SHORT. An unknown sign is not agreement. Do not calculate a threshold. EXCEPTIONAL is not a label. This is not a probability of a profitable trade.",
       criteria: {
         POOR: "closeBucket is short_of_buffer.",
-        ACCEPTABLE: "closeBucket is beyond_buffer and the relative-return signs are not both aligned with the supplied side.",
-        STRONG: "closeBucket is beyond_buffer and both known relative-return signs agree with the supplied side.",
+        ACCEPTABLE: "closeBucket is beyond_buffer and the two relative-return signs are not both in agreement with the supplied side.",
+        STRONG: "closeBucket is beyond_buffer and both relative-return signs agree with the supplied side.",
       },
     };
     availability.push({ id: "continuation_quality", availability: "ASKED", reason: null });
@@ -203,7 +215,7 @@ export function projectJevEvidence(assessment: LabAssessment): { state: JevProje
     } else {
       questions.false_break_risk = {
         type: "choice",
-        instructions: "Classify false-break risk from the supplied extension, oiStall, and volumeVersus13 buckets only. Do not calculate distances. This is an experimental classification of the supplied evidence, not a probability that a trade fails.",
+        instructions: "Use only the supplied extension, oiStall, and volumeVersus13 buckets. These buckets are already computed. Do not calculate distances. Stalled open interest is EXTREME even when extension is beyond 1.5 ATR. This is an experimental classification of the supplied evidence, not a probability that a trade fails.",
         criteria: {
           LOW: "extension is within_1_5_atr, oiStall is not_stalled, and volumeVersus13 is at_or_above.",
           MODERATE: "extension is within_1_5_atr, oiStall is not_stalled, and volumeVersus13 is below or unknown.",
@@ -214,21 +226,7 @@ export function projectJevEvidence(assessment: LabAssessment): { state: JevProje
       availability.push({ id: "false_break_risk", availability: "ASKED", reason: null });
     }
   }
-  if (!state.candidate) {
-    availability.push({ id: "setup_integrity", availability: "SKIPPED", reason: "No single A or B candidate is present, so setup integrity is not asked." });
-  } else {
-    questions.setup_integrity = {
-      type: "choice",
-      instructions: "Judge whether the supplied candidate reference, zone, and side describe one coherent structure. The server has not told you its trade verdict. Do not propose an order. This is not a probability of a profitable trade.",
-      criteria: {
-        STRONG: "The reference sits on a zone boundary and the zone low is at or below the zone high.",
-        ACCEPTABLE: "The structure is coherent and volumeVersus13 or oiStall is unknown.",
-        DEGRADED: "The zone, reference, and closeBucket disagree about the supplied side.",
-        INVALID: "The zone low is above the zone high, or the reference is unrelated to both zone boundaries.",
-      },
-    };
-    availability.push({ id: "setup_integrity", availability: "ASKED", reason: null });
-  }
+  availability.push({ id: "setup_integrity", availability: "DEFERRED", reason: "Zone order and reference placement are exact comparisons already computed in code. No separate non-numeric integrity rubric is defined." });
   return { state, questions, availability };
 }
 
@@ -355,8 +353,13 @@ export async function collectJev(input: {
     if (!parsed) return { ...base, status: "FAILED", responseJson: text.slice(0, 4000), error: "response omitted the model or answers" };
     const availability = input.availability.map((item) => parsed.rejected.includes(item.id) ? { ...item, availability: "SKIPPED" as const, reason: "the provider answer was malformed and was not repaired" } : item);
     if (!parsed.answers.length) return { ...base, status: "FAILED", resolvedModel: parsed.model, availability, responseJson: text.slice(0, 4000), error: "response answers were malformed" };
-    const status = parsed.rejected.length ? "PARTIAL" as const : "COMPLETE" as const;
-    return { status, requestHash, requestedModel: JEV_MODEL, resolvedModel: parsed.model, answers: parsed.answers, availability, responseJson: text.slice(0, 4000), error: parsed.rejected.length ? `malformed answers: ${parsed.rejected.join(", ")}` : null };
+    const missingEvidence = availability.filter((item) => item.availability === "SKIPPED");
+    const reasons = [
+      parsed.rejected.length ? `malformed answers: ${parsed.rejected.join(", ")}` : null,
+      missingEvidence.length ? `missing evidence: ${missingEvidence.map((item) => `${item.id} (${item.reason ?? "not asked"})`).join("; ")}` : null,
+    ].filter((item): item is string => item !== null);
+    const status = reasons.length ? "PARTIAL" as const : "COMPLETE" as const;
+    return { status, requestHash, requestedModel: JEV_MODEL, resolvedModel: parsed.model, answers: parsed.answers, availability, responseJson: text.slice(0, 4000), error: reasons.length ? reasons.join(". ") : null };
   } catch (error) {
     const name = error instanceof Error ? error.name : "";
     const timedOut = name === "AbortError" || name === "TimeoutError";
@@ -366,11 +369,21 @@ export async function collectJev(input: {
   }
 }
 
-export function observationKey(input: { marketEvidenceHash: string; answers: JevChoiceAnswer[]; questionIds: string[] }): string {
+export function observationKey(input: {
+  marketEvidenceHash: string;
+  answers: JevChoiceAnswer[];
+  questionIds: string[];
+  resolvedModel: string | null;
+  policyId: string;
+  schemaVersion: string;
+}): string {
   return sha256Canonical({
     marketEvidenceHash: input.marketEvidenceHash,
     rubricVersion: JEV_RUBRIC_VERSION,
     requestedModel: JEV_MODEL,
+    resolvedModel: input.resolvedModel,
+    policyId: input.policyId,
+    schemaVersion: input.schemaVersion,
     questionIds: [...input.questionIds].sort(),
     answers: input.answers.map((answer) => ({ id: answer.id, choice: answer.choice, probabilities: answer.probabilities, confidence: answer.confidence })),
   });

@@ -423,6 +423,19 @@ export const lab1000xJevObservations = sqliteTable("lab1000x_jev_observations", 
   error: text("error"),
 });
 
+export const lab1000xJevLinks = sqliteTable("lab1000x_jev_links", {
+  id: text("id").primaryKey(),
+  observationId: text("observation_id").notNull(),
+  observationKey: text("observation_key").notNull(),
+  scopeId: text("scope_id").notNull(),
+  snapshotId: text("snapshot_id").notNull(),
+  analysisId: text("analysis_id").notNull(),
+  assessmentId: text("assessment_id"),
+  campaignId: text("campaign_id"),
+  requestHash: text("request_hash"),
+  collectedAt: text("collected_at").notNull(),
+});
+
 export const lab1000xJevAttempts = sqliteTable("lab1000x_jev_attempts", {
   id: text("id").primaryKey(),
   scopeId: text("scope_id").notNull(),

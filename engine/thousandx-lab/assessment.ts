@@ -1,6 +1,6 @@
 import { sha256Canonical } from "./hash";
 import { FOUR_H_MS, validateCandleWindow, type LabCandle } from "./indicators";
-import { direction, opposingTarget, readLabLevels, swingsOf, type LabLevelSnapshot, type Side, type Swing } from "./levels";
+import { direction, opposingTarget, readLabLevels, swingsOf, type LabLevelProposal, type LabLevelSnapshot, type Side, type Swing } from "./levels";
 
 /**
  * Closest setup, for research and the Analyze screen only.
@@ -10,7 +10,7 @@ import { direction, opposingTarget, readLabLevels, swingsOf, type LabLevelSnapsh
  * A gate that was not evaluated is UNKNOWN. It is not a pass, and it is not counted as a closer-setup gate.
  */
 
-export const ASSESSMENT_SCHEMA_VERSION = "1000x-lab-assessment-3";
+export const ASSESSMENT_SCHEMA_VERSION = "1000x-lab-assessment-4";
 export const REVALIDATION_TEXT = "A later completed 4H bar requires a fresh Analyze before any plan, check, or ARM. This read is not an armed order.";
 export const SEPARATE_GATES_TEXT = "ACTIONABLE means an A or B structure exists. It does not assert that macro, risk, freshness, account, or policy gates passed.";
 const NOT_A_PASS = "Not evaluated. This gate has not passed.";
@@ -89,9 +89,16 @@ export type AnalysisNarrative = {
   source: "deterministic" | "codex";
 };
 
+export type AssessmentBinding = {
+  scopeId: string;
+  snapshotId: string;
+};
+
 export type LabAssessment = {
   schemaVersion: string;
   analysisId: string;
+  scopeId: string | null;
+  snapshotId: string | null;
   analysisState: AnalysisState;
   headline: string;
   side: Side | null;
@@ -388,7 +395,7 @@ function inspectB(side: Side, candles: LabCandle[], atr: number, swings: Swing[]
     }
   }
   const windowOpen = barsAfter < 8;
-  const predicates = setupBPredicates({ side, kind, swing, barsAfter, broke, inside, satisfied, failed, missing, volumeKnown: barsAfter >= 2 && broke && inside });
+  const predicates = setupBPredicates({ side, kind, swing, barsAfter, broke, inside, satisfied, failed, missing, volumeKnown: barsAfter >= 2 && broke && inside, windowOpen });
   if (failed.length || (missing.length && !windowOpen)) {
     const reasons = failed.length ? failed : missing;
     return located({
@@ -424,6 +431,7 @@ function setupBPredicates(input: {
   failed: string[];
   missing: string[];
   volumeKnown: boolean;
+  windowOpen: boolean;
 }): SetupPredicate[] {
   const known: SetupPredicate[] = [
     gate("confirmed_swing", "PASS", `confirmed swing ${input.kind} at ${num(input.swing.price)}`),
@@ -432,10 +440,16 @@ function setupBPredicates(input: {
   else if (input.barsAfter > 8) known.push(gate("pullback_window", "FAIL", "setup B pullback must be 2 to 8 bars"));
   else known.push(gate("pullback_window", "PASS", `pullback is ${input.barsAfter} bars`));
   const closeDetail = input.side === "LONG" ? "4H close did not break the previous bar high" : "4H close did not break the previous bar low";
-  known.push(input.broke ? gate("trigger_close", "PASS", input.side === "LONG" ? "4H close broke the previous bar high" : "4H close broke the previous bar low") : gate("trigger_close", "UNKNOWN", `${closeDetail}. Still open, and not a pass.`));
-  known.push(input.inside ? gate("inside_zone", "PASS", "close is inside the swing zone") : gate("inside_zone", "UNKNOWN", "entry is outside the planned zone. Still open, and not a pass."));
+  if (input.broke) known.push(gate("trigger_close", "PASS", input.side === "LONG" ? "4H close broke the previous bar high" : "4H close broke the previous bar low"));
+  else if (input.windowOpen) known.push(gate("trigger_close", "UNKNOWN", `${closeDetail}. A later completed bar can still print it. This is not a pass.`));
+  else known.push(gate("trigger_close", "FAIL", closeDetail));
+  if (input.inside) known.push(gate("inside_zone", "PASS", "close is inside the swing zone"));
+  else if (input.windowOpen) known.push(gate("inside_zone", "UNKNOWN", "entry is outside the planned zone. A later completed bar can still enter it. This is not a pass."));
+  else known.push(gate("inside_zone", "FAIL", "entry is outside the planned zone"));
+  const volumeMiss = input.missing.includes("pullback volume is not below the impulse") || input.failed.includes("pullback volume is not below the impulse");
   if (!input.volumeKnown) known.push(gate("pullback_volume", "UNKNOWN", "Pullback volume was not compared because the trigger close and zone are not both met. This is not a pass."));
-  else if (input.missing.includes("pullback volume is not below the impulse") || input.failed.includes("pullback volume is not below the impulse")) known.push(gate("pullback_volume", "UNKNOWN", "pullback volume is not below the impulse. Still open, and not a pass."));
+  else if (volumeMiss && input.windowOpen) known.push(gate("pullback_volume", "UNKNOWN", "pullback volume is not below the impulse. A later completed bar can still change it. This is not a pass."));
+  else if (volumeMiss) known.push(gate("pullback_volume", "FAIL", "pullback volume is not below the impulse"));
   else if (input.satisfied.some((item) => item.includes("pullback volume is below"))) known.push(gate("pullback_volume", "PASS", "pullback volume is below the impulse"));
   else known.push(gate("pullback_volume", "UNKNOWN", NOT_A_PASS));
   const room = input.failed.find((item) => item.includes("3R") || item.includes("opposing swing")) ?? null;
@@ -619,9 +633,75 @@ function dataGap(predicate: string): boolean {
   return predicate === "regime UNKNOWN" || predicate === "relative return UNKNOWN";
 }
 
-function seal(assessment: Omit<LabAssessment, "analysisId" | "schemaVersion" | "revalidation" | "separateGates"> & { dataFailure: string | null }): LabAssessment {
+function acceptedReport(proposal: LabLevelProposal, snapshot: LabLevelSnapshot): SetupReport {
+  const side = proposal.side;
+  const reference = proposal.reference_level;
+  const zone = proposal.support_zone;
+  const stop = proposal.structural_stop;
+  const entry = proposal.entry_rungs[0]?.price ?? reference;
+  if (proposal.setup === "A") {
+    const bars = proposal.consolidation_bars ?? 0;
+    const kind = side === "LONG" ? "high" : "low";
+    const satisfied = [
+      `confirmed swing ${kind} at ${num(reference)}`,
+      `unbreached base of ${bars} bars`,
+      `base of ${bars} bars is at least 6`,
+      `4H close is through ${num(entry)}`,
+      "breakout volume is at least 1.3 times the prior average",
+      "nearest opposing swing clears 3R",
+    ];
+    if (snapshot.mark !== null) satisfied.push("price is not extended beyond 1.5 ATR");
+    if (snapshot.oiStalled === false) satisfied.push("open interest is not stalled");
+    const predicates = [
+      gate("confirmed_swing", "PASS", `confirmed swing ${kind} at ${num(reference)}`),
+      gate("unbreached_base", "PASS", `unbreached base of ${bars} bars`),
+      gate("base_length", "PASS", `base of ${bars} bars is at least 6`),
+      gate("breakout_close", "PASS", `4H close is through ${num(entry)}`),
+      gate("breakout_volume", "PASS", "breakout volume is at least 1.3 times the prior average"),
+      snapshot.mark === null
+        ? gate("extension", "UNKNOWN", "mark is missing, so extension was neither failed nor confirmed")
+        : gate("extension", "PASS", "price is not extended beyond 1.5 ATR"),
+      snapshot.oiStalled === false
+        ? gate("open_interest", "PASS", "open interest is not stalled")
+        : gate("open_interest", "UNKNOWN", "open interest stall is unknown. Missing open interest is not neutral and is not a pass."),
+      gate("structural_room", "PASS", "nearest opposing swing clears 3R"),
+      gate("positive_prices", "PASS", "entry and stop are positive"),
+    ];
+    return located({
+      setup: "A", status: "actionable", satisfied, missing: [], failed: [], predicates: fillGates(SETUP_A_GATES, predicates, "UNKNOWN", NOT_A_PASS),
+      nextTrigger: null, triggerDistance: null, reference, zone, stop,
+    });
+  }
+  const bars = proposal.pullback_bars ?? 0;
+  const kind = side === "LONG" ? "low" : "high";
+  const satisfied = [
+    `confirmed swing ${kind} at ${num(reference)}`,
+    `pullback is ${bars} bars`,
+    side === "LONG" ? "4H close broke the previous bar high" : "4H close broke the previous bar low",
+    "close is inside the swing zone",
+    "pullback volume is below the impulse",
+    "nearest opposing swing clears 3R",
+  ];
+  const predicates = [
+    gate("confirmed_swing", "PASS", `confirmed swing ${kind} at ${num(reference)}`),
+    gate("pullback_window", "PASS", `pullback is ${bars} bars`),
+    gate("trigger_close", "PASS", side === "LONG" ? "4H close broke the previous bar high" : "4H close broke the previous bar low"),
+    gate("inside_zone", "PASS", "close is inside the swing zone"),
+    gate("pullback_volume", "PASS", "pullback volume is below the impulse"),
+    gate("structural_room", "PASS", "nearest opposing swing clears 3R"),
+    gate("positive_prices", "PASS", "entry and stop are positive"),
+  ];
+  return located({
+    setup: "B", status: "actionable", satisfied, missing: [], failed: [], predicates: fillGates(SETUP_B_GATES, predicates, "UNKNOWN", NOT_A_PASS),
+    nextTrigger: null, triggerDistance: null, reference, zone, stop,
+  });
+}
+
+function seal(assessment: Omit<LabAssessment, "analysisId" | "schemaVersion" | "revalidation" | "separateGates" | "scopeId" | "snapshotId"> & { dataFailure: string | null }, binding: AssessmentBinding | null): LabAssessment {
   const body = {
     ...assessment,
+    scopeId: binding?.scopeId ?? null,
+    snapshotId: binding?.snapshotId ?? null,
     schemaVersion: ASSESSMENT_SCHEMA_VERSION,
     revalidation: REVALIDATION_TEXT,
     separateGates: SEPARATE_GATES_TEXT,
@@ -630,7 +710,7 @@ function seal(assessment: Omit<LabAssessment, "analysisId" | "schemaVersion" | "
   return { ...body, analysisId: sha256Canonical({ ...frozen, narrative: { ...narrative, source: "deterministic" } }) };
 }
 
-export function assessLabMarket(snapshot: LabLevelSnapshot, now: Date, evidence: AssessmentEvidence | null = null): LabAssessment {
+export function assessLabMarket(snapshot: LabLevelSnapshot, now: Date, evidence: AssessmentEvidence | null = null, binding: AssessmentBinding | null = null): LabAssessment {
   const regime = snapshot.regime;
   const btcRegime = snapshot.btcRegime;
   const relativePerformance = `7-day ${signed(snapshot.relReturn7d)}, 20-day ${signed(snapshot.relReturn20d)}`;
@@ -691,7 +771,7 @@ export function assessLabMarket(snapshot: LabLevelSnapshot, now: Date, evidence:
       setupA,
       setupB,
       narrative,
-    });
+    }, binding);
   }
   const candles = window.candles;
   const swings = swingsOf(candles);
@@ -724,7 +804,7 @@ export function assessLabMarket(snapshot: LabLevelSnapshot, now: Date, evidence:
         state: "INSUFFICIENT", side: null, regime, btcRegime, relativePerformance, atr: atrText, closest: null, waitingFor: null,
         structure, ambiguity: false, setupA: blockedA, setupB: blockedB, positioning, unknowns,
       }),
-    });
+    }, binding);
   }
   if (typeof side !== "string") {
     setupA = emptyReport("A", [side.predicate], notApplicable(side.predicate));
@@ -743,8 +823,11 @@ export function assessLabMarket(snapshot: LabLevelSnapshot, now: Date, evidence:
   }
   const read = readLabLevels(snapshot, now);
   const actionableSetup = read.status === "STRUCTURE" ? read.proposal.setup : null;
-  if (actionableSetup === "A") setupA = { ...setupA, status: "actionable", missing: [], failed: [], nextTrigger: null };
-  if (actionableSetup === "B") setupB = { ...setupB, status: "actionable", missing: [], failed: [], nextTrigger: null };
+  if (read.status === "STRUCTURE") {
+    const canonical = acceptedReport(read.proposal, snapshot);
+    if (read.proposal.setup === "A") setupA = canonical;
+    else setupB = canonical;
+  }
   const choice = closerSetup([setupA, setupB]);
   let ambiguity = false;
   let state: AnalysisState = "NO_SETUP";
@@ -789,7 +872,7 @@ export function assessLabMarket(snapshot: LabLevelSnapshot, now: Date, evidence:
     setupA,
     setupB,
     narrative,
-  });
+  }, binding);
 }
 
 export function narrativeEnvelope(assessment: LabAssessment): Record<string, unknown> {

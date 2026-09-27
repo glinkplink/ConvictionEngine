@@ -6,10 +6,9 @@ import path from "node:path";
 import test from "node:test";
 
 import { assessLabMarket } from "../engine/thousandx-lab/assessment.ts";
-import { proseGrounded } from "../engine/thousandx-lab/echo.ts";
 import { FOUR_H_MS, type LabCandle } from "../engine/thousandx-lab/indicators.ts";
 import type { LabLevelSnapshot } from "../engine/thousandx-lab/levels.ts";
-import { JEV_SUM_TOLERANCE, collectJev, marketEvidenceHash, parseJevResponse, projectJevEvidence } from "../lib/thousandx-lab/jev.ts";
+import { JEV_RUBRIC_VERSION, JEV_SUM_TOLERANCE, collectJev, marketEvidenceHash, observationKey, parseJevResponse, projectJevEvidence } from "../lib/thousandx-lab/jev.ts";
 
 const START = Date.parse("2026-01-01T00:00:00.000Z");
 
@@ -71,7 +70,8 @@ test("a partial response keeps valid answers and does not fill the malformed one
   const assessment = assessLabMarket(snapshot(rows), now, { network: "mainnet", marketId: "ETH", dex: "", coin: "ETH", displaySymbol: "ETH", evidenceAsOf: now.toISOString() });
   const projected = projectJevEvidence(assessment);
   const ids = Object.keys(projected.questions);
-  assert.equal(ids.includes("setup_integrity"), true);
+  assert.equal(ids.includes("setup_integrity"), false);
+  assert.equal(projected.availability.find((item) => item.id === "setup_integrity")?.availability, "DEFERRED");
   const answers: Record<string, unknown> = {};
   for (const id of ids) {
     const labels = Object.keys(projected.questions[id].criteria);
@@ -103,7 +103,7 @@ test("no candidate skips setup integrity, and missing open interest is not neutr
   const mixed = assessLabMarket(snapshot(rows, { regime: "mixed" }), now);
   const projected = projectJevEvidence(mixed);
   assert.equal(Object.keys(projected.questions).includes("setup_integrity"), false);
-  assert.equal(projected.availability.find((item) => item.id === "setup_integrity")?.availability, "SKIPPED");
+  assert.equal(projected.availability.find((item) => item.id === "setup_integrity")?.availability, "DEFERRED");
   const missingOi = projectJevEvidence(assessLabMarket(snapshot(rows, { openInterest: null, oiStalled: null }), now));
   const positioning = missingOi.availability.find((item) => item.id === "positioning_quality");
   assert.equal(positioning?.availability, "SKIPPED");
@@ -111,11 +111,27 @@ test("no candidate skips setup integrity, and missing open interest is not neutr
   assert.equal(projected.availability.find((item) => item.id === "market_context_quality")?.availability, "DEFERRED");
 });
 
-test("narrative numbers and actions must be present in the frozen envelope", () => {
-  const envelope = { analysisState: "DEVELOPING", closestSetup: "A", nextTrigger: "4H close at or above 101", atr4h: 10, closestTie: false };
-  assert.equal(proseGrounded(envelope, "Waiting for the supplied 101 trigger."), true);
-  assert.equal(proseGrounded(envelope, "Enter at 250 now."), false);
-  assert.equal(proseGrounded(envelope, "This is now ACTIONABLE."), false);
+test("missing evidence stays partial, and a different model is a different observation", async () => {
+  const { candles: rows, now } = candles();
+  const missingOi = projectJevEvidence(assessLabMarket(snapshot(rows, { openInterest: null, oiStalled: null }), now));
+  assert.equal(missingOi.availability.find((item) => item.id === "positioning_quality")?.availability, "SKIPPED");
+  const answers: Record<string, unknown> = {};
+  for (const [id, question] of Object.entries(missingOi.questions)) {
+    const labels = Object.keys(question.criteria);
+    answers[id] = choice(labels, labels[0]);
+  }
+  const collected = await collectJev({
+    apiKey: "test-key", state: missingOi.state, questions: missingOi.questions, availability: missingOi.availability, timeoutMs: 1000,
+    fetchImpl: async () => Response.json({ model: "jev-1.13.0", answers, usage: { input_tokens: 1, output_tokens: 1 } }),
+  });
+  assert.equal(collected.status, "PARTIAL");
+  assert.match(collected.error ?? "", /missing evidence: positioning_quality/);
+  const opposed = projectJevEvidence(assessLabMarket(snapshot(rows, { funding: -0.01, oiStalled: false }), now));
+  assert.equal(opposed.availability.find((item) => item.id === "positioning_quality")?.availability, "DEFERRED");
+  const shared = { marketEvidenceHash: "evidence", answers: collected.answers, questionIds: Object.keys(missingOi.questions), policyId: "1000x-lab-operator-v2", schemaVersion: "1000x-lab-assessment-4" };
+  assert.equal(JEV_RUBRIC_VERSION, "1000x-lab-jev-rubric-2");
+  assert.notEqual(observationKey({ ...shared, resolvedModel: "jev-1.13.0" }), observationKey({ ...shared, resolvedModel: "jev-1.14.0" }));
+  assert.equal(observationKey({ ...shared, resolvedModel: "jev-1.13.0" }), observationKey({ ...shared, resolvedModel: "jev-1.13.0" }));
 });
 
 test("identical observations dedupe across overlapping writes, and a failure does not block a retry", async () => {

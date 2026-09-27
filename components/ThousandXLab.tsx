@@ -9,6 +9,7 @@ import { RiskCheck } from "@/components/thousandx-lab/RiskCheck";
 import { applyLevelRead, emptyLabForm, missingStructuralInputs, sameBound, structuralProposal, visibleTicket, type LabCheckResult, type LabForm, type LabLoad, type LevelNotice, type SavedTicket } from "@/data/thousandx-lab";
 import type { LabAssessment } from "@/engine/thousandx-lab/assessment";
 import { labClient } from "@/lib/thousandx-lab/client";
+import { runLabAnalyze } from "@/lib/thousandx-lab/analyze-session";
 
 export function ThousandXLab() {
   const [loaded, setLoaded] = useState<LabLoad | null>(null);
@@ -60,19 +61,6 @@ export function ThousandXLab() {
   const paperMainnet = (scope?.mode === "paper" && scope.network === "mainnet") || (mode === "paper" && network === "mainnet");
   const operatorV2 = scope?.policyId === "1000x-lab-operator-v2";
 
-  function watchJev(token: number, scopeForJev: string, snapshotForJev: string, analysisId: string | null) {
-    setJevStatus("collecting");
-    void labClient.jev({ scopeId: scopeForJev, snapshotId: snapshotForJev, analysisId }).then((row) => {
-      if (token !== analysis.current) return;
-      const body = row as { collection?: string; reason?: string; analysisId?: string; snapshotId?: string; error?: string };
-      if (body.snapshotId && body.snapshotId !== snapshotForJev) return;
-      if (analysisId && body.analysisId && body.analysisId !== analysisId) return;
-      if (body.collection === "captured") setJevStatus("captured");
-      else if (body.collection === "partially captured") setJevStatus(`partially captured. ${body.reason ?? "some questions were not collected"}`.trim());
-      else setJevStatus(`unavailable. ${body.reason ?? body.error ?? "collection failed"}`.trim());
-    }).catch(() => { if (token === analysis.current) setJevStatus("unavailable. collection failed"); });
-  }
-
   function clearResult() {
     analysis.current += 1;
     setCheck(null);
@@ -120,63 +108,22 @@ export function ThousandXLab() {
     }
     setBusy(true);
     try {
-      const snap = await labClient.snapshot({ scopeId: scope.id, marketId, dex: dex.trim(), coin: coin.trim().toUpperCase() }) as { error?: string; snapshotId?: string; levels?: unknown; assessment?: LabAssessment };
-      if (token !== analysis.current) return;
-      if (snap.error || !snap.snapshotId) {
-        setForm(emptyLabForm());
-        setMessage(snap.error ?? "Snapshot failed.");
-        return;
-      }
-      setSnapshotId(snap.snapshotId);
-      if (scope.policyId === "1000x-lab-operator-v2") {
-        const analyzed = await labClient.analyze({ scopeId: scope.id, snapshotId: snap.snapshotId, coin: coin.trim().toUpperCase() }) as {
-          error?: string; status?: string; analysisState?: string; enrichment?: string; reason?: string; codexInvoked?: boolean; campaignId?: string; proposal?: unknown; check?: LabCheckResult; assessment?: LabAssessment;
-        };
-        if (token !== analysis.current) return;
-        if (analyzed.error) {
-          setMessage(analyzed.error);
-          return;
-        }
-        if (analyzed.analysisState === "ACTIONABLE" && analyzed.proposal) {
-          if (analyzed.enrichment && analyzed.enrichment !== "AVAILABLE") setMessage(`Qualitative analysis unavailable: ${analyzed.reason ?? analyzed.enrichment}.`);
-          const appliedTicket = applyLevelRead({ status: "STRUCTURE", proposal: analyzed.proposal });
-          setForm(appliedTicket.form ?? emptyLabForm());
-          setNotice(appliedTicket.notice);
-          setAssessment(analyzed.assessment ?? null);
-          if (analyzed.campaignId) setCampaignId(analyzed.campaignId);
-          if (analyzed.check?.view) setCheck(analyzed.check);
-          await refresh();
-        } else {
-          setForm(emptyLabForm());
-          setNotice(null);
-          setCheck(null);
-          setAssessment(analyzed.assessment ?? snap.assessment ?? null);
-          if (analyzed.codexInvoked && analyzed.enrichment && analyzed.enrichment !== "AVAILABLE") setMessage(`Qualitative analysis unavailable: ${analyzed.reason ?? analyzed.enrichment}.`);
-        }
-        watchJev(token, scope.id, snap.snapshotId, analyzed.assessment?.analysisId ?? snap.assessment?.analysisId ?? null);
-        return;
-      }
-      if (snap.assessment && snap.assessment.analysisState !== "ACTIONABLE") {
-        const analyzed = await labClient.analyze({ scopeId: scope.id, snapshotId: snap.snapshotId, coin: coin.trim().toUpperCase() }) as {
-          error?: string; assessment?: LabAssessment; enrichment?: string; reason?: string; codexInvoked?: boolean;
-        };
-        if (token !== analysis.current) return;
-        setForm(emptyLabForm());
-        setNotice(null);
-        setCheck(null);
-        setAssessment(analyzed.assessment ?? snap.assessment);
-        if (analyzed.codexInvoked && analyzed.enrichment && analyzed.enrichment !== "AVAILABLE") setMessage(`Qualitative analysis unavailable: ${analyzed.reason ?? analyzed.enrichment}.`);
-        watchJev(token, scope.id, snap.snapshotId, analyzed.assessment?.analysisId ?? snap.assessment.analysisId);
-        return;
-      }
-      const applied = applyLevelRead(snap.levels);
-      if (token !== analysis.current) return;
-      setAssessment(snap.assessment ?? null);
-      setForm(applied.form ?? emptyLabForm());
-      setNotice(applied.notice);
-      watchJev(token, scope.id, snap.snapshotId, snap.assessment?.analysisId ?? null);
+      await runLabAnalyze({
+        isCurrent: () => token === analysis.current,
+        policyId: scope.policyId,
+        scopeId: scope.id,
+        marketId,
+        dex: dex.trim(),
+        coin: coin.trim().toUpperCase(),
+        client: labClient,
+        emptyForm: emptyLabForm,
+        applyStructure: (levels) => applyLevelRead(levels),
+        effects: {
+          setSnapshotId, setAssessment, setMessage, setForm, setNotice, setCheck, setCampaignId, setJevStatus, refresh,
+        },
+      });
     } finally {
-      setBusy(false);
+      if (token === analysis.current) setBusy(false);
     }
   }
 

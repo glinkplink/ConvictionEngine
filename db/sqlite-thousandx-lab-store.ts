@@ -2,7 +2,7 @@ import Database from "better-sqlite3";
 
 import { getSqliteDatabase } from "@/db/sqlite-connection";
 import type {
-  AccountStateRow, CampaignRow, CashflowRow, CheckRow, EventRow, JevAttemptRow, JevCollectionRow, JevObservationRow, LabAssessmentRow, LabStore, MilestoneRow, OiSampleRow, PlanRow, ReceiptRow, ScopeRow, SnapshotRow, ViolationRow,
+  AccountStateRow, CampaignRow, CashflowRow, CheckRow, EventRow, JevAttemptRow, JevCollectionRow, JevObservationLinkRow, JevObservationRow, LabAssessmentRow, LabStore, MilestoneRow, OiSampleRow, PlanRow, ReceiptRow, ScopeRow, SnapshotRow, ViolationRow,
 } from "@/db/thousandx-lab-store";
 
 const SCHEMA = `
@@ -239,6 +239,19 @@ CREATE TABLE IF NOT EXISTS lab1000x_jev_observations (
   collected_at TEXT NOT NULL,
   error TEXT
 );
+CREATE TABLE IF NOT EXISTS lab1000x_jev_links (
+  id TEXT PRIMARY KEY,
+  observation_id TEXT NOT NULL,
+  observation_key TEXT NOT NULL,
+  scope_id TEXT NOT NULL,
+  snapshot_id TEXT NOT NULL,
+  analysis_id TEXT NOT NULL,
+  assessment_id TEXT,
+  campaign_id TEXT,
+  request_hash TEXT,
+  collected_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS lab1000x_jev_link_request ON lab1000x_jev_links(observation_key, scope_id, snapshot_id, analysis_id);
 CREATE TABLE IF NOT EXISTS lab1000x_jev_attempts (
   id TEXT PRIMARY KEY,
   scope_id TEXT NOT NULL,
@@ -272,6 +285,16 @@ export class SqliteThousandXLabStore implements LabStore {
     this.db.exec(SCHEMA);
     const columns = this.db.prepare("PRAGMA table_info(lab1000x_campaigns)").all() as Array<{ name: string }>;
     if (!columns.some((column) => column.name === "applied_net_pnl")) this.db.exec("ALTER TABLE lab1000x_campaigns ADD COLUMN applied_net_pnl REAL");
+    this.db.exec(`INSERT INTO lab1000x_jev_links (id, observation_id, observation_key, scope_id, snapshot_id, analysis_id, assessment_id, campaign_id, request_hash, collected_at)
+      SELECT id, id, observation_key, scope_id, snapshot_id, analysis_id, assessment_id, campaign_id, request_hash, collected_at
+      FROM lab1000x_jev_observations
+      WHERE NOT EXISTS (
+        SELECT 1 FROM lab1000x_jev_links
+        WHERE lab1000x_jev_links.observation_key = lab1000x_jev_observations.observation_key
+          AND lab1000x_jev_links.scope_id = lab1000x_jev_observations.scope_id
+          AND lab1000x_jev_links.snapshot_id = lab1000x_jev_observations.snapshot_id
+          AND lab1000x_jev_links.analysis_id = lab1000x_jev_observations.analysis_id
+      )`);
   }
 
   transaction<T>(fn: () => T): T {
@@ -454,6 +477,10 @@ export class SqliteThousandXLabStore implements LabStore {
     try {
       this.db.prepare(`INSERT INTO lab1000x_jev_observations (id,observation_key,assessment_id,analysis_id,snapshot_id,scope_id,network,market_id,dex,coin,episode_bar_open,market_evidence_hash,request_hash,snapshot_digest,policy_id,policy_digest,schema_version,rubric_version,requested_model,resolved_model,analysis_state,candidate_setup,candidate_side,campaign_id,outcome_json,answers_json,availability_json,collection_status,evidence_as_of,collected_at,error) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(row.id, row.observationKey, row.assessmentId, row.analysisId, row.snapshotId, row.scopeId, row.network, row.marketId, row.dex, row.coin, row.episodeBarOpen, row.marketEvidenceHash, row.requestHash, row.snapshotDigest, row.policyId, row.policyDigest, row.schemaVersion, row.rubricVersion, row.requestedModel, row.resolvedModel, row.analysisState, row.candidateSetup, row.candidateSide, row.campaignId, row.outcomeJson, row.answersJson, row.availabilityJson, row.collectionStatus, row.evidenceAsOf, row.collectedAt, row.error);
+      this.insertObservationLink({
+        id: row.id, observationId: row.id, observationKey: row.observationKey, scopeId: row.scopeId, snapshotId: row.snapshotId,
+        analysisId: row.analysisId, assessmentId: row.assessmentId, campaignId: row.campaignId, requestHash: row.requestHash, collectedAt: row.collectedAt,
+      });
       return { row, inserted: true };
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
@@ -464,8 +491,31 @@ export class SqliteThousandXLabStore implements LabStore {
     }
   }
 
+  insertObservationLink(row: JevObservationLinkRow): { inserted: boolean } {
+    const result = this.db.prepare(`INSERT OR IGNORE INTO lab1000x_jev_links (id,observation_id,observation_key,scope_id,snapshot_id,analysis_id,assessment_id,campaign_id,request_hash,collected_at) VALUES (?,?,?,?,?,?,?,?,?,?)`)
+      .run(row.id, row.observationId, row.observationKey, row.scopeId, row.snapshotId, row.analysisId, row.assessmentId, row.campaignId, row.requestHash, row.collectedAt);
+    return { inserted: Number(result.changes) > 0 };
+  }
+
+  listObservationLinks(scopeId: string): JevObservationLinkRow[] {
+    return this.db.prepare("SELECT * FROM lab1000x_jev_links WHERE scope_id=? ORDER BY collected_at").all(scopeId).map(observationLink);
+  }
+
   listObservations(scopeId: string): JevObservationRow[] {
-    return this.db.prepare("SELECT * FROM lab1000x_jev_observations WHERE scope_id=? ORDER BY collected_at").all(scopeId).map(observationRow);
+    return this.db.prepare(`SELECT o.*, l.scope_id AS link_scope_id, l.snapshot_id AS link_snapshot_id, l.analysis_id AS link_analysis_id, l.assessment_id AS link_assessment_id, l.campaign_id AS link_campaign_id, l.collected_at AS link_collected_at
+      FROM lab1000x_jev_links l JOIN lab1000x_jev_observations o ON o.id = l.observation_id
+      WHERE l.scope_id=? ORDER BY l.collected_at`).all(scopeId).map((row) => {
+      const observation = observationRow(row as Row);
+      return {
+        ...observation,
+        scopeId: String((row as Row).link_scope_id),
+        snapshotId: String((row as Row).link_snapshot_id),
+        analysisId: String((row as Row).link_analysis_id),
+        assessmentId: String((row as Row).link_assessment_id ?? observation.assessmentId),
+        campaignId: str((row as Row).link_campaign_id),
+        collectedAt: String((row as Row).link_collected_at),
+      };
+    });
   }
 
   insertAttempt(row: JevAttemptRow): void {
@@ -538,6 +588,14 @@ function observationRow(row: Row): JevObservationRow {
     rubricVersion: String(row.rubric_version), requestedModel: String(row.requested_model), resolvedModel: str(row.resolved_model), analysisState: String(row.analysis_state),
     candidateSetup: str(row.candidate_setup), candidateSide: str(row.candidate_side), campaignId: str(row.campaign_id), outcomeJson: str(row.outcome_json),
     answersJson: String(row.answers_json), availabilityJson: String(row.availability_json), collectionStatus: String(row.collection_status), evidenceAsOf: str(row.evidence_as_of), collectedAt: String(row.collected_at), error: str(row.error),
+  };
+}
+
+function observationLink(row: Row): JevObservationLinkRow {
+  return {
+    id: String(row.id), observationId: String(row.observation_id), observationKey: String(row.observation_key), scopeId: String(row.scope_id),
+    snapshotId: String(row.snapshot_id), analysisId: String(row.analysis_id), assessmentId: str(row.assessment_id), campaignId: str(row.campaign_id),
+    requestHash: str(row.request_hash), collectedAt: String(row.collected_at),
   };
 }
 

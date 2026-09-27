@@ -40,11 +40,14 @@ test("Lab labels distinguish paper, manual tickets, and native SQLite", () => {
   assert.match(result, /Not used in this result/);
   assert.match(result, /separateGates/);
   assert.match(result, /revalidation/);
-  assert.match(lab, /collecting/);
-  assert.match(lab, /partially captured/);
   assert.match(lab, /analysisOwnsPlan/);
+  const session = fs.readFileSync(new URL("../lib/thousandx-lab/analyze-session.ts", import.meta.url), "utf8");
+  assert.match(session, /analysisState === "ACTIONABLE"/);
+  assert.match(session, /setJevStatus\("collecting"\)/);
+  assert.match(session, /partially captured/);
+  assert.equal(session.includes("NO STRUCTURE"), false);
   const analyzeFn = lab.slice(lab.indexOf("async function analyze"), lab.indexOf("async function validate"));
-  assert.match(analyzeFn, /analysisState === "ACTIONABLE"/);
+  assert.match(analyzeFn, /runLabAnalyze/);
   assert.equal(analyzeFn.includes("NO STRUCTURE"), false);
   assert.equal(result.includes("Eligible hypothetical"), false);
   const editor = fs.readFileSync(new URL("../components/thousandx-lab/PlanEditor.tsx", import.meta.url), "utf8");

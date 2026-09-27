@@ -11,7 +11,7 @@ import { LAB_MACRO_VETO_REASON, labMacroPermission, type LabMacroFact, type LabM
 import { cashPosition, equityAfterCashflow, type CashflowKind } from "@/engine/thousandx-lab/milestones";
 import { cancellationReasons, predicatesFor } from "@/engine/thousandx-lab/cancellations";
 import { assessLabMarket, narrativeEnvelope, type AssessmentEvidence, type LabAssessment } from "@/engine/thousandx-lab/assessment";
-import { applyQualitative, operatorEnvelope, verifyModelOutput, verifyNarrative } from "@/engine/thousandx-lab/echo";
+import { operatorEnvelope, verifyModelOutput, verifyNarrative } from "@/engine/thousandx-lab/echo";
 import { bindPlanFacts, measurePlanGeometry, planFactsIntact, type PlanFacts, type PlanGeometry } from "@/engine/thousandx-lab/facts";
 import { LAB_POLICY, LAB_POLICY_ID, LAB_POLICY_V2_ID, LAB_STANDARD_PERPS_ONLY, LAB_THEME_CLASSIFICATION_INCOMPLETE, LIVE_ARM_BLOCK_MESSAGE, policyDigestFor } from "@/engine/thousandx-lab/policy";
 import { assess, refreshBlockers, type Assessment, type OpenRisk } from "@/engine/thousandx-lab/risk";
@@ -157,24 +157,53 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     return { network: scope.network, marketId: snapshot.marketId, dex: snapshot.dex, coin: snapshot.coin, displaySymbol: snapshot.displaySymbol, evidenceAsOf: snapshot.asOf };
   }
 
-  function rememberAssessment(scope: ScopeRow, snapshot: SnapshotRow, payload: LabSnapshotPayload, assessment: LabAssessment) {
-    return store.upsertAssessment({
-      id: randomUUID(),
-      analysisId: assessment.analysisId,
-      scopeId: scope.id,
-      snapshotId: snapshot.id,
-      network: snapshot.network,
-      marketId: snapshot.marketId,
-      dex: snapshot.dex,
-      coin: snapshot.coin,
-      analysisState: assessment.analysisState,
-      episodeBarOpen: assessment.identity.completed4hOpen,
-      marketEvidenceHash: marketEvidenceHash(assessment, payload.candles4h),
-      assessmentJson: canonicalJson(assessment),
-      policyId: scope.policyId,
-      schemaVersion: assessment.schemaVersion,
-      createdAt: stamp(),
-    });
+  function rememberAssessment(scope: ScopeRow, snapshot: SnapshotRow, payload: LabSnapshotPayload, assessment: LabAssessment): { row: ReturnType<LabStore["upsertAssessment"]> | null; error: string | null } {
+    try {
+      return {
+        row: store.upsertAssessment({
+          id: randomUUID(),
+          analysisId: assessment.analysisId,
+          scopeId: scope.id,
+          snapshotId: snapshot.id,
+          network: snapshot.network,
+          marketId: snapshot.marketId,
+          dex: snapshot.dex,
+          coin: snapshot.coin,
+          analysisState: assessment.analysisState,
+          episodeBarOpen: assessment.identity.completed4hOpen,
+          marketEvidenceHash: marketEvidenceHash(assessment, payload.candles4h),
+          assessmentJson: canonicalJson(assessment),
+          policyId: scope.policyId,
+          schemaVersion: assessment.schemaVersion,
+          createdAt: stamp(),
+        }),
+        error: null,
+      };
+    } catch (error) {
+      return { row: null, error: error instanceof Error ? error.message : "assessment was not stored" };
+    }
+  }
+
+  function recordAttempt(row: Parameters<LabStore["insertAttempt"]>[0]): boolean {
+    try {
+      store.insertAttempt(row);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function campaignForSnapshot(scopeId: string, snapshotId: string): string | null {
+    const events = store.listEvents(scopeId).filter((row) => row.kind === "PLAN_FACTS" && row.campaignId);
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      try {
+        const parsed = JSON.parse(events[index].payloadJson) as { facts?: { snapshotId?: string } };
+        if (parsed.facts?.snapshotId === snapshotId) return events[index].campaignId;
+      } catch {
+        continue;
+      }
+    }
+    return null;
   }
 
   function evidenceTime(snapshot: SnapshotRow): Date {
@@ -441,7 +470,13 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     const verified = verifyModelOutput(envelope, result.output);
     if (!verified.ok) return { proposal: deterministic, status: "REJECTED" as const, reason: verified.code, model: null, reasoningEffort: null, contextualNotes: null };
     return {
-      proposal: { ...applyQualitative(deterministic, verified.qualitative), model_if_known: result.model },
+      proposal: {
+        ...deterministic,
+        evidence_for: verified.qualitative.evidence_for,
+        evidence_against: verified.qualitative.evidence_against,
+        unknowns: verified.qualitative.unknowns.length ? verified.qualitative.unknowns : deterministic.unknowns,
+        model_if_known: result.model,
+      },
       status: "AVAILABLE" as const,
       reason: null,
       model: result.model,
@@ -572,9 +607,9 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         }
       });
       const levels = scope.policyId === LAB_POLICY_V2_ID ? buildOperatorSkeleton(payload, current) : readLabLevels(payload, current);
-      const assessment = assessLabMarket(payload, current, { network: scope.network, marketId, dex, coin, displaySymbol: labDisplaySymbol(coin), evidenceAsOf: row.asOf });
-      rememberAssessment(scope, row, payload, assessment);
-      return { snapshotId: row.id, asOf: row.asOf, accountAsOf: row.accountAsOf, digest: row.digest, readErrors: payload.readErrors, oiStalled: payload.oiStalled, regime: payload.regime, equitySource: payload.equitySource, network: scope.network, paper: scope.mode === "paper", requests: facts.requests, levels, assessment };
+      const assessment = assessLabMarket(payload, current, { network: scope.network, marketId, dex, coin, displaySymbol: labDisplaySymbol(coin), evidenceAsOf: row.asOf }, { scopeId: scope.id, snapshotId: row.id });
+      const remembered = rememberAssessment(scope, row, payload, assessment);
+      return { snapshotId: row.id, asOf: row.asOf, accountAsOf: row.accountAsOf, digest: row.digest, readErrors: payload.readErrors, oiStalled: payload.oiStalled, regime: payload.regime, equitySource: payload.equitySource, network: scope.network, paper: scope.mode === "paper", requests: facts.requests, levels, assessment, researchPersistence: remembered.error ? "unavailable" as const : "stored" as const, researchReason: remembered.error };
     },
 
     createPlan(input: unknown) {
@@ -969,7 +1004,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       const snapshot = store.getSnapshot(snapshotId);
       if (!snapshot || snapshot.scopeId !== scope.id) throw new LabServiceError("snapshot is missing", 404, "not_found");
       const payload = loadPayload(snapshot);
-      const assessment = assessLabMarket(payload, evidenceTime(snapshot), assessmentEvidence(scope, snapshot));
+      const assessment = assessLabMarket(payload, evidenceTime(snapshot), assessmentEvidence(scope, snapshot), { scopeId: scope.id, snapshotId: snapshot.id });
       if (typeof body.analysisId === "string" && body.analysisId !== assessment.analysisId) {
         throw new LabServiceError("analysis identity does not match the snapshot", 409, "identity");
       }
@@ -977,53 +1012,73 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       const view = (collection: "captured" | "partially captured" | "unavailable", reason: string | null) => ({
         collection, reason, analysisId: assessment.analysisId, snapshotId: snapshot.id, influencedDecision: false as const,
       });
+      const noteAttempt = (status: string, requestHash: string | null, error: string | null) => {
+        const recorded = recordAttempt({ id: randomUUID(), scopeId: scope.id, snapshotId: snapshot.id, analysisId: assessment.analysisId, status, requestHash, error, collectedAt: stamp() });
+        return recorded ? error : `${error ?? "collection failed"}. The attempt was not recorded.`;
+      };
+      if (!stored.row) return view("unavailable", noteAttempt("FAILED", null, stored.error));
       if (assessment.analysisState === "INSUFFICIENT") {
-        store.insertAttempt({ id: randomUUID(), scopeId: scope.id, snapshotId: snapshot.id, analysisId: assessment.analysisId, status: "INSUFFICIENT", requestHash: null, error: assessment.dataFailure, collectedAt: stamp() });
-        return view("unavailable", assessment.dataFailure ?? assessment.headline);
+        return view("unavailable", noteAttempt("INSUFFICIENT", null, assessment.dataFailure ?? assessment.headline));
       }
       const projected = projectJevEvidence(assessment);
       const evidenceHash = marketEvidenceHash(assessment, payload.candles4h);
       const apiKey = deps.jevApiKey !== undefined ? deps.jevApiKey : process.env.TYPESAFE_API_KEY?.trim() || null;
       const collected = await collectJev({ apiKey, state: projected.state, questions: projected.questions, availability: projected.availability, timeoutMs: jevTimeoutMs, fetchImpl: deps.jevFetch });
       if (collected.status !== "COMPLETE" && collected.status !== "PARTIAL") {
-        store.insertAttempt({ id: randomUUID(), scopeId: scope.id, snapshotId: snapshot.id, analysisId: assessment.analysisId, status: collected.status, requestHash: collected.requestHash, error: collected.error, collectedAt: stamp() });
-        return view("unavailable", collected.error);
+        return view("unavailable", noteAttempt(collected.status, collected.requestHash, collected.error));
       }
       const candidate = assessment.closestSetup === "A" ? assessment.setupA : assessment.closestSetup === "B" ? assessment.setupB : null;
-      const campaign = store.listCampaigns(scope.id).filter((item) => item.marketId === snapshot.marketId).at(-1) ?? null;
-      store.insertObservation({
-        id: randomUUID(),
-        observationKey: observationKey({ marketEvidenceHash: evidenceHash, answers: collected.answers, questionIds: Object.keys(projected.questions) }),
-        assessmentId: stored.id,
-        analysisId: assessment.analysisId,
-        snapshotId: snapshot.id,
-        scopeId: scope.id,
-        network: snapshot.network,
-        marketId: snapshot.marketId,
-        dex: snapshot.dex,
-        coin: snapshot.coin,
-        episodeBarOpen: assessment.identity.completed4hOpen,
-        marketEvidenceHash: evidenceHash,
-        requestHash: collected.requestHash,
-        snapshotDigest: snapshot.digest,
-        policyId: scope.policyId,
-        policyDigest: scope.policyDigest,
-        schemaVersion: assessment.schemaVersion,
-        rubricVersion: JEV_RUBRIC_VERSION,
-        requestedModel: collected.requestedModel,
-        resolvedModel: collected.resolvedModel,
-        analysisState: assessment.analysisState,
-        candidateSetup: candidate?.setup ?? null,
-        candidateSide: assessment.side,
-        campaignId: campaign?.id ?? null,
-        outcomeJson: null,
-        answersJson: canonicalJson(collected.answers),
-        availabilityJson: canonicalJson(collected.availability),
-        collectionStatus: collected.status,
-        evidenceAsOf: snapshot.asOf,
-        collectedAt: stamp(),
-        error: collected.error,
+      const campaignId = campaignForSnapshot(scope.id, snapshot.id);
+      const key = observationKey({
+        marketEvidenceHash: evidenceHash, answers: collected.answers, questionIds: Object.keys(projected.questions),
+        resolvedModel: collected.resolvedModel, policyId: scope.policyId, schemaVersion: assessment.schemaVersion,
       });
+      let saved: ReturnType<LabStore["insertObservation"]>;
+      try {
+        saved = store.insertObservation({
+          id: randomUUID(),
+          observationKey: key,
+          assessmentId: stored.row.id,
+          analysisId: assessment.analysisId,
+          snapshotId: snapshot.id,
+          scopeId: scope.id,
+          network: snapshot.network,
+          marketId: snapshot.marketId,
+          dex: snapshot.dex,
+          coin: snapshot.coin,
+          episodeBarOpen: assessment.identity.completed4hOpen,
+          marketEvidenceHash: evidenceHash,
+          requestHash: collected.requestHash,
+          snapshotDigest: snapshot.digest,
+          policyId: scope.policyId,
+          policyDigest: scope.policyDigest,
+          schemaVersion: assessment.schemaVersion,
+          rubricVersion: JEV_RUBRIC_VERSION,
+          requestedModel: collected.requestedModel,
+          resolvedModel: collected.resolvedModel,
+          analysisState: assessment.analysisState,
+          candidateSetup: candidate?.setup ?? null,
+          candidateSide: assessment.side,
+          campaignId,
+          outcomeJson: null,
+          answersJson: canonicalJson(collected.answers),
+          availabilityJson: canonicalJson(collected.availability),
+          collectionStatus: collected.status,
+          evidenceAsOf: snapshot.asOf,
+          collectedAt: stamp(),
+          error: collected.error,
+        });
+      } catch (error) {
+        return view("unavailable", noteAttempt("FAILED", collected.requestHash, error instanceof Error ? error.message : "observation was not stored"));
+      }
+      try {
+        store.insertObservationLink({
+          id: randomUUID(), observationId: saved.row.id, observationKey: saved.row.observationKey, scopeId: scope.id, snapshotId: snapshot.id,
+          analysisId: assessment.analysisId, assessmentId: stored.row.id, campaignId, requestHash: collected.requestHash, collectedAt: stamp(),
+        });
+      } catch (error) {
+        return view("unavailable", noteAttempt("FAILED", collected.requestHash, error instanceof Error ? error.message : "observation link was not stored"));
+      }
       return view(collected.status === "COMPLETE" ? "captured" : "partially captured", collected.error);
     },
 
@@ -1044,6 +1099,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         futureEvaluation: JEV_FUTURE_EVALUATION,
         assessments,
         observations,
+        links: store.listObservationLinks(scopeId),
         attempts: store.listAttempts(scopeId),
       };
     },
@@ -1059,10 +1115,11 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       if (payload.network !== scope.network || payload.marketId !== snapshot.marketId || payload.coin !== snapshot.coin) {
         throw new LabServiceError("snapshot identity does not match the scope and market", 409, "identity");
       }
-      const assessed = assessLabMarket(payload, evidenceTime(snapshot), assessmentEvidence(scope, snapshot));
-      rememberAssessment(scope, snapshot, payload, assessed);
+      const assessed = assessLabMarket(payload, evidenceTime(snapshot), assessmentEvidence(scope, snapshot), { scopeId: scope.id, snapshotId: snapshot.id });
+      const remembered = rememberAssessment(scope, snapshot, payload, assessed);
+      const researchPersistence = remembered.error ? "unavailable" as const : "stored" as const;
       if (assessed.analysisState === "INSUFFICIENT") {
-        return { status: "INSUFFICIENT", analysisState: assessed.analysisState, assessment: assessed, saved: false, codexInvoked: false };
+        return { status: "INSUFFICIENT", analysisState: assessed.analysisState, assessment: assessed, saved: false, codexInvoked: false, researchPersistence, researchReason: remembered.error };
       }
       if (assessed.analysisState === "ACTIONABLE" && scope.policyId !== LAB_POLICY_V2_ID) {
         throw new LabServiceError("operator analysis requires 1000x-lab-operator-v2");
@@ -1070,7 +1127,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       const skeleton = buildOperatorSkeleton(payload, evidenceTime(snapshot));
       if (assessed.analysisState !== "ACTIONABLE" || skeleton.status !== "STRUCTURE") {
         if (assessed.analysisState === "ACTIONABLE") {
-          return { status: "NO_SETUP", analysisState: "NO_SETUP" as const, assessment: { ...assessed, analysisState: "NO_SETUP" as const, headline: "No qualifying 1000x setup. No action required." }, saved: false, codexInvoked: false };
+          return { status: "NO_SETUP", analysisState: "NO_SETUP" as const, assessment: { ...assessed, analysisState: "NO_SETUP" as const, headline: "No qualifying 1000x setup. No action required." }, saved: false, codexInvoked: false, researchPersistence, researchReason: remembered.error };
         }
         const narrated = await narrateAssessment(assessed);
         return {
@@ -1081,6 +1138,8 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
           reason: narrated.reason,
           saved: false,
           codexInvoked: narrated.invoked,
+          researchPersistence,
+          researchReason: remembered.error,
         };
       }
       const binding = analysisBinding(scope.id, snapshot.marketId);
@@ -1109,9 +1168,9 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         });
         return { status: "SAVED" as const, saved: true as const, campaignId: saved.campaignId, planId: saved.planId, enrichment: enriched.status, reason: enriched.reason };
       });
-      if (persisted.status === "LATE") return persisted;
+      if (persisted.status === "LATE") return { ...persisted, researchPersistence, researchReason: remembered.error };
       const checked = service.check(persisted.campaignId, { snapshotId: snapshot.id });
-      return { ...persisted, analysisState: "ACTIONABLE" as const, assessment: assessed, proposal: enriched.proposal, check: checked };
+      return { ...persisted, analysisState: "ACTIONABLE" as const, assessment: assessed, proposal: enriched.proposal, check: checked, researchPersistence, researchReason: remembered.error };
     },
 
     handoff(campaignId: string) {

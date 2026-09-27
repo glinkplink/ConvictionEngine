@@ -430,7 +430,8 @@ test("JEV collection cannot change a deterministic check", async () => {
   const before = service.check(plan.campaignId, { snapshotId: snap.snapshotId });
   const collected = await service.collectShadow({ scopeId: scope.scope.id, snapshotId: snap.snapshotId });
   const after = service.check(plan.campaignId, { snapshotId: snap.snapshotId });
-  assert.equal(collected.collection, "captured");
+  assert.equal(collected.collection, "partially captured");
+  assert.match(collected.reason ?? "", /missing evidence: positioning_quality/);
   assert.equal(collected.influencedDecision, false);
   assert.deepEqual(core(before), core(after));
   assert.equal(calls, 1);
@@ -441,7 +442,7 @@ test("JEV collection cannot change a deterministic check", async () => {
   assert.equal(observation?.answersJson.includes("accountAddress"), false);
   assert.equal(observation?.outcomeJson, null);
   const again = await service.collectShadow({ scopeId: scope.scope.id, snapshotId: snap.snapshotId });
-  assert.equal(again.collection, "captured");
+  assert.equal(again.collection, "partially captured");
   assert.equal(store.listObservations(scope.scope.id).length, 1);
   const failing = createLabService(store, { now: () => NOW, reader: async () => facts(), jevApiKey: "test-key", jevFetch: async () => Response.json({ error: "no" }, { status: 500 }) });
   const failed = await failing.collectShadow({ scopeId: scope.scope.id, snapshotId: snap.snapshotId });
@@ -467,7 +468,7 @@ test("JEV collection cannot change a deterministic check", async () => {
   assert.equal(missing.collection, "unavailable");
   assert.equal(configuredCalls, 0);
   const retried = await service.collectShadow({ scopeId: scope.scope.id, snapshotId: snap.snapshotId });
-  assert.equal(retried.collection, "captured");
+  assert.equal(retried.collection, "partially captured");
   assert.equal(store.listAttempts(scope.scope.id).some((attempt) => attempt.status === "NOT CONFIGURED"), true);
   const account = "0x1111111111111111111111111111111111111111";
   let liveCalls = 0;
@@ -495,7 +496,7 @@ test("JEV collection cannot change a deterministic check", async () => {
   const liveSnap = await live.takeSnapshot({ scopeId: liveScope.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
   const disagreed = await live.collectShadow({ scopeId: liveScope.scope.id, snapshotId: liveSnap.snapshotId });
   assert.equal(liveCalls, 1);
-  assert.equal(disagreed.collection, "captured");
+  assert.equal(disagreed.collection, "partially captured");
   assert.equal(disagreed.influencedDecision, false);
   assert.deepEqual(core(service.check(plan.campaignId, { snapshotId: snap.snapshotId })), core(before));
   const research = service.research(liveScope.scope.id);
@@ -702,21 +703,12 @@ function riskShape(check: { allowed?: boolean; reasons?: string[]; assessment?: 
   };
 }
 
-function echoOutput(promptContext: string, thesis: string) {
+function echoOutput(promptContext: string) {
   const parsed = JSON.parse(promptContext) as { envelope: Record<string, unknown> };
   return {
     ok: true as const,
     output: {
-      qualitative: {
-        thesis,
-        strongest_bear_case: "A different bear case.",
-        positioning_assessment: "A different positioning note.",
-        evidence_for: ["model evidence"],
-        evidence_against: ["model doubt"],
-        unknowns: ["model unknown"],
-        factual_invalidation: "A different invalidation sentence.",
-        contextual_notes: "model notes",
-      },
+      qualitative: { claims: ["reference"], explanation: "This remains a note." },
       immutable_confirmation: parsed.envelope,
     },
     model: "gpt-test",
@@ -732,7 +724,7 @@ test("successful enrichment keeps the skeleton and can be checked and armed", as
     now: () => NOW,
     reader: async () => facts(),
     codexEnabled: true,
-    codexRun: async (input) => echoOutput(input.promptContext, "Model thesis that must not change risk."),
+    codexRun: async (input) => echoOutput(input.promptContext),
   });
   const scope = service.createScope({ mode: "paper", network: "testnet" });
   const snap = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
@@ -740,8 +732,11 @@ test("successful enrichment keeps the skeleton and can be checked and armed", as
   const saved = await service.analyze({ scopeId: scope.scope.id, snapshotId: snap.snapshotId, coin: "ETH" });
   assert.equal(saved.status, "SAVED");
   assert.equal(saved.enrichment, "AVAILABLE");
-  assert.equal(saved.proposal?.thesis, "Model thesis that must not change risk.");
-  assert.notEqual(saved.proposal?.thesis, skeleton.thesis);
+  assert.equal(saved.proposal?.thesis, skeleton.thesis);
+  assert.equal(saved.proposal?.strongest_bear_case, skeleton.strongest_bear_case);
+  assert.equal(saved.proposal?.factual_invalidation, skeleton.factual_invalidation);
+  assert.equal(saved.proposal?.positioning_assessment, skeleton.positioning_assessment);
+  assert.match(saved.proposal?.evidence_for.join(" ") ?? "", /Reference is /);
   assert.equal(saved.proposal?.structural_stop, skeleton.structural_stop);
   assert.equal(saved.proposal?.expiry, skeleton.expiry);
   assert.deepEqual(saved.proposal?.targets, skeleton.targets);
@@ -772,7 +767,7 @@ test("disabled, unavailable, timeout, and rejected enrichment keep the determini
     { name: "timeout", enabled: true, run: async () => ({ ok: false as const, status: "TIMEOUT" as const, reason: "Codex timed out" }) },
     { name: "rejected", enabled: true, run: async (input: { promptContext: string }) => {
       const parsed = JSON.parse(input.promptContext) as { envelope: { structuralStop?: number } };
-      const broken = echoOutput(input.promptContext, "Rejected thesis.");
+      const broken = echoOutput(input.promptContext);
       return { ...broken, output: { ...broken.output, immutable_confirmation: { ...parsed.envelope, structuralStop: (parsed.envelope.structuralStop ?? 0) + 1 } } };
     } },
   ];
@@ -825,7 +820,7 @@ test("enrichment cannot seal facts from a later snapshot", async () => {
     codexRun: async (input) => {
       entered();
       await opened;
-      return echoOutput(input.promptContext, "Late model thesis.");
+      return echoOutput(input.promptContext);
     },
   });
   const scope = service.createScope({ mode: "paper", network: "testnet" });
@@ -866,7 +861,7 @@ test("late enrichment after ARM or revision does not open another campaign", asy
     codexRun: async (input) => {
       entered();
       await opened;
-      return echoOutput(input.promptContext, "Too late to replace the armed thesis.");
+      return echoOutput(input.promptContext);
     },
   });
   const pending = slow.analyze({ scopeId: scope.scope.id, snapshotId: snap.snapshotId, coin: "ETH" });
@@ -900,7 +895,7 @@ test("late enrichment after ARM or revision does not open another campaign", asy
     codexRun: async (input) => {
       reviseEntered();
       await reviseOpened;
-      return echoOutput(input.promptContext, "Too late to replace the revision.");
+      return echoOutput(input.promptContext);
     },
   });
   const revising = reviser.analyze({ scopeId: revisedScope.scope.id, snapshotId: revisedSnap.snapshotId, coin: "ETH" });
@@ -1075,14 +1070,10 @@ test("developing and no-setup analysis explain the market without saving a plan"
         ok: true as const,
         output: {
           narrative: {
-            market_structure: "Model structure that must not authorize a trade.",
-            why_incomplete: "Model explanation.",
             closest_setup: parsed.envelope.closestSetup,
-            evidence_for_continuation: ["model for"],
-            evidence_against_continuation: ["model against"],
-            positioning: "Model positioning.",
             next_deterministic_event: parsed.envelope.nextTrigger,
-            unknowns: ["model unknown"],
+            claims: ["daily_regime"],
+            explanation: "This remains incomplete.",
           },
           immutable_confirmation: parsed.envelope,
         },
@@ -1100,7 +1091,7 @@ test("developing and no-setup analysis explain the market without saving a plan"
   assert.equal(explained.analysisState, snap.assessment.analysisState);
   assert.match(explained.assessment?.headline ?? "", /No trade yet\.|No qualifying 1000x setup\./);
   assert.equal(explained.assessment?.narrative.source, "codex");
-  assert.equal(explained.assessment?.narrative.market_structure, "Model structure that must not authorize a trade.");
+  assert.equal(explained.assessment?.narrative.market_structure, "Daily regime is bull. This remains incomplete.");
   assert.equal(explained.codexInvoked, true);
   assert.equal(calls, 1);
   assert.equal(store.listCampaigns(scope.scope.id).length, 0);
@@ -1151,6 +1142,133 @@ test("developing and no-setup analysis explain the market without saving a plan"
   assert.equal(rejected.assessment?.narrative.source, "deterministic");
   assert.notEqual(rejected.assessment?.analysisState, "ACTIONABLE");
   assert.equal(store.listCampaigns(scope.scope.id).length, 0);
+  db.close();
+});
+
+function jevAnswers(body: string, model: string, winner = 0) {
+  const parsed = JSON.parse(body) as { questions?: Record<string, { criteria?: Record<string, string> }> };
+  const answers: Record<string, unknown> = {};
+  for (const [id, question] of Object.entries(parsed.questions ?? {})) {
+    const labels = Object.keys(question.criteria ?? {});
+    const choice = labels[Math.min(winner, Math.max(labels.length - 1, 0))] ?? "NO";
+    answers[id] = { type: "choice", choice, probabilities: Object.fromEntries(labels.map((label) => [label, label === choice ? 1 : 0])), confidence: 0.8 };
+  }
+  return Response.json({ model, answers, usage: { input_tokens: 1, output_tokens: 1 } });
+}
+
+function developingFacts(): LabMarketFacts {
+  const base = facts();
+  const candles4h = base.candles4h.map((bar, index) => index === base.candles4h.length - 1 ? { ...bar, close: 96, high: 98 } : bar);
+  return { ...base, mark: 96, candles4h };
+}
+
+test("research persistence failures keep the deterministic assessment and do not invent an attempt", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-persist-"));
+  const db = new Database(path.join(dir, "lab.sqlite"));
+  const store = openSqliteLabStore(db);
+  let failAssessment = true;
+  let failAttempt = false;
+  const proxied = new Proxy(store, {
+    get(target, prop, receiver) {
+      if (prop === "upsertAssessment") return (row: Parameters<typeof target.upsertAssessment>[0]) => {
+        if (failAssessment) throw new Error("assessment store down");
+        return target.upsertAssessment(row);
+      };
+      if (prop === "insertAttempt") return (row: Parameters<typeof target.insertAttempt>[0]) => {
+        if (failAttempt) throw new Error("attempt store down");
+        return target.insertAttempt(row);
+      };
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const service = createLabService(proxied, { now: () => NOW, reader: async () => facts() });
+  const scope = service.createScope({ mode: "paper", network: "testnet" });
+  const snap = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
+  assert.equal(snap.assessment.analysisState, "ACTIONABLE");
+  assert.equal(snap.researchPersistence, "unavailable");
+  assert.match(snap.researchReason ?? "", /assessment store down/);
+  assert.equal(store.listAssessments(scope.scope.id).length, 0);
+  const saved = await service.analyze({ scopeId: scope.scope.id, snapshotId: snap.snapshotId, coin: "ETH" });
+  assert.equal(saved.status, "SAVED");
+  assert.equal(saved.assessment?.analysisState, "ACTIONABLE");
+  assert.equal(saved.researchPersistence, "unavailable");
+  assert.equal(store.listCampaigns(scope.scope.id).length, 1);
+  const shadowed = await service.collectShadow({ scopeId: scope.scope.id, snapshotId: snap.snapshotId, analysisId: saved.assessment?.analysisId });
+  assert.equal(shadowed.collection, "unavailable");
+  assert.match(shadowed.reason ?? "", /assessment store down/);
+  assert.equal(store.listAttempts(scope.scope.id).length, 1);
+  failAttempt = true;
+  const unrecorded = await service.collectShadow({ scopeId: scope.scope.id, snapshotId: snap.snapshotId, analysisId: saved.assessment?.analysisId });
+  assert.match(unrecorded.reason ?? "", /The attempt was not recorded/);
+  assert.equal(store.listAttempts(scope.scope.id).length, 1);
+  db.close();
+});
+
+test("the same evidence is shared, and an older campaign does not attach to a new snapshot", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-links-"));
+  const db = new Database(path.join(dir, "lab.sqlite"));
+  const store = openSqliteLabStore(db);
+  let model = "jev-1.13.0";
+  let winner = 0;
+  let mode: "actionable" | "developing" = "actionable";
+  const service = createLabService(store, {
+    now: () => NOW,
+    reader: async () => mode === "actionable" ? facts() : developingFacts(),
+    codexEnabled: false,
+    jevApiKey: "test-key",
+    jevFetch: async (_url, init) => jevAnswers(String(init?.body ?? ""), model, winner),
+  });
+  const first = service.createScope({ mode: "paper", network: "testnet" });
+  const second = service.createScope({ mode: "paper", network: "testnet" });
+  const left = await service.takeSnapshot({ scopeId: first.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
+  const right = await service.takeSnapshot({ scopeId: second.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
+  assert.notEqual(left.assessment.analysisId, right.assessment.analysisId);
+  await service.collectShadow({ scopeId: first.scope.id, snapshotId: left.snapshotId, analysisId: left.assessment.analysisId });
+  await service.collectShadow({ scopeId: second.scope.id, snapshotId: right.snapshotId, analysisId: right.assessment.analysisId });
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM lab1000x_jev_observations").get() as { n: number }).n, 1);
+  assert.equal(service.research(first.scope.id).observations.length, 1);
+  assert.equal(service.research(second.scope.id).observations.length, 1);
+  assert.equal(service.research(first.scope.id).links.length, 1);
+  assert.equal(service.research(second.scope.id).links.length, 1);
+  model = "jev-9.9.0";
+  await service.collectShadow({ scopeId: first.scope.id, snapshotId: left.snapshotId, analysisId: left.assessment.analysisId });
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM lab1000x_jev_observations").get() as { n: number }).n, 2);
+  const armed = await service.analyze({ scopeId: first.scope.id, snapshotId: left.snapshotId, coin: "ETH" });
+  assert.equal(armed.status, "SAVED");
+  const proposal = store.latestPlan(armed.campaignId ?? "")?.proposalJson;
+  const checked = riskShape(service.check(armed.campaignId ?? "", { snapshotId: left.snapshotId }));
+  mode = "developing";
+  const later = await service.takeSnapshot({ scopeId: first.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
+  const explained = await service.analyze({ scopeId: first.scope.id, snapshotId: later.snapshotId, coin: "ETH" });
+  assert.notEqual(explained.analysisState, "ACTIONABLE");
+  assert.equal(explained.saved, false);
+  assert.equal(store.listCampaigns(first.scope.id).length, 1);
+  const linked = await service.collectShadow({ scopeId: first.scope.id, snapshotId: later.snapshotId, analysisId: explained.assessment?.analysisId });
+  assert.notEqual(linked.collection, "unavailable");
+  const laterLink = store.listObservationLinks(first.scope.id).find((row) => row.snapshotId === later.snapshotId);
+  assert.equal(laterLink?.campaignId, null);
+  assert.equal(service.check(armed.campaignId ?? "", { snapshotId: left.snapshotId }).allowed, true);
+  for (const next of [{ model: "jev-1.13.0", winner: 0 }, { model: "jev-1.13.0", winner: 1 }]) {
+    model = next.model;
+    winner = next.winner;
+    await service.collectShadow({ scopeId: first.scope.id, snapshotId: left.snapshotId, analysisId: left.assessment.analysisId });
+    assert.equal(store.latestPlan(armed.campaignId ?? "")?.proposalJson, proposal);
+    assert.deepEqual(riskShape(service.check(armed.campaignId ?? "", { snapshotId: left.snapshotId })), checked);
+  }
+  const failing = createLabService(store, { now: () => NOW, reader: async () => facts(), jevApiKey: "test-key", jevFetch: async () => Response.json({ error: "no" }, { status: 500 }) });
+  const failed = await failing.collectShadow({ scopeId: first.scope.id, snapshotId: left.snapshotId, analysisId: left.assessment.analysisId });
+  assert.equal(failed.collection, "unavailable");
+  assert.equal(store.latestPlan(armed.campaignId ?? "")?.proposalJson, proposal);
+  const timingOut = createLabService(store, { now: () => NOW, reader: async () => facts(), jevApiKey: "test-key", jevFetch: async () => { throw new DOMException("aborted", "AbortError"); } });
+  const timed = await timingOut.collectShadow({ scopeId: first.scope.id, snapshotId: left.snapshotId, analysisId: left.assessment.analysisId });
+  assert.equal(timed.collection, "unavailable");
+  assert.match(timed.reason ?? "", /timed out/);
+  assert.deepEqual(riskShape(service.check(armed.campaignId ?? "", { snapshotId: left.snapshotId })), checked);
+  const absent = createLabService(store, { now: () => NOW, reader: async () => facts(), jevApiKey: null });
+  const missing = await absent.collectShadow({ scopeId: first.scope.id, snapshotId: left.snapshotId, analysisId: left.assessment.analysisId });
+  assert.equal(missing.collection, "unavailable");
+  assert.equal(store.latestPlan(armed.campaignId ?? "")?.proposalJson, proposal);
   db.close();
 });
 

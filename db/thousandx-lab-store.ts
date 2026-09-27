@@ -202,6 +202,19 @@ export type JevObservationRow = {
   error: string | null;
 };
 
+export type JevObservationLinkRow = {
+  id: string;
+  observationId: string;
+  observationKey: string;
+  scopeId: string;
+  snapshotId: string;
+  analysisId: string;
+  assessmentId: string | null;
+  campaignId: string | null;
+  requestHash: string | null;
+  collectedAt: string;
+};
+
 export type JevAttemptRow = {
   id: string;
   scopeId: string;
@@ -255,6 +268,8 @@ export interface LabStore {
   listAssessments(scopeId: string): LabAssessmentRow[];
   getAssessmentByAnalysisId(analysisId: string): LabAssessmentRow | null;
   insertObservation(row: JevObservationRow): { row: JevObservationRow; inserted: boolean };
+  insertObservationLink(row: JevObservationLinkRow): { inserted: boolean };
+  listObservationLinks(scopeId: string): JevObservationLinkRow[];
   listObservations(scopeId: string): JevObservationRow[];
   insertAttempt(row: JevAttemptRow): void;
   listAttempts(scopeId: string): JevAttemptRow[];

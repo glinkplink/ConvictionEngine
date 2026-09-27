@@ -3,11 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { NARRATIVE_FIELDS, QUALITATIVE_FIELDS } from "@/engine/thousandx-lab/echo";
 import { buildCodexExecArgs, classifyCodexFailure, resolveCodexBinary, resolveCodexConfig, type CodexConfig } from "@/lib/perp-codex";
 
-export const LAB_PROMPT_VERSION = "1000x-lab-operator-v2-prompt-1";
-export const LAB_NARRATIVE_PROMPT_VERSION = "1000x-lab-analysis-narrative-1";
+export const LAB_PROMPT_VERSION = "1000x-lab-operator-v2-prompt-2";
+export const LAB_NARRATIVE_PROMPT_VERSION = "1000x-lab-analysis-narrative-2";
 export const LAB_CODEX_TIMEOUT_MS = 180_000;
 
 export const LAB_CODEX_PROMPT = `You fill qualitative context for a 1000x Lab operator ticket.
@@ -22,8 +21,9 @@ Never modify server terms or choose action, size, or state.
 Report a policy/fact conflict as a diagnostic; do not resolve it by rewriting terms.
 
 Return JSON with exactly two objects: qualitative and immutable_confirmation.
-qualitative may contain only thesis, strongest_bear_case, positioning_assessment, evidence_for, evidence_against, unknowns, factual_invalidation, and contextual_notes.
-Ground every claim in the supplied facts. Missing evidence stays unknown.
+qualitative may contain only claims and explanation.
+claims is an array of ids from the server claim catalog. The server renders each cited sentence. Do not write the fact yourself.
+explanation may contain only connective words. It may not contain digits, a regime, a side, funding, an entry, or an action.
 Copy immutable_confirmation exactly. Do not add, drop, or alter any field.`;
 
 export const LAB_NARRATIVE_PROMPT = `You explain a 1000x Lab market assessment. The server has already chosen analysis_state.
@@ -39,9 +39,11 @@ You may not:
 - bypass a failed predicate
 
 Return JSON with exactly two objects: narrative and immutable_confirmation.
-narrative may contain only market_structure, why_incomplete, closest_setup, evidence_for_continuation, evidence_against_continuation, positioning, next_deterministic_event, and unknowns.
+narrative may contain only closest_setup, next_deterministic_event, claims, and explanation.
 closest_setup and next_deterministic_event must equal the server values.
-Copy immutable_confirmation exactly. Ground every claim in the supplied assessment. Missing evidence stays unknown.`;
+claims is an array of ids from the server claim catalog. The server renders those sentences. Do not write prices, regimes, or funding yourself.
+explanation may contain only connective words. It may not contain digits or a new fact.
+Copy immutable_confirmation exactly.`;
 
 const text = { type: "string" } as const;
 const finite = { type: "number" } as const;
@@ -135,16 +137,12 @@ export const LAB_NARRATIVE_OUTPUT_SCHEMA = {
     narrative: {
       type: "object",
       additionalProperties: false,
-      required: [...NARRATIVE_FIELDS],
+      required: ["closest_setup", "next_deterministic_event", "claims", "explanation"],
       properties: {
-        market_structure: text,
-        why_incomplete: text,
         closest_setup: { type: "string", enum: ["A", "B", "none"] },
-        evidence_for_continuation: { type: "array", items: text },
-        evidence_against_continuation: { type: "array", items: text },
-        positioning: text,
         next_deterministic_event: text,
-        unknowns: { type: "array", items: text },
+        claims: { type: "array", items: text },
+        explanation: text,
       },
     },
     immutable_confirmation: {
@@ -191,16 +189,10 @@ export const LAB_CODEX_OUTPUT_SCHEMA = {
     qualitative: {
       type: "object",
       additionalProperties: false,
-      required: [...QUALITATIVE_FIELDS],
+      required: ["claims", "explanation"],
       properties: {
-        thesis: text,
-        strongest_bear_case: text,
-        positioning_assessment: text,
-        evidence_for: { type: "array", items: text },
-        evidence_against: { type: "array", items: text },
-        unknowns: { type: "array", items: text },
-        factual_invalidation: text,
-        contextual_notes: text,
+        claims: { type: "array", items: text },
+        explanation: text,
       },
     },
     immutable_confirmation: immutableConfirmation,

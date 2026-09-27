@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { assessLabMarket, closerSetup, type SetupReport } from "../engine/thousandx-lab/assessment.ts";
+import { assessLabMarket, closerSetup, narrativeEnvelope, type SetupReport } from "../engine/thousandx-lab/assessment.ts";
 import { FOUR_H_MS, type LabCandle } from "../engine/thousandx-lab/indicators.ts";
 import { readLabLevels, type LabLevelSnapshot } from "../engine/thousandx-lab/levels.ts";
+import { projectJevEvidence } from "../lib/thousandx-lab/jev.ts";
 
 const START = Date.parse("2026-01-01T00:00:00.000Z");
 
@@ -203,4 +204,85 @@ test("missing candles or ATR stay insufficient and do not invent a setup", () =>
   assert.equal(noAtr.analysisState, "INSUFFICIENT");
   assert.equal(noAtr.headline, "ATR UNKNOWN");
   assert.equal(noAtr.closestSetup, null);
+});
+
+function contested(direction: "long" | "short") {
+  const bars = flat(30, { open: 94, high: 96, low: 92, close: 94, volume: 100 });
+  if (direction === "long") {
+    bars[4] = { ...bars[4], high: 160 };
+    bars[22] = { ...bars[22], high: 100 };
+    bars[26] = { ...bars[26], high: 98 };
+    bars[29] = { ...bars[29], high: 104, close: 102 };
+  } else {
+    bars[4] = { ...bars[4], low: 40 };
+    bars[22] = { ...bars[22], low: 88 };
+    bars[26] = { ...bars[26], low: 90 };
+    bars[29] = { ...bars[29], low: 84, close: 86 };
+  }
+  return series(bars);
+}
+
+test("a nearer short base does not replace the accepted swing", () => {
+  const longer = contested("long");
+  const snapshot = facts(longer.candles);
+  const read = readLabLevels(snapshot, longer.now);
+  const assessment = assessLabMarket(snapshot, longer.now);
+  assert.equal(read.status, "STRUCTURE");
+  if (read.status !== "STRUCTURE") return;
+  assert.equal(read.proposal.reference_level, 100);
+  assert.equal(assessment.analysisState, "ACTIONABLE");
+  assert.equal(assessment.setupA.reference, 100);
+  assert.equal(assessment.setupA.reference, read.proposal.reference_level);
+  assert.deepEqual(assessment.setupA.zone, { low: 92, high: 100 });
+  assert.equal(assessment.setupA.stop, 89.5);
+  assert.equal(assessment.setupA.predicates.find((item) => item.id === "structural_room")?.result, "PASS");
+  assert.equal(assessment.setupA.failed.some((item) => item.includes("inside 3R")), false);
+  assert.match(assessment.structure, /reference 100/);
+  assert.equal(narrativeEnvelope(assessment).reference, 100);
+  assert.equal(projectJevEvidence(assessment).state.candidate?.reference, 100);
+  const unbound = assessment.analysisId;
+  assert.equal(assessment.scopeId, null);
+  const bound = assessLabMarket(snapshot, longer.now, null, { scopeId: "scope-a", snapshotId: "snap-a" });
+  assert.equal(bound.scopeId, "scope-a");
+  assert.equal(bound.snapshotId, "snap-a");
+  assert.notEqual(bound.analysisId, unbound);
+
+  const shorter = contested("short");
+  const shortSnapshot = facts(shorter.candles, { mark: 84, regime: "bear", btcRegime: "bear", relReturn7d: -0.01, relReturn20d: -0.02 });
+  const shortRead = readLabLevels(shortSnapshot, shorter.now);
+  const shortAssessment = assessLabMarket(shortSnapshot, shorter.now);
+  assert.equal(shortRead.status, "STRUCTURE");
+  if (shortRead.status !== "STRUCTURE") return;
+  assert.equal(shortRead.proposal.reference_level, 88);
+  assert.equal(shortAssessment.analysisState, "ACTIONABLE");
+  assert.equal(shortAssessment.setupA.reference, 88);
+  assert.equal(shortAssessment.setupA.predicates.find((item) => item.id === "structural_room")?.result, "PASS");
+  assert.equal(projectJevEvidence(shortAssessment).state.candidate?.reference, 88);
+});
+
+test("an open pullback gate stays unknown, and a closed window is a failure", () => {
+  const waiting = pullback();
+  waiting.candles[waiting.candles.length - 1] = { ...waiting.candles[waiting.candles.length - 1], close: 98, high: 99 };
+  const open = assessLabMarket(facts(waiting.candles, { mark: 98, volumeRatio4h: 1 }), waiting.now);
+  assert.equal(open.analysisState, "DEVELOPING");
+  assert.equal(open.setupB.status, "developing");
+  assert.equal(open.setupB.predicates.find((item) => item.id === "trigger_close")?.result, "UNKNOWN");
+  assert.equal(open.setupB.failed.includes("4H close did not break the previous bar high"), false);
+
+  const loud = pullback();
+  loud.candles[28] = { ...loud.candles[28], volume: 500 };
+  loud.candles[29] = { ...loud.candles[29], volume: 500 };
+  const volume = assessLabMarket(facts(loud.candles, { mark: 100, volumeRatio4h: 1 }), loud.now);
+  assert.equal(volume.analysisState, "DEVELOPING");
+  assert.equal(volume.setupB.missing.includes("pullback volume is not below the impulse"), true);
+  assert.equal(volume.setupB.predicates.find((item) => item.id === "pullback_volume")?.result, "UNKNOWN");
+  assert.equal(volume.setupB.status, "developing");
+
+  const bars = flat(30, { high: 98, low: 92, close: 96, volume: 100 });
+  bars[21] = { high: 98, low: 80, close: 96, volume: 100 };
+  const closed = series(bars);
+  const exhausted = assessLabMarket(facts(closed.candles, { mark: 96, volumeRatio4h: 1 }), closed.now);
+  assert.equal(exhausted.setupB.predicates.find((item) => item.id === "pullback_window")?.result, "PASS");
+  assert.equal(exhausted.setupB.predicates.find((item) => item.id === "trigger_close")?.result, "FAIL");
+  assert.equal(exhausted.setupB.status, "absent");
 });

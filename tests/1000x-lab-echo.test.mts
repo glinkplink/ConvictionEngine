@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { immutableMismatch, operatorEnvelope, verifyModelOutput, type QualitativeFields } from "../engine/thousandx-lab/echo.ts";
+import { claimCatalog, immutableMismatch, operatorEnvelope, verifyModelOutput, verifyNarrative } from "../engine/thousandx-lab/echo.ts";
 import { LAB_CODEX_OUTPUT_SCHEMA } from "../lib/thousandx-lab/lab-codex.ts";
 import { parseProposal, type PlannerProposal } from "../engine/thousandx-lab/validation.ts";
 
@@ -29,11 +29,8 @@ function envelope(source = proposal()) {
   });
 }
 
-function qualitative(): QualitativeFields {
-  return {
-    thesis: "Measured long continuation.", strongest_bear_case: "The base can fail.", positioning_assessment: "Positioning is unknown.",
-    evidence_for: ["bull regime"], evidence_against: [], unknowns: ["open interest"], factual_invalidation: "Stop 89.5.", contextual_notes: "No catalyst was supplied.",
-  };
+function qualitative() {
+  return { claims: ["reference"], explanation: "This remains a note." };
 }
 
 test("an exact echo passes and a tiny numeric change is a bound violation", () => {
@@ -74,4 +71,53 @@ test("the Codex schema closes every object in the immutable echo", () => {
     for (const branch of node.anyOf ?? []) visit(branch as typeof node);
   };
   visit(schema);
+  assert.deepEqual([...schema.properties.qualitative.required].sort(), ["claims", "explanation"]);
+});
+
+test("free prose cannot borrow a number or contradict a frozen fact", () => {
+  const server = envelope();
+  const catalog = claimCatalog(server);
+  assert.equal(catalog.find((claim) => claim.id === "reference")?.text, "Reference is 100.");
+  assert.equal(catalog.some((claim) => claim.text === "The entry is 10"), false);
+  const passed = verifyModelOutput(server, { qualitative: { claims: ["reference"], explanation: "This remains a note." }, immutable_confirmation: server });
+  assert.equal(passed.ok, true);
+  if (passed.ok) {
+    assert.match(passed.qualitative.thesis, /reference 100/);
+    assert.match(passed.qualitative.evidence_for.join(" "), /Reference is 100/);
+    assert.equal(passed.qualitative.contextual_notes, "This remains a note.");
+  }
+  const prose = verifyModelOutput(server, {
+    qualitative: { thesis: "Daily regime is bear", explanation: "Funding is negative. All conditions have passed. Open a long position immediately. The entry is 10" },
+    immutable_confirmation: server,
+  });
+  assert.equal(prose.ok, false);
+  if (!prose.ok) assert.equal(prose.code, "MALFORMED");
+  const borrowed = verifyModelOutput(server, { qualitative: { claims: ["atr"], explanation: "The entry is 10" }, immutable_confirmation: server });
+  assert.equal(borrowed.ok, false);
+  if (!borrowed.ok) assert.equal(borrowed.code, "MODEL_BOUND_VIOLATION");
+  const unknownClaim = verifyModelOutput(server, { qualitative: { claims: ["invented_entry"], explanation: "" }, immutable_confirmation: server });
+  assert.equal(unknownClaim.ok, false);
+  const empty = verifyModelOutput(server, { qualitative: { claims: [], explanation: "" }, immutable_confirmation: server });
+  assert.equal(empty.ok, false);
+  if (!empty.ok) assert.equal(empty.code, "MALFORMED");
+  const developing = {
+    analysisState: "DEVELOPING", closestSetup: "A", nextTrigger: "4H close at or above 101", regime: "bull", atr4h: 10, funding: 0.01,
+  };
+  const narrative = verifyNarrative(developing, {
+    narrative: { closest_setup: "A", next_deterministic_event: "4H close at or above 101", claims: ["daily_regime"], explanation: "This remains incomplete." },
+    immutable_confirmation: developing,
+  });
+  assert.equal(narrative.ok, true);
+  if (narrative.ok) assert.equal(narrative.narrative.market_structure, "Daily regime is bull. This remains incomplete.");
+  const bear = verifyNarrative(developing, {
+    narrative: { closest_setup: "A", next_deterministic_event: "4H close at or above 101", claims: ["daily_regime"], explanation: "Daily regime is bear" },
+    immutable_confirmation: developing,
+  });
+  assert.equal(bear.ok, false);
+  const promoted = verifyNarrative(developing, {
+    narrative: { closest_setup: "B", next_deterministic_event: "a different trigger", claims: ["daily_regime"], explanation: "This remains incomplete." },
+    immutable_confirmation: { ...developing, analysisState: "ACTIONABLE" },
+  });
+  assert.equal(promoted.ok, false);
+  if (!promoted.ok) assert.equal(promoted.code, "MODEL_BOUND_VIOLATION");
 });
