@@ -4,7 +4,7 @@
 
 The goal of this feature is to automate the operator planning workflow in the 1000x Lab:
 1. The operator selects a capital scope and ticker symbol, then clicks **Analyze**.
-2. Conviction Engine (CE) takes a snapshot and evaluates the deterministic Setup A / Setup B level detector. If no valid structure exists, it halts immediately with `NO_STRUCTURE` and explains the failed predicate (Codex is not invoked).
+2. Conviction Engine (CE) takes a snapshot and classifies the market as ACTIONABLE, DEVELOPING, or NO_SETUP. Only ACTIONABLE builds a trade skeleton, saves a plan, runs check, and can reach ARM. DEVELOPING and NO_SETUP still return a deterministic assessment and may ask Codex for a bounded analysis narrative. Codex cannot promote the state or change levels. Incomplete candles or unknown ATR stay insufficient and do not invent an assessment.
 3. If structure is valid, CE builds a **deterministic trade skeleton** containing all pricing, stops, exits (3R/5R at 25/25), runner fraction (50%), 6-bar expiry, and mandatory cancellation rules.
 4. Optional Codex enrichment (running via the local read-only CLI with strict JSON schema) is passed the snapshot facts and the deterministic trade skeleton. Codex fills strictly qualitative narrative and contextual fields (`thesis`, `strongest_bear_case`, `positioning_assessment`, `evidence_for`, `evidence_against`, `unknowns`, `factual_invalidation`, `contextual_notes`) while echoing the complete immutable envelope. Disabled, unavailable, timed-out, malformed, or rejected enrichment uses the deterministic narrative fallback; no model is required to save, check, or ARM.
 5. The server strictly verifies the immutable echo. Any discrepancy triggers `MODEL_BOUND_VIOLATION`; the model output is discarded and the deterministic fallback remains usable.
@@ -52,7 +52,7 @@ The server must reject a policy-version mismatch before model execution.
 
 When a fresh snapshot is taken:
 1. **Setup A / B Detection**:
-   - If neither setup matches, or both match ambiguously: returns `NO_STRUCTURE` with the exact failed predicate. Execution halts immediately—Codex is **not** called.
+   - If neither setup matches, or both match ambiguously: the skeleton returns `NO_STRUCTURE` and no plan is saved. Analyze still returns the market assessment. Codex may explain that assessment and cannot turn it into a trade.
 2. **Deterministic Trade Skeleton Construction**:
    - **Side**: `LONG` or `SHORT`
    - **Setup**: `A` or `B`
@@ -118,8 +118,8 @@ Cancellation text must be rendered from versioned predicates, not parsed back in
 ```
 [User clicks Analyze]
         ↓
-1. Snapshot + Deterministic Skeleton
-   (if NO_STRUCTURE → halt & report predicate)
+1. Snapshot + assessment
+   (ACTIONABLE → skeleton and plan; DEVELOPING or NO_SETUP → assessment and narrative, no plan)
         ↓
 2. Deterministic narrative + optional bounded Codex enrichment
    (complete echo verification; fallback on failure)

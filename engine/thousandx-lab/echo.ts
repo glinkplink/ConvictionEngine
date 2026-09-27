@@ -149,6 +149,69 @@ export function applyQualitative(proposal: PlannerProposal, qualitative: Qualita
   };
 }
 
+export const NARRATIVE_FIELDS = [
+  "market_structure",
+  "why_incomplete",
+  "closest_setup",
+  "evidence_for_continuation",
+  "evidence_against_continuation",
+  "positioning",
+  "next_deterministic_event",
+  "unknowns",
+] as const;
+
+const NARRATIVE_STRINGS = new Set(["market_structure", "why_incomplete", "positioning", "next_deterministic_event"]);
+const NARRATIVE_LISTS = new Set(["evidence_for_continuation", "evidence_against_continuation", "unknowns"]);
+
+export type NarrativeFields = {
+  market_structure: string;
+  why_incomplete: string;
+  closest_setup: "A" | "B" | "none";
+  evidence_for_continuation: string[];
+  evidence_against_continuation: string[];
+  positioning: string;
+  next_deterministic_event: string;
+  unknowns: string[];
+};
+
+export function verifyNarrative(envelope: unknown, output: unknown): { ok: true; narrative: NarrativeFields } | { ok: false; code: EchoFailure } {
+  if (!output || typeof output !== "object" || Array.isArray(output)) return { ok: false, code: "MALFORMED" };
+  const raw = output as Record<string, unknown>;
+  const keys = Object.keys(raw).sort();
+  if (keys.length !== 2 || keys[0] !== "immutable_confirmation" || keys[1] !== "narrative") return { ok: false, code: "MALFORMED" };
+  if (immutableMismatch(envelope, raw.immutable_confirmation)) return { ok: false, code: "MODEL_BOUND_VIOLATION" };
+  const narrative = readNarrative(raw.narrative);
+  if (!narrative) return { ok: false, code: "MALFORMED" };
+  const bound = envelope as { closestSetup?: unknown; nextTrigger?: unknown; analysisState?: unknown };
+  if (bound.analysisState !== "DEVELOPING" && bound.analysisState !== "NO_SETUP") return { ok: false, code: "MODEL_BOUND_VIOLATION" };
+  if (narrative.closest_setup !== bound.closestSetup) return { ok: false, code: "MODEL_BOUND_VIOLATION" };
+  if (narrative.next_deterministic_event !== bound.nextTrigger) return { ok: false, code: "MODEL_BOUND_VIOLATION" };
+  return { ok: true, narrative };
+}
+
+function readNarrative(value: unknown): NarrativeFields | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const keys = Object.keys(raw).sort();
+  const expected = [...NARRATIVE_FIELDS].sort();
+  if (keys.length !== expected.length || keys.some((key, index) => key !== expected[index])) return null;
+  const result = {} as NarrativeFields;
+  for (const key of NARRATIVE_FIELDS) {
+    const item = raw[key];
+    if (key === "closest_setup") {
+      if (item !== "A" && item !== "B" && item !== "none") return null;
+      result.closest_setup = item;
+    } else if (NARRATIVE_STRINGS.has(key)) {
+      if (typeof item !== "string" || !item.trim()) return null;
+      (result as Record<string, unknown>)[key] = item.trim();
+    } else if (NARRATIVE_LISTS.has(key)) {
+      if (!Array.isArray(item) || item.some((entry) => typeof entry !== "string")) return null;
+      (result as Record<string, unknown>)[key] = item;
+    }
+  }
+  return result;
+}
+
 export function verifyModelOutput(envelope: unknown, output: unknown): { ok: true; qualitative: QualitativeFields } | { ok: false; code: EchoFailure } {
   if (!output || typeof output !== "object" || Array.isArray(output)) return { ok: false, code: "MALFORMED" };
   const raw = output as Record<string, unknown>;

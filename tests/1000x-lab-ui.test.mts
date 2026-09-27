@@ -32,6 +32,12 @@ test("Lab labels distinguish paper, manual tickets, and native SQLite", () => {
   assert.match(result, /INPUT REQUIRED/);
   assert.match(result, /Setup and risk calculation/);
   assert.match(result, /NOT EVALUATED/);
+  assert.match(result, /Daily regime/);
+  assert.match(result, /Relative performance/);
+  assert.match(result, /These notes cannot change the analysis state/);
+  const analyzeFn = lab.slice(lab.indexOf("async function analyze"), lab.indexOf("async function validate"));
+  assert.match(analyzeFn, /analysisState === "ACTIONABLE"/);
+  assert.equal(analyzeFn.includes("NO STRUCTURE"), false);
   assert.equal(result.includes("Eligible hypothetical"), false);
   const editor = fs.readFileSync(new URL("../components/thousandx-lab/PlanEditor.tsx", import.meta.url), "utf8");
   assert.equal(editor.includes(">Theme<"), false);

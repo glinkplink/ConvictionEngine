@@ -693,7 +693,7 @@ test("successful enrichment keeps the skeleton and can be checked and armed", as
   assert.equal(armed.submitted, false);
   assert.match(store.receiptForCampaign(saved.campaignId ?? "")?.canonicalBytes ?? "", /planFactsDigest/);
   const live = service.createScope({ mode: "live-read", network: "mainnet", accountAddress: "0x0000000000000000000000000000000000000001" });
-  await assert.rejects(() => service.analyze({ scopeId: live.scope.id, snapshotId: snap.snapshotId, coin: "ETH" }), /1000x-lab-operator-v2/);
+  await assert.rejects(() => service.analyze({ scopeId: live.scope.id, snapshotId: snap.snapshotId, coin: "ETH" }), /snapshot identity does not match/);
   disabledDb.close();
   db.close();
 });
@@ -984,6 +984,91 @@ test("a stale v2 draft can be re-checked without revising the plan", async () =>
   const armed = await service.arm(saved.campaignId ?? "", { checkId: checked.checkId, confirmation: checked.ticketDigest, idempotencyKey: "rechecked" });
   assert.equal(armed.submitted, false);
   assert.equal(store.listCampaigns(scope.scope.id).length, 1);
+  db.close();
+});
+
+test("developing and no-setup analysis explain the market without saving a plan", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-developing-"));
+  const db = new Database(path.join(dir, "lab.sqlite"));
+  const store = openSqliteLabStore(db);
+  let calls = 0;
+  const service = createLabService(store, {
+    now: () => NOW,
+    reader: async () => {
+      const base = facts();
+      const candles4h = base.candles4h.map((bar, index) => index === base.candles4h.length - 1 ? { ...bar, close: 96, high: 98 } : bar);
+      return { ...base, mark: 96, candles4h };
+    },
+    codexEnabled: true,
+    codexRun: async (input) => {
+      calls += 1;
+      const parsed = JSON.parse(input.promptContext) as { envelope: { analysisState?: string; closestSetup?: string; nextTrigger?: string } };
+      assert.notEqual(parsed.envelope.analysisState, "ACTIONABLE");
+      return {
+        ok: true as const,
+        output: {
+          narrative: {
+            market_structure: "Model structure that must not authorize a trade.",
+            why_incomplete: "Model explanation.",
+            closest_setup: parsed.envelope.closestSetup,
+            evidence_for_continuation: ["model for"],
+            evidence_against_continuation: ["model against"],
+            positioning: "Model positioning.",
+            next_deterministic_event: parsed.envelope.nextTrigger,
+            unknowns: ["model unknown"],
+          },
+          immutable_confirmation: parsed.envelope,
+        },
+        model: "gpt-test",
+        reasoningEffort: "low",
+      };
+    },
+  });
+  const scope = service.createScope({ mode: "paper", network: "testnet" });
+  const snap = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
+  assert.notEqual(snap.assessment.analysisState, "ACTIONABLE");
+  assert.notEqual(snap.assessment.analysisState, "INSUFFICIENT");
+  const explained = await service.analyze({ scopeId: scope.scope.id, snapshotId: snap.snapshotId, coin: "ETH" });
+  assert.equal(explained.saved, false);
+  assert.equal(explained.analysisState, snap.assessment.analysisState);
+  assert.match(explained.assessment?.headline ?? "", /No trade yet\.|No qualifying 1000x setup\./);
+  assert.equal(explained.assessment?.narrative.source, "codex");
+  assert.equal(explained.assessment?.narrative.market_structure, "Model structure that must not authorize a trade.");
+  assert.equal(explained.codexInvoked, true);
+  assert.equal(calls, 1);
+  assert.equal(store.listCampaigns(scope.scope.id).length, 0);
+  const promoted = createLabService(store, {
+    now: () => NOW,
+    reader: async () => facts(),
+    codexEnabled: true,
+    codexRun: async (input) => {
+      const parsed = JSON.parse(input.promptContext) as { envelope: Record<string, unknown> };
+      return {
+        ok: true as const,
+        output: {
+          narrative: {
+            market_structure: "Promoted.",
+            why_incomplete: "This should be rejected.",
+            closest_setup: parsed.envelope.closestSetup === "A" ? "B" : "A",
+            evidence_for_continuation: [],
+            evidence_against_continuation: [],
+            positioning: "Promoted positioning.",
+            next_deterministic_event: "a different trigger",
+            unknowns: [],
+          },
+          immutable_confirmation: { ...parsed.envelope, analysisState: "ACTIONABLE" },
+        },
+        model: "gpt-test",
+        reasoningEffort: "low",
+      };
+    },
+  });
+  const rejected = await promoted.analyze({ scopeId: scope.scope.id, snapshotId: snap.snapshotId, coin: "ETH" });
+  assert.equal(rejected.saved, false);
+  assert.equal(rejected.enrichment, "REJECTED");
+  assert.equal(rejected.assessment?.narrative.source, "deterministic");
+  assert.notEqual(rejected.assessment?.analysisState, "ACTIONABLE");
+  assert.equal(store.listCampaigns(scope.scope.id).length, 0);
   db.close();
 });
 

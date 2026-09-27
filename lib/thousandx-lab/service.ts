@@ -10,7 +10,8 @@ import { cooldownReasons, fresh4h, rollWeekOpen, type Attempt } from "@/engine/t
 import { LAB_MACRO_VETO_REASON, labMacroPermission, type LabMacroFact, type LabMacroPermission } from "@/engine/thousandx-lab/macro";
 import { cashPosition, equityAfterCashflow, type CashflowKind } from "@/engine/thousandx-lab/milestones";
 import { cancellationReasons, predicatesFor } from "@/engine/thousandx-lab/cancellations";
-import { applyQualitative, operatorEnvelope, verifyModelOutput } from "@/engine/thousandx-lab/echo";
+import { assessLabMarket, narrativeEnvelope, type LabAssessment } from "@/engine/thousandx-lab/assessment";
+import { applyQualitative, operatorEnvelope, verifyModelOutput, verifyNarrative } from "@/engine/thousandx-lab/echo";
 import { bindPlanFacts, measurePlanGeometry, planFactsIntact, type PlanFacts, type PlanGeometry } from "@/engine/thousandx-lab/facts";
 import { LAB_POLICY, LAB_POLICY_ID, LAB_POLICY_V2_ID, LAB_STANDARD_PERPS_ONLY, LAB_THEME_CLASSIFICATION_INCOMPLETE, LIVE_ARM_BLOCK_MESSAGE, policyDigestFor } from "@/engine/thousandx-lab/policy";
 import { assess, refreshBlockers, type Assessment, type OpenRisk } from "@/engine/thousandx-lab/risk";
@@ -19,7 +20,7 @@ import { buildOperatorSkeleton } from "@/engine/thousandx-lab/skeleton";
 import { setupErrors } from "@/engine/thousandx-lab/setups";
 import { IllegalAction, assertTighterStop, transition } from "@/engine/thousandx-lab/state-machine";
 import { RUNNER_EXIT_RULE, emergencyInstruction, formatTicket } from "@/engine/thousandx-lab/ticket";
-import { LAB_PROMPT_VERSION, runLabCodex, type LabCodexResult } from "@/lib/thousandx-lab/lab-codex";
+import { LAB_NARRATIVE_OUTPUT_SCHEMA, LAB_NARRATIVE_PROMPT, LAB_NARRATIVE_PROMPT_VERSION, LAB_PROMPT_VERSION, runLabCodex, type LabCodexResult } from "@/lib/thousandx-lab/lab-codex";
 import { collectJev, jevMarketState, jevRequestBody, type JevMarketState } from "@/lib/thousandx-lab/jev";
 import { ingestErrors, parseManagerReview, parseProposal, type PlannerProposal } from "@/engine/thousandx-lab/validation";
 
@@ -40,7 +41,7 @@ type Reader = (request: LabReadRequest) => Promise<LabMarketFacts>;
 const CASHFLOW_KINDS = new Set<CashflowKind>(["deposit", "withdraw", "reserve_transfer", "reserve_return"]);
 const RESERVED_STATES = new Set(["ARMED", "MANAGING", "HALTED"]);
 
-export function createLabService(store: LabStore, deps: { now?: () => Date; reader?: Reader; jevFetch?: typeof fetch; jevApiKey?: string | null; jevTimeoutMs?: number; macroFact?: () => LabMacroFact; codexEnabled?: boolean; codexRun?: (input: { promptContext: string }) => Promise<LabCodexResult> } = {}) {
+export function createLabService(store: LabStore, deps: { now?: () => Date; reader?: Reader; jevFetch?: typeof fetch; jevApiKey?: string | null; jevTimeoutMs?: number; macroFact?: () => LabMacroFact; codexEnabled?: boolean; codexRun?: (input: { promptContext: string; prompt?: string; schema?: unknown }) => Promise<LabCodexResult> } = {}) {
   const now = deps.now ?? (() => new Date());
   const reader = deps.reader ?? readLabMarket;
   const readMacro = deps.macroFact ?? (() => null);
@@ -425,6 +426,31 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     };
   }
 
+  async function narrateAssessment(assessment: LabAssessment) {
+    const deterministic = assessment.narrative;
+    const enabled = deps.codexEnabled ?? process.env.CE_LAB_CODEX === "1";
+    if (assessment.analysisState !== "DEVELOPING" && assessment.analysisState !== "NO_SETUP") {
+      return { narrative: deterministic, status: "DISABLED" as const, reason: "narrative is only for an incomplete setup", invoked: false };
+    }
+    if (!enabled) return { narrative: deterministic, status: "DISABLED" as const, reason: "Codex enrichment is disabled", invoked: false };
+    const envelope = narrativeEnvelope(assessment);
+    const runner = deps.codexRun ?? runLabCodex;
+    let result: LabCodexResult;
+    try {
+      result = await runner({
+        promptContext: canonicalJson({ envelope, assessment }),
+        prompt: LAB_NARRATIVE_PROMPT,
+        schema: LAB_NARRATIVE_OUTPUT_SCHEMA,
+      });
+    } catch (error) {
+      return { narrative: deterministic, status: "UNAVAILABLE" as const, reason: error instanceof Error ? error.message : "Codex is unavailable", invoked: true };
+    }
+    if (!result.ok) return { narrative: deterministic, status: result.status, reason: result.reason, invoked: true };
+    const verified = verifyNarrative(envelope, result.output);
+    if (!verified.ok) return { narrative: deterministic, status: "REJECTED" as const, reason: verified.code, invoked: true };
+    return { narrative: { ...verified.narrative, source: "codex" as const }, status: "AVAILABLE" as const, reason: null, invoked: true, promptVersion: LAB_NARRATIVE_PROMPT_VERSION };
+  }
+
   function evidenceIsStale(snapshot: SnapshotRow, account: AccountStateRow, scope: ScopeRow): boolean {
     const current = now().getTime();
     const asOf = snapshot.asOf === null ? Number.NaN : Date.parse(snapshot.asOf);
@@ -522,7 +548,8 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         }
       });
       const levels = scope.policyId === LAB_POLICY_V2_ID ? buildOperatorSkeleton(payload, current) : readLabLevels(payload, current);
-      return { snapshotId: row.id, asOf: row.asOf, accountAsOf: row.accountAsOf, digest: row.digest, readErrors: payload.readErrors, oiStalled: payload.oiStalled, regime: payload.regime, equitySource: payload.equitySource, network: scope.network, paper: scope.mode === "paper", requests: facts.requests, levels };
+      const assessment = assessLabMarket(payload, current);
+      return { snapshotId: row.id, asOf: row.asOf, accountAsOf: row.accountAsOf, digest: row.digest, readErrors: payload.readErrors, oiStalled: payload.oiStalled, regime: payload.regime, equitySource: payload.equitySource, network: scope.network, paper: scope.mode === "paper", requests: facts.requests, levels, assessment };
     },
 
     createPlan(input: unknown) {
@@ -934,7 +961,6 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     async analyze(input: unknown) {
       const body = object(input, ["scopeId", "snapshotId", "coin"]);
       const scope = requireScope(String(body.scopeId ?? ""));
-      if (scope.policyId !== LAB_POLICY_V2_ID) throw new LabServiceError("operator analysis requires 1000x-lab-operator-v2");
       const snapshotId = typeof body.snapshotId === "string" ? body.snapshotId : "";
       const coin = typeof body.coin === "string" ? body.coin.trim().toUpperCase() : "";
       const snapshot = store.getSnapshot(snapshotId);
@@ -943,8 +969,29 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       if (payload.network !== scope.network || payload.marketId !== snapshot.marketId || payload.coin !== snapshot.coin) {
         throw new LabServiceError("snapshot identity does not match the scope and market", 409, "identity");
       }
+      const assessed = assessLabMarket(payload, evidenceTime(snapshot));
+      if (assessed.analysisState === "INSUFFICIENT") {
+        return { status: "INSUFFICIENT", analysisState: assessed.analysisState, assessment: assessed, saved: false, codexInvoked: false };
+      }
+      if (assessed.analysisState === "ACTIONABLE" && scope.policyId !== LAB_POLICY_V2_ID) {
+        throw new LabServiceError("operator analysis requires 1000x-lab-operator-v2");
+      }
       const skeleton = buildOperatorSkeleton(payload, evidenceTime(snapshot));
-      if (skeleton.status === "NO_STRUCTURE") return { status: "NO_STRUCTURE", predicate: skeleton.predicate, saved: false, codexInvoked: false };
+      if (assessed.analysisState !== "ACTIONABLE" || skeleton.status !== "STRUCTURE") {
+        if (assessed.analysisState === "ACTIONABLE") {
+          return { status: "NO_SETUP", analysisState: "NO_SETUP" as const, assessment: { ...assessed, analysisState: "NO_SETUP" as const, headline: "No qualifying 1000x setup. No action required." }, saved: false, codexInvoked: false };
+        }
+        const narrated = await narrateAssessment(assessed);
+        return {
+          status: assessed.analysisState,
+          analysisState: assessed.analysisState,
+          assessment: { ...assessed, narrative: narrated.narrative },
+          enrichment: narrated.status,
+          reason: narrated.reason,
+          saved: false,
+          codexInvoked: narrated.invoked,
+        };
+      }
       const binding = analysisBinding(scope.id, snapshot.marketId);
       const enriched = await enrichProposal(scope, snapshot, payload, skeleton);
       const provenance = {
@@ -973,7 +1020,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       });
       if (persisted.status === "LATE") return persisted;
       const checked = service.check(persisted.campaignId, { snapshotId: snapshot.id });
-      return { ...persisted, proposal: enriched.proposal, check: checked };
+      return { ...persisted, analysisState: "ACTIONABLE" as const, assessment: assessed, proposal: enriched.proposal, check: checked };
     },
 
     handoff(campaignId: string) {

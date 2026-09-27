@@ -57,8 +57,8 @@ export type LabLevelRead =
   | { status: "NO_STRUCTURE"; predicate: string }
   | { status: "STRUCTURE"; proposal: LabLevelProposal };
 
-type Side = "LONG" | "SHORT";
-type Swing = { index: number; kind: "high" | "low"; price: number };
+export type Side = "LONG" | "SHORT";
+export type Swing = { index: number; kind: "high" | "low"; price: number };
 type Measured = {
   side: Side;
   setup: "A" | "B";
@@ -76,7 +76,7 @@ function none(predicate: string): LabLevelRead {
   return { status: "NO_STRUCTURE", predicate };
 }
 
-function swingsOf(candles: LabCandle[]): Swing[] {
+export function swingsOf(candles: LabCandle[]): Swing[] {
   const found: Swing[] = [];
   for (let index = SWING_SIDE_BARS; index <= candles.length - SWING_SIDE_BARS - 1; index += 1) {
     const bar = candles[index];
@@ -94,7 +94,7 @@ function swingsOf(candles: LabCandle[]): Swing[] {
   return found;
 }
 
-function direction(snapshot: LabLevelSnapshot): Side | { predicate: string } {
+export function direction(snapshot: LabLevelSnapshot): Side | { predicate: string } {
   if (snapshot.regime === "UNKNOWN" || snapshot.btcRegime === "UNKNOWN") return { predicate: "regime UNKNOWN" };
   if (snapshot.relReturn7d === null || snapshot.relReturn20d === null) return { predicate: "relative return UNKNOWN" };
   if (snapshot.regime === "bull" && snapshot.btcRegime === "bull" && snapshot.relReturn7d > 0 && snapshot.relReturn20d > 0) return "LONG";
@@ -106,7 +106,7 @@ function direction(snapshot: LabLevelSnapshot): Side | { predicate: string } {
   return { predicate: "regime is not aligned" };
 }
 
-function opposingTarget(side: Side, entry: number, stop: number, swings: Swing[]): { price: number } | { predicate: string } {
+export function opposingTarget(side: Side, entry: number, stop: number, swings: Swing[]): { price: number } | { predicate: string } {
   const kind = side === "LONG" ? "high" : "low";
   const beyond = swings.filter((swing) => swing.kind === kind && (side === "LONG" ? swing.price > entry : swing.price < entry));
   if (!beyond.length) return { predicate: "no opposing swing beyond the entry" };

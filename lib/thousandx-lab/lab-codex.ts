@@ -3,10 +3,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { QUALITATIVE_FIELDS } from "@/engine/thousandx-lab/echo";
+import { NARRATIVE_FIELDS, QUALITATIVE_FIELDS } from "@/engine/thousandx-lab/echo";
 import { buildCodexExecArgs, classifyCodexFailure, resolveCodexBinary, resolveCodexConfig, type CodexConfig } from "@/lib/perp-codex";
 
 export const LAB_PROMPT_VERSION = "1000x-lab-operator-v2-prompt-1";
+export const LAB_NARRATIVE_PROMPT_VERSION = "1000x-lab-analysis-narrative-1";
 export const LAB_CODEX_TIMEOUT_MS = 180_000;
 
 export const LAB_CODEX_PROMPT = `You fill qualitative context for a 1000x Lab operator ticket.
@@ -24,6 +25,23 @@ Return JSON with exactly two objects: qualitative and immutable_confirmation.
 qualitative may contain only thesis, strongest_bear_case, positioning_assessment, evidence_for, evidence_against, unknowns, factual_invalidation, and contextual_notes.
 Ground every claim in the supplied facts. Missing evidence stays unknown.
 Copy immutable_confirmation exactly. Do not add, drop, or alter any field.`;
+
+export const LAB_NARRATIVE_PROMPT = `You explain a 1000x Lab market assessment. The server has already chosen analysis_state.
+
+You may explain current market structure, why the setup is incomplete, which supplied setup is closest, evidence for continuation, evidence against continuation, positioning, the next deterministic event, and unknowns.
+
+You may not:
+- promote DEVELOPING or NO_SETUP to ACTIONABLE
+- invent a setup other than the server's Setup A or Setup B
+- propose an entry outside the server's deterministic A/B rules
+- change levels, the next trigger, or a failed predicate
+- choose size, leverage, or risk
+- bypass a failed predicate
+
+Return JSON with exactly two objects: narrative and immutable_confirmation.
+narrative may contain only market_structure, why_incomplete, closest_setup, evidence_for_continuation, evidence_against_continuation, positioning, next_deterministic_event, and unknowns.
+closest_setup and next_deterministic_event must equal the server values.
+Copy immutable_confirmation exactly. Ground every claim in the supplied assessment. Missing evidence stays unknown.`;
 
 const text = { type: "string" } as const;
 const finite = { type: "number" } as const;
@@ -109,6 +127,57 @@ const immutableConfirmation = {
   },
 } as const;
 
+export const LAB_NARRATIVE_OUTPUT_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["narrative", "immutable_confirmation"],
+  properties: {
+    narrative: {
+      type: "object",
+      additionalProperties: false,
+      required: [...NARRATIVE_FIELDS],
+      properties: {
+        market_structure: text,
+        why_incomplete: text,
+        closest_setup: { type: "string", enum: ["A", "B", "none"] },
+        evidence_for_continuation: { type: "array", items: text },
+        evidence_against_continuation: { type: "array", items: text },
+        positioning: text,
+        next_deterministic_event: text,
+        unknowns: { type: "array", items: text },
+      },
+    },
+    immutable_confirmation: {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "analysisState", "side", "closestSetup", "nextTrigger", "regime", "btcRegime",
+        "relReturn7d", "relReturn20d", "atr4h", "volumeRatio4h", "funding", "openInterest",
+        "reference", "zoneLow", "zoneHigh", "failedA", "failedB",
+      ],
+      properties: {
+        analysisState: { type: "string", enum: ["DEVELOPING", "NO_SETUP"] },
+        side: { anyOf: [{ type: "string", enum: ["LONG", "SHORT"] }, { type: "null" }] },
+        closestSetup: { type: "string", enum: ["A", "B", "none"] },
+        nextTrigger: text,
+        regime: text,
+        btcRegime: text,
+        relReturn7d: nullableFinite,
+        relReturn20d: nullableFinite,
+        atr4h: nullableFinite,
+        volumeRatio4h: nullableFinite,
+        funding: nullableFinite,
+        openInterest: nullableFinite,
+        reference: nullableFinite,
+        zoneLow: nullableFinite,
+        zoneHigh: nullableFinite,
+        failedA: { type: "array", items: text },
+        failedB: { type: "array", items: text },
+      },
+    },
+  },
+} as const;
+
 export const LAB_CODEX_OUTPUT_SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -151,7 +220,7 @@ function childEnv(binary: string): NodeJS.ProcessEnv {
   return env;
 }
 
-export async function runLabCodex(input: { promptContext: string; config?: CodexConfig; timeoutMs?: number }): Promise<LabCodexResult> {
+export async function runLabCodex(input: { promptContext: string; prompt?: string; schema?: unknown; config?: CodexConfig; timeoutMs?: number }): Promise<LabCodexResult> {
   let binary: string;
   try {
     binary = resolveCodexBinary();
@@ -162,14 +231,14 @@ export async function runLabCodex(input: { promptContext: string; config?: Codex
   const workdir = mkdtempSync(path.join(os.tmpdir(), "ce-lab-codex-"));
   const schemaPath = path.join(workdir, "schema.json");
   const lastMessagePath = path.join(workdir, "last-message.json");
-  writeFileSync(schemaPath, `${JSON.stringify(LAB_CODEX_OUTPUT_SCHEMA)}\n`);
+  writeFileSync(schemaPath, `${JSON.stringify(input.schema ?? LAB_CODEX_OUTPUT_SCHEMA)}\n`);
   const args = buildCodexExecArgs({
     model: config.model,
     reasoningEffort: config.reasoningEffort,
     schemaPath,
     lastMessagePath,
     workdir,
-    prompt: `${LAB_CODEX_PROMPT}\n\n${input.promptContext}`,
+    prompt: `${input.prompt ?? LAB_CODEX_PROMPT}\n\n${input.promptContext}`,
   });
   try {
     const result = await new Promise<{ exitCode: number | null; timedOut: boolean; stderr: string }>((resolve, reject) => {
