@@ -6,10 +6,10 @@ The goal of this feature is to automate the operator planning workflow in the 10
 1. The operator selects a capital scope and ticker symbol, then clicks **Analyze**.
 2. Conviction Engine (CE) takes a snapshot and evaluates the deterministic Setup A / Setup B level detector. If no valid structure exists, it halts immediately with `NO_STRUCTURE` and explains the failed predicate (Codex is not invoked).
 3. If structure is valid, CE builds a **deterministic trade skeleton** containing all pricing, stops, exits (3R/5R at 25/25), runner fraction (50%), 6-bar expiry, and mandatory cancellation rules.
-4. Codex (running via the local read-only CLI with strict JSON schema) is passed the snapshot facts and the deterministic trade skeleton. Codex fills strictly qualitative narrative and contextual fields (`thesis`, `strongest_bear_case`, `positioning_assessment`, `evidence_for`, `evidence_against`, `unknowns`, `factual_invalidation`, `contextual_notes`) while echoing the immutable skeleton.
-5. The server strictly verifies the immutable echo. Any discrepancy triggers `MODEL_BOUND_VIOLATION` and is rejected.
+4. Optional Codex enrichment (running via the local read-only CLI with strict JSON schema) is passed the snapshot facts and the deterministic trade skeleton. Codex fills strictly qualitative narrative and contextual fields (`thesis`, `strongest_bear_case`, `positioning_assessment`, `evidence_for`, `evidence_against`, `unknowns`, `factual_invalidation`, `contextual_notes`) while echoing the complete immutable envelope. Disabled, unavailable, timed-out, malformed, or rejected enrichment uses the deterministic narrative fallback; no model is required to save, check, or ARM.
+5. The server strictly verifies the immutable echo. Any discrepancy triggers `MODEL_BOUND_VIOLATION`; the model output is discarded and the deterministic fallback remains usable.
 6. The combined proposal is saved as a `DRAFT` plan revision, and the deterministic server-side `check()` is run. Only passing `check()` transitions the campaign to `VALIDATED`.
-7. At **ARM** time, a fresh market and risk check is re-run before locking the contract and rendering the manual ticket.
+7. At **ARM** time, a fresh market and risk check is re-run against the displayed, explicitly confirmed ticket before locking the contract. Changed terms require a new preview and confirmation.
 8. In parallel, JEV executes a shadow classification query against TypeSafe SystemOne (answering 5 structured classification questions) strictly logged to the journal without influencing risk, check, or ARM.
 
 ---
@@ -25,15 +25,25 @@ The goal of this feature is to automate the operator planning workflow in the 10
 | **ARM Check** | Fresh market facts + fresh account balance re-verification right before arming receipt lock | CE Engine | Deterministic gate |
 | **JEV (Shadow)** | Setup integrity, positioning quality, false-break risk, evidence conflict, continuation quality | TypeSafe SystemOne | Shadow journal only |
 
+### Policy amendment and activation
+
+This design proposes a new Lab policy, `1000x-lab-operator-v2`; it does not describe the currently active `1000x-lab-day0-v1` contract. Before enabling the new flow, implementation must amend `docs/1000X_LAB.md` in the same change and version the policy/config digests. The amendment must explicitly replace the current measured-target-only exit rule and unresolved runner/cancellation/expiry behavior with the rules below. Until then, retain the existing measured-fields-only Analyze behavior.
+
+The nearest opposing confirmed swing remains a separate eligibility fact: it must exist and provide at least 3R structural room. Never skip a nearer obstructing swing. The 3R/5R exits are prescribed v2 execution targets, not measured swings; a 5R exit does not assert 5R of unobstructed structural room. Preserve the measured swing and room in diagnostics.
+
+Existing scopes, plans, checks, and receipts retain their original policy identity. No silent migration or reinterpretation of v1 plans is allowed. The initial v2 flow uses newly created paper scopes; historical v1 records remain readable. Live-read ARM remains blocked with `Live Lab policy adoption required`; this design does not resolve the live-policy owner decisions or amend the sealed Perp sleeve.
+
 ### Explicit Precedence Hierarchy (included in Codex prompt)
 ```text
 PRECEDENCE:
-1. Deterministic facts and immutable bounds supplied in this request.
-2. docs/1000X_LAB.md
-3. docs/PERP_STRATEGY_CANON.md
+1. Thesis Canon: portfolio-wide permission and sealed-speculation constraints.
+2. docs/1000X_LAB.md: active, versioned Lab policy.
+3. Server-supplied snapshot facts and immutable terms implementing that policy.
 
-If the general Perp Strategy Canon conflicts with 1000x Lab rules, 1000X_LAB wins.
-Never modify a deterministic price, parameter, or setup classification to match general Canon.
+The general Perp Strategy Canon is not the Lab's pricing policy.
+Never modify server terms or choose action, size, or state.
+Report a policy/fact conflict as a diagnostic; do not resolve it by rewriting terms.
+The server must reject a policy-version mismatch before model execution.
 ```
 
 ---
@@ -42,7 +52,7 @@ Never modify a deterministic price, parameter, or setup classification to match 
 
 When a fresh snapshot is taken:
 1. **Setup A / B Detection**:
-   - If either setup fails all predicates, or both match ambiguously: returns `NO_STRUCTURE` with the exact failed predicate. Execution halts immediately—Codex is **not** called.
+   - If neither setup matches, or both match ambiguously: returns `NO_STRUCTURE` with the exact failed predicate. Execution halts immediately—Codex is **not** called.
 2. **Deterministic Trade Skeleton Construction**:
    - **Side**: `LONG` or `SHORT`
    - **Setup**: `A` or `B`
@@ -50,12 +60,12 @@ When a fresh snapshot is taken:
    - **Support Zone**: Measured base or swing range `{ low, high }`
    - **Entry Rung 1**: Retest level (Setup A: `reference ± 0.1 ATR`; Setup B: trigger bar close) with `risk_weight: 1.0`
    - **Structural Stop**: Setup A/B zone extreme `∓ 0.25 ATR`
-   - **Targets**:
+   - **Prescribed v2 execution targets (after the measured structural-room gate passes)**:
      - Target 1: Exactly **3R** (`price = entry ± 3 * distance`, `fraction: 0.25`)
      - Target 2: Exactly **5R** (`price = entry ± 5 * distance`, `fraction: 0.25`)
      - where `distance = Math.abs(entry - stop)`
    - **Runner Fraction**: Exactly **0.50** (ensuring $0.25 + 0.25 + 0.50 = 1.0$)
-   - **Expiry**: Exactly **six completed 4H bars** from the snapshot bar (`asOf + 6 * 4 hours`)
+   - **Expiry**: The exclusive UTC close boundary of the latest completed trigger candle plus six 4H intervals (`triggerCloseBoundary + 24 hours`). Normalize inclusive venue close timestamps to that boundary. Snapshot fetch time `asOf` never anchors or extends expiry. A trigger closing at 08:00 UTC expires at 08:00 UTC the next day even if fetched at 09:17 UTC. Missing, misaligned, stale, or incomplete trigger candles return `NO_STRUCTURE`.
    - **Mandatory Cancellation Rules**:
      - Setup A:
        - `"Mark breaches structural stop before fill"`
@@ -66,6 +76,8 @@ When a fresh snapshot is taken:
        - `"Mark breaches structural stop before fill"`
        - `"4H bar closes outside pullback zone before fill"`
        - `"Unfilled after 6 4H bars"`
+
+Cancellation text must be rendered from versioned predicates, not parsed back into executable rules. Stop breach is mark at/below stop for LONG and at/above stop for SHORT; Setup A extension is strictly more than 1.5 snapshot ATR through reference in the trade direction. Zone invalidation is a completed close below zone low for LONG or above zone high for SHORT (not a favorable exit from the zone). Expiry is reached at `now >= expiry`. Keep the original plan's ATR, zone, trigger, and expiry fixed on refresh. Evaluate available fresh facts before ARM; do not claim a historical stop touch from a current mark alone. Missing evidence needed for a predicate blocks ARM with an explicit reason. After ARM these remain manual cancellation instructions; there is no background monitor, venue cancellation, or automatic risk release.
 
 ---
 
@@ -84,41 +96,20 @@ When a fresh snapshot is taken:
    - Injects snapshot facts (regime, ATR, mark, funding, OI, relative returns).
    - Injects the deterministic trade skeleton in an `immutable` block.
    - Passes the mandatory precedence rules.
-3. **Execution via local Codex CLI**:
-   - Read-only sandbox (`--sandbox read-only`).
-   - JSON schema enforced via `--output-schema`.
-   - Output Schema expects:
-     ```json
-     {
-       "symbol": "string",
-       "side": "LONG" | "SHORT",
-       "setup": "A" | "B",
-       "thesis": "string",
-       "strongest_bear_case": "string",
-       "positioning_assessment": "string",
-       "evidence_for": ["string"],
-       "evidence_against": ["string"],
-       "unknowns": ["string"],
-       "factual_invalidation": "string",
-       "contextual_notes": "string",
-       "immutable_confirmation": {
-         "reference_level": number,
-         "support_low": number,
-         "support_high": number,
-         "entry_price": number,
-         "structural_stop": number,
-         "tp1_price": number,
-         "tp2_price": number,
-         "runner_fraction": number,
-         "expiry": "string"
-       }
-     }
-     ```
-4. **Server Verification**:
-   - The server verifies each numeric value in `immutable_confirmation` matches the engine's deterministic trade skeleton within tolerance ($10^{-6}$).
-   - If any value was altered: rejects with `MODEL_BOUND_VIOLATION`, discards the generation, and surfaces the failure diagnostic.
-   - Merges the deterministic skeleton with the valid qualitative fields into a complete `PlannerProposal`.
-   - Attaches provenance metadata: `snapshot_id`, `snapshot_digest`, `asOf`, `model`, `reasoning_effort`, `prompt_version`, `policy_version`.
+3. **Optional execution via local Codex CLI**:
+   - Read-only sandbox (`--sandbox read-only`), strict JSON schema (`--output-schema`), bounded execution timeout, and no automatic retry loop.
+   - Enrichment is optional and defaults to a deterministic narrative when disabled or unsuccessful. Preserve measured one-sentence thesis, bear case, and invalidation; unknown positioning stays unknown. Display `Qualitative analysis unavailable` with the reason when enrichment fails.
+   - The output has exactly two objects: `qualitative` and `immutable_confirmation`, with additional properties prohibited recursively.
+   - `qualitative` allows only `thesis`, `strongest_bear_case`, `positioning_assessment`, `evidence_for`, `evidence_against`, `unknowns`, `factual_invalidation`, and `contextual_notes`. Claims must be grounded in supplied facts; missing evidence must remain unknown. Narrative is never parsed into risk, permission, or execution terms.
+   - `immutable_confirmation` echoes the complete server envelope: scope/network/market identity, symbol, side, setup, snapshot ID/digest, policy ID/digest, config digest, trigger close boundary, reference, measured opposing swing/structural room, support zone, entry rungs including risk weights, structural stop, every target including type/price/R multiple/fraction, runner fraction, expiry, cancellation predicates and rendered strings, and deterministic proposal fields described below.
+4. **Server verification and proposal assembly**:
+   - Bind the request to the stored snapshot's scope, network, market/coin, digest, and policy. Reject identity mismatches or invalid evidence before invoking Codex; never use browser-supplied market or account facts.
+   - Validate the entire output schema. Compare the complete echo against the canonical server envelope, ignoring object-key order only. Require exact strings/enums/UTC timestamps, finite numeric equality without epsilon tolerance, and exact array membership/order. Missing, extra, or changed fields fail with `MODEL_BOUND_VIOLATION` (malformed JSON/schema has its own diagnostic).
+   - Never copy terms from the echo. Build `PlannerProposal` from the original server skeleton and an explicit qualitative allowlist. Store `contextual_notes`, diagnostics, and provenance separately because the existing proposal parser rejects extra fields.
+   - Explicitly supply all required proposal fields: server provider/timestamp/model metadata; server `decision: ENTER` for the eligible candidate (permission still requires `check()`); benchmark and derived theme; measured `consolidation_bars`, `pullback_bars`, and `fresh_4h_signal`; and policy-defined `next_review` and `event_blackout`. For v2, `next_review` remains `null` unless supplied by deterministic policy, and `event_blackout` retains existing deterministic policy/default behavior; neither is model-controlled. The candidate decision and these policy fields are included in the immutable envelope. Run `parseProposal` and existing ingest validation before saving.
+   - Attach provenance separately: `snapshot_id`, `snapshot_digest`, `asOf`, actual model/reasoning settings when available, `prompt_version`, `policy_version`, and enrichment status (`AVAILABLE`, `DISABLED`, `UNAVAILABLE`, `TIMEOUT`, or `REJECTED`). Fallback records must not pretend model-generated analysis exists.
+   - A timeout, missing CLI/credentials, malformed output, or bound violation discards all model fields and uses the deterministic fallback. These failures cannot alter the skeleton, bypass a failed deterministic gate, or block an otherwise valid deterministic workflow.
+   - Bind completion to the original scope, snapshot, policy, and expected plan revision. Late output must never overwrite a newer plan or an armed contract. Enrichment completing after persistence is journal-only; retrying analysis is an explicit new revision, not an automatic plan mutation.
 
 ---
 
@@ -130,24 +121,29 @@ When a fresh snapshot is taken:
 1. Snapshot + Deterministic Skeleton
    (if NO_STRUCTURE → halt & report predicate)
         ↓
-2. Codex Generates Qualitative Narrative
-   (verified against immutable echo)
+2. Deterministic narrative + optional bounded Codex enrichment
+   (complete echo verification; fallback on failure)
         ↓
 3. Save as DRAFT revision (planId)
         ↓
 4. labClient.check(campaignId, { snapshotId })
    - Evaluates risk, sizing, limits
-   - If PASS: state becomes VALIDATED, view rendered, ARM enabled
+   - If PASS: state becomes VALIDATED, checked ticket preview rendered
+   - ARM is available only for an eligible paper scope with current confirmation terms
    - If FAIL: state stays DRAFT, reasons displayed, ARM disabled
 ```
 
 ### ARM Fresh Re-Verification
+The initial check may find the snapshot stale after model execution. Report that failure honestly and require refresh/re-check; never renew source timestamps or extend the plan's expiry. Refresh re-evaluates the frozen proposal, not a silently regenerated skeleton.
+
 When the user clicks **ARM**:
-- Before writing the ARM receipt and locking the ticket:
-  1. Captures fresh snapshot (or enforces that existing snapshot is within `STALE_SECONDS` = 90s).
-  2. Re-runs `check()` with the fresh market and account state.
-  3. If mark moved past entry, stop was hit, account balance shifted, or risk bounds violated: rejects ARM with clear explanation.
-  4. Only if fresh re-verification passes is the manual ticket locked and generated.
+1. Preserve the existing request contract: `checkId`, confirmation of the displayed `ticketDigest`, and `idempotencyKey`. Reject live-read scopes with the existing live adoption block.
+2. Verify both market and account source evidence are no more than 90 seconds old and not future-dated. When either requires refresh, collect outside the SQLite transaction and run a new explicit check. A new check invalidates the previous check: return its preview/check ID/digest and require the operator to confirm it before any lock, even if the rounded ticket is unchanged.
+3. When the confirmed check's evidence is still fresh, use the internal deterministic evaluator inside ARM's transaction. Do not call the public mutating `check()` from ARM and thereby invalidate the check being confirmed.
+4. Re-evaluate risk, original expiry, and applicable setup/cancellation predicates against the frozen plan and current account/book state. Do not use a generic “mark moved past entry” test: Setup A intentionally waits for a retest from beyond entry. Use side-aware setup/extension rules. Account changes trigger reassessment; changed ticket terms or failed bounds require a new check and confirmation.
+5. Require the check to remain valid and bound to the current plan revision, policy/config, scope, and snapshot digest. Compare the re-evaluated rounded ticket digest to the displayed confirmed digest. Any mismatch or failing gate rejects ARM without a receipt; show the reason and offer refresh/re-check.
+6. Preserve the existing single SQLite transaction, optimistic revision checks, reservation updates, tamper checks, and receipt idempotency. Concurrent plan/account/book changes must be serialized or cause a conflict, never lock against obsolete terms. Keep duplicate-confirmation behavior bound to the original receipt/check.
+7. Only after these checks write the receipt and lock the manual ticket, recording the exact checked snapshot, policy, proposal, assessment, and ticket. Tickets retain `MANUAL ONLY — nothing submitted.`
 
 ---
 
@@ -162,7 +158,7 @@ Update `lib/thousandx-lab/jev.ts` to ask the SystemOne model the 5 specific clas
 
 - Stores `{ snapshot_hash, providerVersion, answers, confidence, createdAt }` in `lab1000x_jev_collections`.
 - Displayed only in the JEV diagnostics panel / journal.
-- Never feeds into `check()`, `validate()`, or `arm()`.
+- Never feeds into `check()`, `validate()`, or `arm()`. Missing credentials, timeout, malformed output, and provider failure are journal statuses, never workflow gates. Keep account addresses, portfolios, and credentials out of the provider payload; send only the market/structure facts needed for these questions.
 
 ---
 
@@ -171,17 +167,27 @@ Update `lib/thousandx-lab/jev.ts` to ask the SystemOne model the 5 specific clas
 1. **Deterministic Skeleton Unit Tests**:
    - Verifies 3R and 5R targets calculated accurately with 0.25 fractions.
    - Verifies 0.50 runner fraction.
-   - Verifies 6 4H bar expiry calculation.
+   - Verifies candle-boundary expiry, inclusive-close normalization, and rejection at the exact expiry boundary; refreshing never extends it.
+   - Verifies A-only and B-only acceptance, neither/both rejection, and the retained nearest-swing structural-room gate.
+   - Verifies v1 behavior remains unchanged and v2 requires its amended contract and matching policy/config digests.
    - Verifies mandatory cancellation condition generation.
 2. **Strict Echo & Bound Violation Tests**:
    - Matching confirmation passes verification.
-   - Altered price, stop, target, runner fraction, or expiry fails with `MODEL_BOUND_VIOLATION`.
+   - Mutating any immutable field (including identity, side/setup, expiry, fractions, weights, cancellations, and policy/snapshot bindings) fails with `MODEL_BOUND_VIOLATION`.
+   - Missing/extra fields, non-finite numbers, and malformed output are rejected; numeric changes smaller than 1e-6 are not accepted.
+   - Assembled proposals pass the existing strict parser; metadata and contextual notes remain separate.
+   - Disabled/missing/timed-out/rejected Codex yields the same deterministic terms and risk outcome as successful enrichment; late results cannot overwrite newer or locked plans.
 3. **State Transition Tests**:
    - Model response cannot directly transition state to `VALIDATED`.
    - Only `check()` transitions state to `VALIDATED` on pass, or keeps `DRAFT` on fail.
 4. **ARM Fresh Check Tests**:
-   - Stale or moved mark halts ARM with re-check required.
+   - Stale/future market or account evidence blocks; refresh creates a new preview requiring confirmation.
+   - Changed terms/check IDs cannot reuse an old confirmation, even if a refreshed rounded ticket happens to match.
+   - Valid Setup A retest waiting is not rejected merely because mark is beyond entry; cancellation and expiry breaches block.
+   - Concurrent plan/account/book changes, duplicate ARM requests, tampered terms, and live-read scopes preserve existing protection and idempotency.
    - Valid fresh check successfully issues receipt and locks ticket.
-5. **Full Suite & Linter**:
+5. **Shadow isolation**:
+   - JEV results and all provider failure modes leave deterministic check/ARM outcomes unchanged and expose no account data.
+6. **Full Suite & Linter**:
    - All tests pass with zero warnings.
    - TypeScript compilation and ESLint pass cleanly.
