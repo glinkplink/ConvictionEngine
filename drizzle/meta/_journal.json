@@ -50,6 +50,13 @@
       "when": 1790700000000,
       "tag": "0011_lab_operator_reports",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1790800000000,
+      "tag": "0012_lab_history_indexes",
+      "breakpoints": true
     }
   ]
 }

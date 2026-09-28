@@ -97,6 +97,13 @@ test("free prose cannot borrow a number or contradict a frozen fact", () => {
   if (!borrowed.ok) assert.equal(borrowed.code, "MODEL_BOUND_VIOLATION");
   const unknownClaim = verifyModelOutput(server, { qualitative: { claims: ["invented_entry"], explanation: "" }, immutable_confirmation: server });
   assert.equal(unknownClaim.ok, false);
+  const repeated = verifyModelOutput(server, { qualitative: { claims: ["reference", "reference"], explanation: "This remains a note." }, immutable_confirmation: server });
+  assert.equal(repeated.ok, true);
+  if (repeated.ok) assert.deepEqual(repeated.qualitative.evidence_for, ["Reference is 100."]);
+  const unset = { ...server, setup: "C" };
+  const rejected = verifyModelOutput(unset, { qualitative: qualitative(), immutable_confirmation: unset });
+  assert.equal(rejected.ok, false);
+  if (!rejected.ok) assert.equal(rejected.code, "MODEL_BOUND_VIOLATION");
   const empty = verifyModelOutput(server, { qualitative: { claims: [], explanation: "" }, immutable_confirmation: server });
   assert.equal(empty.ok, false);
   if (!empty.ok) assert.equal(empty.code, "MALFORMED");

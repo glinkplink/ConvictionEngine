@@ -51,6 +51,7 @@ export type AnalyzeSessionEffects = {
   setCampaignId: (id: string) => void;
   setJevStatus: (value: string | null) => void;
   refresh: () => Promise<void>;
+  onShadowSettled?: () => void;
 };
 
 function jevLabel(body: JevBody): string {
@@ -85,13 +86,13 @@ export async function runLabAnalyze(input: {
   if (isCurrent()) {
     effects.setJevStatus("collecting");
     void client.jev({ scopeId: input.scopeId, snapshotId: snap.snapshotId, analysisId }).then((row) => {
-      if (!isCurrent()) return;
       const body = row as JevBody;
-      if (body.snapshotId && body.snapshotId !== snap.snapshotId) return;
-      if (analysisId && body.analysisId && body.analysisId !== analysisId) return;
-      effects.setJevStatus(jevLabel(body));
+      const matches = (!body.snapshotId || body.snapshotId === snap.snapshotId) && (!analysisId || !body.analysisId || body.analysisId === analysisId);
+      if (isCurrent() && matches) effects.setJevStatus(jevLabel(body));
+      effects.onShadowSettled?.();
     }).catch(() => {
       if (isCurrent()) effects.setJevStatus("unavailable. collection failed");
+      effects.onShadowSettled?.();
     });
   }
   const operator = input.policyId === "1000x-lab-operator-v2";

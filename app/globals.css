@@ -367,7 +367,9 @@
 .lab1000x-metrics dd{margin:4px 0 0;font:700 16px var(--mono)}
 .lab1000x-picker{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:12px}
 .lab1000x-picker label,.lab1000x-actions label{display:flex;flex-direction:column;gap:6px;color:var(--dim);font-size:13px}
-.lab1000x-picker select,.lab1000x-actions input{min-height:40px;padding:8px;border:1px solid var(--line);border-radius:8px;background:#07161c}
+.lab1000x-picker select,.lab1000x-actions input,.lab1000x-actions select{min-height:40px;padding:8px;border:1px solid var(--line);border-radius:8px;background:#07161c}
+.lab1000x-panel details{margin-top:12px}
+.lab1000x-panel summary{cursor:pointer}
 .lab1000x-form{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0}
 .lab1000x-form label{display:flex;flex-direction:column;gap:6px;color:var(--dim);font-size:13px}
 .lab1000x-form input,.lab1000x-form select,.lab1000x-form textarea{min-height:40px;padding:8px;border:1px solid var(--line);border-radius:8px;background:#07161c;color:var(--text)}

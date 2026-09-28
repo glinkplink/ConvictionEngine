@@ -9,6 +9,28 @@ export type LabLoad = {
   campaigns?: LabCampaign[];
   snapshots?: LabSnapshotSummary[];
   milestones?: Array<Record<string, unknown>>;
+  books?: LabBook[];
+};
+
+export type LabBook = {
+  scopeId: string;
+  equityState: "paper" | "venue" | "unknown" | "stale";
+  tradingEquity: number | null;
+  protectedReserve: number | null;
+  nav: number | null;
+  highWaterNav: number | null;
+  lockedMilestone: number | null;
+  protectedFloor: number | null;
+  openCampaigns: number;
+  openSlots: number;
+  maxCampaigns: number;
+  bookRisk: number | null;
+  bookCap: number | null;
+  themeRisk: number | null;
+  themeName: string | null;
+  themeCap: number | null;
+  weeklyLockUntil: string | null;
+  stopoutLockUntil: string | null;
 };
 
 export type LabScope = {
@@ -20,17 +42,54 @@ export type LabScope = {
   adoptionStatus: string;
 };
 
+const CAMPAIGN_STATE_LABELS: Record<string, string> = {
+  DRAFT: "Draft",
+  VALIDATED: "Checked",
+  ARMED: "Armed",
+  MANAGING: "Managing",
+  HALTED: "Halted",
+  CLOSED: "Closed",
+  CANCELLED: "Cancelled",
+};
+
+export function campaignStateLabel(state: string): string {
+  return CAMPAIGN_STATE_LABELS[state] ?? "Saved campaign";
+}
+
+export function riskCheckHeading(input: { missing: boolean; blocked: boolean; headline: string | null; notice: string | null }): string {
+  if (input.missing) return "INPUT REQUIRED";
+  if (input.blocked) return "Blocked";
+  if (input.headline) return input.headline;
+  if (input.notice) return input.notice;
+  return "No result yet";
+}
+
+export function blockedResult(blockers: string[]): { heading: "Blocked"; reason: string; next: string } {
+  const reason = blockers.length ? blockers.join("; ") : "The check did not clear.";
+  const needsEvidence = blockers.some((item) => /stale|UNKNOWN|incomplete|future/i.test(item));
+  return {
+    heading: "Blocked",
+    reason,
+    next: needsEvidence ? "Refresh the market evidence, then check again." : "Resolve these blockers before ARM.",
+  };
+}
+
 export type LabCampaign = {
   id: string;
   scopeId: string;
   state: string;
   displaySymbol: string;
   marketId: string;
+  coin?: string;
   dex: string;
+  theme?: string;
   side: string;
   setup: string;
   paper: number;
   reserved: number;
+  authorizedR0?: number | null;
+  quantity?: number | null;
+  stopPrice?: number | null;
   planId: string | null;
   revision?: number;
   planRevision?: number | null;
@@ -59,16 +118,16 @@ export type LabCheckResult = {
   liveArmBlocked?: boolean;
   assessment?: {
     labProtectedCapitalFloor: number | null;
-    riskBasis: number;
-    r0: number;
-    riskFraction: number;
-    objectiveNav: number;
+    riskBasis: number | null;
+    r0: number | null;
+    riskFraction: number | null;
+    objectiveNav: number | null;
     fundingReview: boolean;
     feeSource: string;
     notCePermission: boolean;
     macroPermission?: "NOT EVALUATED" | "VETO";
-    bookRisk?: number;
-    themeRisk?: number;
+    bookRisk?: number | null;
+    themeRisk?: number | null;
   };
   view?: LabDecisionView;
 };
@@ -91,14 +150,14 @@ export type LabDecisionView = {
   expiry: string;
   cancellation: string[];
   dollarRisk: number | null;
-  authorizedR0: number;
-  riskFraction: number;
-  riskBasis: number;
-  bookRisk: number;
-  themeRisk: number;
+  authorizedR0: number | null;
+  riskFraction: number | null;
+  riskBasis: number | null;
+  bookRisk: number | null;
+  themeRisk: number | null;
   theme: string;
   marginRequired: number | null;
-  marginReserve: number;
+  marginReserve: number | null;
   leverage: number | null;
   policyId: string;
   snapshotAsOf: string | null;

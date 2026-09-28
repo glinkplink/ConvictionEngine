@@ -1,5 +1,6 @@
 import { FOUR_H_MS, validateCandleWindow, type LabCandle } from "./indicators";
 import { LAB_POLICY } from "./policy";
+import { acceptedBreakout, heldBreakoutBases, pullbackQuieter } from "./setup-measure";
 
 /**
  * Lab level reader. It measures a reference, zone, entry, stop, and target from stored 4H facts.
@@ -123,28 +124,12 @@ export function opposingTarget(side: Side, entry: number, stop: number, swings: 
 }
 
 function setupA(side: Side, candles: LabCandle[], atr: number, snapshot: LabLevelSnapshot, swings: Swing[]): Attempt {
-  const kind = side === "LONG" ? "high" : "low";
   const buffer = 0.1 * atr;
-  const candidates = swings.filter((swing) => swing.kind === kind).sort((a, b) => b.index - a.index);
-  let found: { level: number; zone: { low: number; high: number }; bars: number } | null = null;
-  for (const swing of candidates) {
-    const base = candles.slice(swing.index + 1, -1);
-    if (base.length < 6) continue;
-    const level = swing.price;
-    const breached = side === "LONG" ? base.some((bar) => bar.high > level + buffer) : base.some((bar) => bar.low < level - buffer);
-    if (breached) continue;
-    const close = candles[candles.length - 1].close;
-    const through = side === "LONG" ? close >= level + buffer : close <= level - buffer;
-    if (!through) continue;
-    const zone = side === "LONG"
-      ? { low: Math.min(...base.map((bar) => bar.low)), high: level }
-      : { low: level, high: Math.max(...base.map((bar) => bar.high)) };
-    if (zone.low > zone.high) continue;
-    found = { level, zone, bars: base.length };
-    break;
-  }
+  const foundBase = acceptedBreakout(heldBreakoutBases(side, candles, atr, swings));
+  const found = foundBase ? { level: foundBase.level, zone: foundBase.zone, bars: foundBase.base.length } : null;
   if (!found) return { ok: false, predicate: "no breakout retest" };
-  if (snapshot.volumeRatio4h === null || snapshot.volumeRatio4h < 1.3) return { ok: false, predicate: "breakout volume is below 1.3 times the prior average" };
+  if (snapshot.volumeRatio4h === null) return { ok: false, predicate: "volume ratio UNKNOWN" };
+  if (snapshot.volumeRatio4h < 1.3) return { ok: false, predicate: "breakout volume is below 1.3 times the prior average" };
   if (snapshot.mark !== null) {
     const extended = side === "LONG" ? snapshot.mark > found.level + 1.5 * atr : snapshot.mark < found.level - 1.5 * atr;
     if (extended) return { ok: false, predicate: "price is already extended beyond 1.5 ATR" };
@@ -184,13 +169,7 @@ function setupB(side: Side, candles: LabCandle[], atr: number, swings: Swing[]):
   if (side === "SHORT" && !(last.close < previous.low)) return { ok: false, predicate: "4H close did not break the previous bar low" };
   const zone = { low: candles[swing.index].low, high: candles[swing.index].high };
   if (!(zone.low <= last.close && last.close <= zone.high)) return { ok: false, predicate: "entry is outside the planned zone" };
-  const pullback = candles.slice(-barsAfter);
-  const impulse = candles.slice(-(barsAfter * 2), -barsAfter);
-  if (impulse.length) {
-    const pullbackVolume = pullback.reduce((sum, bar) => sum + bar.volume, 0) / pullback.length;
-    const impulseVolume = impulse.reduce((sum, bar) => sum + bar.volume, 0) / impulse.length;
-    if (impulseVolume && pullbackVolume >= impulseVolume) return { ok: false, predicate: "pullback volume is not below the impulse" };
-  }
+  if (pullbackQuieter(candles, barsAfter) === false) return { ok: false, predicate: "pullback volume is not below the impulse" };
   const entry = last.close;
   const stop = side === "LONG" ? zone.low - 0.25 * atr : zone.high + 0.25 * atr;
   if (!(entry > 0) || !(stop > 0)) return { ok: false, predicate: "stop or entry is not positive" };
@@ -258,7 +237,6 @@ export function readLabLevels(snapshot: LabLevelSnapshot, now: Date): LabLevelRe
   const window = validateCandleWindow(snapshot.candles4h, FOUR_H_MS, now.getTime(), 1);
   if (window.error || !window.candles.length) return none(window.error ?? "candle window is incomplete");
   if (snapshot.atr4h === null || !(snapshot.atr4h > 0)) return none("ATR UNKNOWN");
-  if (snapshot.volumeRatio4h === null) return none("volume ratio UNKNOWN");
   const side = direction(snapshot);
   if (typeof side !== "string") return none(side.predicate);
   const candles = window.candles;

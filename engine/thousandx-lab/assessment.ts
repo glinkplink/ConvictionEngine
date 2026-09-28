@@ -1,6 +1,7 @@
 import { sha256Canonical } from "./hash";
 import { FOUR_H_MS, validateCandleWindow, type LabCandle } from "./indicators";
 import { direction, opposingTarget, readLabLevels, swingsOf, type LabLevelProposal, type LabLevelSnapshot, type Side, type Swing } from "./levels";
+import { heldBreakoutBases, pullbackQuieter } from "./setup-measure";
 
 /**
  * Closest setup, for research and the Analyze screen only.
@@ -210,35 +211,22 @@ function located(input: {
 function inspectA(side: Side, candles: LabCandle[], atr: number, snapshot: LabLevelSnapshot, swings: Swing[]): SetupReport {
   const kind = side === "LONG" ? "high" : "low";
   const buffer = 0.1 * atr;
-  const candidates = swings.filter((swing) => swing.kind === kind).sort((a, b) => b.index - a.index);
+  const candidates = swings.filter((swing) => swing.kind === kind);
   if (!candidates.length) {
     const reason = side === "LONG" ? "no confirmed swing high" : "no confirmed swing low";
     return emptyReport("A", [reason], fillGates(SETUP_A_GATES, [gate("confirmed_swing", "FAIL", reason)], "NOT_APPLICABLE", reason));
   }
-  let holding: Swing | null = null;
-  let base: LabCandle[] = [];
-  for (const swing of candidates) {
-    const bars = candles.slice(swing.index + 1, -1);
-    if (!bars.length) continue;
-    const breached = side === "LONG"
-      ? bars.some((bar) => bar.high > swing.price + buffer)
-      : bars.some((bar) => bar.low < swing.price - buffer);
-    if (breached) continue;
-    holding = swing;
-    base = bars;
-    break;
-  }
+  const holding = heldBreakoutBases(side, candles, atr, swings)[0] ?? null;
   if (!holding) {
     return emptyReport("A", ["no breakout retest"], fillGates(SETUP_A_GATES, [
       gate("confirmed_swing", "PASS", `confirmed swing ${kind} exists`),
       gate("unbreached_base", "FAIL", "no breakout retest"),
     ], "NOT_APPLICABLE", "no unbreached base, so later Setup A gates do not apply"));
   }
-  const level = holding.price;
-  const zone = side === "LONG"
-    ? { low: Math.min(...base.map((bar) => bar.low)), high: level }
-    : { low: level, high: Math.max(...base.map((bar) => bar.high)) };
-  if (zone.low > zone.high) {
+  const level = holding.level;
+  const base = holding.base;
+  const zone = holding.zone;
+  if (!holding.ordered) {
     return emptyReport("A", ["no breakout retest"], fillGates(SETUP_A_GATES, [
       gate("confirmed_swing", "PASS", `confirmed swing ${kind} at ${num(level)}`),
       gate("unbreached_base", "FAIL", "zone is not ordered"),
@@ -379,14 +367,9 @@ function inspectB(side: Side, candles: LabCandle[], atr: number, swings: Swing[]
   if (!inside) missing.push("entry is outside the planned zone");
   else satisfied.push("close is inside the swing zone");
   if (barsAfter >= 2 && broke && inside) {
-    const pullback = candles.slice(-barsAfter);
-    const impulse = candles.slice(-(barsAfter * 2), -barsAfter);
-    if (impulse.length) {
-      const pullbackVolume = pullback.reduce((sum, bar) => sum + bar.volume, 0) / pullback.length;
-      const impulseVolume = impulse.reduce((sum, bar) => sum + bar.volume, 0) / impulse.length;
-      if (impulseVolume && pullbackVolume >= impulseVolume) missing.push("pullback volume is not below the impulse");
-      else satisfied.push("pullback volume is below the impulse");
-    }
+    const quieter = pullbackQuieter(candles, barsAfter);
+    if (quieter === false) missing.push("pullback volume is not below the impulse");
+    else if (quieter === true) satisfied.push("pullback volume is below the impulse");
     if (!(last.close > 0) || !(stop > 0)) failed.push("stop or entry is not positive");
     else {
       const target = opposingTarget(side, last.close, stop, swings);
@@ -744,7 +727,7 @@ export function assessLabMarket(snapshot: LabLevelSnapshot, now: Date, evidence:
   const latestClose = window.candles.at(-1)?.close ?? null;
   if (window.error || !window.candles.length || snapshot.atr4h === null || !(snapshot.atr4h > 0)) {
     const reason = window.error || !window.candles.length ? (window.error ?? "candle window is incomplete") : "ATR UNKNOWN";
-    const availability = window.error ? candleAvailability(window.error) : snapshot.atr4h === null || !(snapshot.atr4h > 0) ? "missing" as const : "missing" as const;
+    const availability = window.error ? candleAvailability(window.error) : "missing" as const;
     const predicates = fillGates(SETUP_A_GATES, [], "NOT_APPLICABLE", reason);
     const setupA = emptyReport("A", [], predicates);
     const setupB = emptyReport("B", [], fillGates(SETUP_B_GATES, [], "NOT_APPLICABLE", reason));
@@ -816,10 +799,7 @@ export function assessLabMarket(snapshot: LabLevelSnapshot, now: Date, evidence:
   } else {
     setupA = inspectA(side, candles, snapshot.atr4h, snapshot, swings);
     setupB = inspectB(side, candles, snapshot.atr4h, swings);
-    if (snapshot.volumeRatio4h === null) {
-      setupA = downgradeUnknownVolume(setupA);
-      setupB = downgradeUnknownVolume(setupB);
-    }
+    if (snapshot.volumeRatio4h === null) setupA = downgradeUnknownVolume(setupA);
   }
   const read = readLabLevels(snapshot, now);
   const actionableSetup = read.status === "STRUCTURE" ? read.proposal.setup : null;

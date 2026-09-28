@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 
-import { applyLevelRead, emptyLabForm, missingStructuralInputs, sameBound, structuralProposal, visibleTicket } from "../data/thousandx-lab.ts";
+import { applyLevelRead, blockedResult, emptyLabForm, missingStructuralInputs, riskCheckHeading, sameBound, structuralProposal, visibleTicket } from "../data/thousandx-lab.ts";
 
 const dashboard = fs.readFileSync(new URL("../components/Dashboard.tsx", import.meta.url), "utf8");
 const lab = fs.readFileSync(new URL("../components/ThousandXLab.tsx", import.meta.url), "utf8");
@@ -31,7 +31,10 @@ test("Lab labels distinguish paper, manual tickets, and native SQLite", () => {
   assert.match(lab, /Analyze/);
   assert.match(lab, /Paper analysis/);
   const result = fs.readFileSync(new URL("../components/thousandx-lab/RiskCheck.tsx", import.meta.url), "utf8");
-  assert.match(result, /INPUT REQUIRED/);
+  assert.match(result, /riskCheckHeading/);
+  assert.match(result, /blockedResult/);
+  assert.match(result, /Not evaluated/);
+  assert.match(fs.readFileSync(new URL("../data/thousandx-lab.ts", import.meta.url), "utf8"), /INPUT REQUIRED/);
   assert.match(result, /Setup and risk calculation/);
   assert.match(result, /NOT EVALUATED/);
   assert.match(result, /fact\.label/);
@@ -81,6 +84,37 @@ test("Lab labels distinguish paper, manual tickets, and native SQLite", () => {
   assert.equal(recheck.includes("revisePlan"), false);
   assert.equal(recheck.includes("createPlan"), false);
   assert.equal(recheck.includes(".analyze("), false);
+  assert.match(lab, /lab-arm:\$\{check\.checkId\}/);
+  assert.match(lab, /labClient\.action/);
+  assert.match(lab, /Still reading the market/);
+  assert.match(lab, /labMarketId/);
+  assert.match(lab, /resolveLabMarket\(dexDraft, coinDraft\)/);
+  assert.equal(lab.includes("value.toUpperCase()"), false);
+  assert.match(lab, /visibleBundle/);
+  assert.match(lab, /onShadowSettled/);
+  assert.equal(lab.includes("crypto.randomUUID"), false);
+  const panel = fs.readFileSync(new URL("../components/thousandx-lab/CampaignPanel.tsx", import.meta.url), "utf8");
+  assert.match(panel, /explicitFinite/);
+  assert.match(panel, /reduceSubmission/);
+  assert.match(panel, /Total campaign P&L/);
+  assert.match(panel, /Reduction P&L/);
+  assert.match(panel, /operator-report/);
+  assert.match(panel, /phase: "instruction"/);
+  const journal = fs.readFileSync(new URL("../components/thousandx-lab/Journal.tsx", import.meta.url), "utf8");
+  assert.match(journal, /JSON\.parse/);
+  assert.match(journal, /catch/);
+  assert.equal(journal.includes("getElementById"), false);
+});
+
+test("a blocked check leads with the blocker instead of the structural headline", () => {
+  assert.equal(riskCheckHeading({ missing: false, blocked: true, headline: "Valid Setup A detected.", notice: null }), "Blocked");
+  assert.equal(riskCheckHeading({ missing: true, blocked: true, headline: "Valid Setup A detected.", notice: null }), "INPUT REQUIRED");
+  assert.equal(riskCheckHeading({ missing: false, blocked: false, headline: "Valid Setup A detected.", notice: null }), "Valid Setup A detected.");
+  const stale = blockedResult(["snapshot stale"]);
+  assert.equal(stale.heading, "Blocked");
+  assert.match(stale.reason, /snapshot stale/);
+  assert.match(stale.next, /Refresh the market evidence/);
+  assert.match(blockedResult(["portfolio planned-loss cap"]).next, /Resolve these blockers before ARM/);
 });
 
 test("a level read fills measured prices and leaves runner, cancellation, and expiry blank", () => {

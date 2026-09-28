@@ -13,6 +13,7 @@ import { LAB_POLICY_ID, LAB_POLICY_V2_ID, LAB_STANDARD_PERPS_ONLY, LAB_THEME_CLA
 import { validateCandleWindow, type LabCandle } from "../engine/thousandx-lab/indicators.ts";
 import { closeSqliteConnection } from "../db/sqlite-connection.ts";
 import { openSqliteLabStore } from "../db/sqlite-thousandx-lab-store.ts";
+import { resolveLabMarket } from "../lib/thousandx-lab/market-id.ts";
 import { createLabService } from "../lib/thousandx-lab/service.ts";
 import { ALLOWED_INFO_TYPES, INFO_ENDPOINTS, assembleLabSnapshot, readLabMarket, type LabMarketFacts } from "../lib/thousandx-lab/snapshot.ts";
 import { HyperliquidClient } from "../lib/hyperliquid-client.ts";
@@ -155,6 +156,23 @@ test("paper check, ARM, replay, instruction, and completion stay local", async (
   db.close();
 });
 
+test("a missing sealed snapshot is a service error", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-missing-snap-"));
+  const db = new Database(path.join(dir, "lab.sqlite"));
+  const { service } = serviceFor(db);
+  const scope = service.createScope({ mode: "paper", network: "testnet" });
+  const snap = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
+  const plan = service.createPlan({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH", snapshotId: snap.snapshotId, proposal: operatorTicket(snap.levels) });
+  const fresh = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
+  db.prepare("DELETE FROM lab1000x_snapshots WHERE id=?").run(snap.snapshotId);
+  assert.throws(() => service.check(plan.campaignId, { snapshotId: fresh.snapshotId }), (error: unknown) => {
+    assert.match(error instanceof Error ? error.message : "", /sealed plan snapshot is missing/);
+    assert.equal(error instanceof TypeError, false);
+    return true;
+  });
+  db.close();
+});
+
 test("stale and future evidence do not move the latch, and live ARM is blocked", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-"));
   const db = new Database(path.join(dir, "lab.sqlite"));
@@ -171,6 +189,19 @@ test("stale and future evidence do not move the latch, and live ARM is blocked",
   db.prepare("UPDATE lab1000x_snapshots SET as_of=? WHERE id=?").run("2026-09-26T18:00:00.000Z", snap.snapshotId);
   const stale = service.check(plan.campaignId, { snapshotId: snap.snapshotId });
   assert.equal(stale.persistedAccount, false);
+  assert.ok(stale.reasons?.includes("snapshot stale"));
+  assert.equal(stale.reasons?.includes("floor exhausted"), false);
+  assert.equal(stale.reasons?.includes("risk basis is zero"), false);
+  assert.equal(stale.assessment.milestone, null);
+  assert.equal(stale.assessment.riskBasis, null);
+  assert.equal(stale.assessment.highWater, null);
+  assert.equal(stale.assessment.bookRisk, null);
+  assert.equal(stale.assessment.themeRisk, null);
+  assert.equal(stale.view?.riskBasis, null);
+  assert.equal(stale.view?.bookRisk, null);
+  assert.equal(stale.view?.themeRisk, null);
+  assert.equal(stale.view?.authorizedR0, null);
+  assert.equal(stale.view?.quantities.length, 0);
   const live = service.createScope({ mode: "live-read", network: "mainnet", accountAddress: "0x0000000000000000000000000000000000000001" });
   assert.equal(live.scope.policyId, LAB_POLICY_ID);
   const livePlan = service.createPlan({ scopeId: live.scope.id, marketId: "ETH", dex: "", coin: "ETH", proposal: proposal() });
@@ -308,6 +339,48 @@ test("additive migration creates the lab tables on a disposable database", () =>
     "lab1000x_account_state", "lab1000x_arm_receipts", "lab1000x_campaigns", "lab1000x_cashflows", "lab1000x_checks", "lab1000x_events",
     "lab1000x_jev_collections", "lab1000x_milestones", "lab1000x_oi_samples", "lab1000x_plans", "lab1000x_scopes", "lab1000x_snapshots", "lab1000x_violations",
   ]);
+  db.close();
+});
+
+test("schema backfill runs once per database, and load skips snapshot payloads", () => {
+  const db = new Database(":memory:");
+  let backfills = 0;
+  const exec = db.exec.bind(db);
+  db.exec = (sql: string) => {
+    if (sql.includes("INSERT INTO lab1000x_jev_links")) backfills += 1;
+    return exec(sql);
+  };
+  const queries: string[] = [];
+  const prepare = db.prepare.bind(db);
+  db.prepare = ((sql: string) => {
+    queries.push(sql);
+    return prepare(sql);
+  }) as typeof db.prepare;
+  const first = openSqliteLabStore(db);
+  const second = openSqliteLabStore(db);
+  assert.equal(first, second);
+  assert.equal(backfills, 1);
+  const indexes = prepare("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'lab1000x_%'").all() as Array<{ name: string }>;
+  const names = new Set(indexes.map((row) => row.name));
+  for (const name of [
+    "lab1000x_snapshots_scope", "lab1000x_events_scope", "lab1000x_events_campaign", "lab1000x_checks_scope", "lab1000x_checks_campaign",
+    "lab1000x_plans_scope", "lab1000x_plans_campaign", "lab1000x_cashflows_scope", "lab1000x_violations_scope", "lab1000x_violations_campaign",
+  ]) assert.equal(names.has(name), true, name);
+  queries.length = 0;
+  first.listSnapshotSummaries("missing");
+  const summary = queries.filter((sql) => sql.includes("lab1000x_snapshots"));
+  assert.equal(summary.length, 1);
+  assert.equal(summary[0]?.includes("payload_json"), false);
+  queries.length = 0;
+  first.getSnapshot("missing");
+  assert.ok(queries.some((sql) => sql.includes("SELECT * FROM lab1000x_snapshots")));
+  const service = createLabService(first, { now: () => NOW, reader: async () => facts() });
+  service.createScope({ mode: "paper", network: "testnet" });
+  queries.length = 0;
+  service.load();
+  const loaded = queries.filter((sql) => sql.includes("lab1000x_snapshots"));
+  assert.ok(loaded.length > 0);
+  assert.equal(loaded.some((sql) => sql.includes("payload_json") || sql.includes("SELECT *")), false);
   db.close();
 });
 
@@ -1202,7 +1275,7 @@ test("research persistence failures keep the deterministic assessment and do not
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-persist-"));
   const db = new Database(path.join(dir, "lab.sqlite"));
   const store = openSqliteLabStore(db);
-  let failAssessment = true;
+  const failAssessment = true;
   let failAttempt = false;
   const proxied = new Proxy(store, {
     get(target, prop, receiver) {
@@ -1314,6 +1387,35 @@ test("each scope keeps its own observation, and an older campaign does not attac
   db.close();
 });
 
+test("closing one of three armed campaigns frees a slot for a fourth", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-slots-"));
+  const db = new Database(path.join(dir, "lab.sqlite"));
+  const { store, service } = serviceFor(db);
+  const scope = service.createScope({ mode: "paper", network: "testnet" });
+  const armed = [];
+  for (const [index, coin] of ["ETH", "SOL", "AVAX"].entries()) {
+    armed.push(await armCoin(service, scope.scope.id, coin, `slot ${coin}`, `slot-${index}`));
+  }
+  const blockedSnap = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "LINK", dex: "", coin: "LINK" });
+  const blockedPlan = service.createPlan({ scopeId: scope.scope.id, marketId: "LINK", dex: "", coin: "LINK", snapshotId: blockedSnap.snapshotId, proposal: operatorTicket(blockedSnap.levels, { thesis: "fourth before release" }) });
+  const blocked = service.check(blockedPlan.campaignId, { snapshotId: blockedSnap.snapshotId });
+  assert.equal(blocked.allowed, false);
+  assert.ok(blocked.reasons?.includes("max campaigns"));
+  const filled = service.load() as { books: Array<{ openSlots: number; openCampaigns: number; bookRisk: number | null }> };
+  assert.equal(filled.books[0]?.openCampaigns, 3);
+  assert.equal(filled.books[0]?.openSlots, 0);
+  assert.equal(typeof filled.books[0]?.bookRisk, "number");
+  service.act(armed[0].plan.campaignId, { action: "close", phase: "operator-report", outcome: "closed", realizedPnl: 1 });
+  assert.equal((service.load() as { books: Array<{ openSlots: number }> }).books[0]?.openSlots, 1);
+  assert.equal(store.getCampaign(armed[0].plan.campaignId)?.reserved, 0);
+  const fresh = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "LINK", dex: "", coin: "LINK" });
+  const opened = service.check(blockedPlan.campaignId, { snapshotId: fresh.snapshotId });
+  assert.equal(opened.allowed, true, opened.reasons?.join("; "));
+  await service.arm(blockedPlan.campaignId, { checkId: opened.checkId, confirmation: opened.ticketDigest, acknowledged: true, idempotencyKey: "fourth" });
+  assert.equal(store.getCampaign(blockedPlan.campaignId)?.state, "ARMED");
+  db.close();
+});
+
 test("halted close releases the slot, instruction cancel does not, and handoff keeps the plan mark", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-"));
   const db = new Database(path.join(dir, "lab.sqlite"));
@@ -1347,6 +1449,14 @@ test("halted close releases the slot, instruction cancel does not, and handoff k
   assert.equal(released.released, true);
   assert.equal(store.getCampaign(plan.campaignId)?.state, "CLOSED");
   assert.equal(store.getCampaign(plan.campaignId)?.reserved, 0);
+  mark = 104;
+  const halted = await armCoin(service, scope.scope.id, "SOL", "halted cancel", "halted-cancel");
+  db.prepare("UPDATE lab1000x_campaigns SET state='HALTED', reserved=1 WHERE id=?").run(halted.plan.campaignId);
+  const cancelled = service.act(halted.plan.campaignId, { action: "cancel", phase: "operator-report", outcome: "unfilled" });
+  assert.equal(cancelled.released, true);
+  assert.equal(store.getCampaign(halted.plan.campaignId)?.state, "CANCELLED");
+  assert.equal(store.getCampaign(halted.plan.campaignId)?.reserved, 0);
+  assert.ok(store.getCampaign(halted.plan.campaignId)?.closedAt);
   db.prepare("UPDATE lab1000x_account_state SET paper_trading_equity=25000 WHERE scope_id=?").run(scope.scope.id);
   const flow = service.cashflow({ scopeId: scope.scope.id, kind: "deposit", amount: 1, note: "basis already crossed" });
   assert.equal(flow.milestoneUnchanged, false);
@@ -1701,9 +1811,11 @@ test("known zero stopouts count toward the two-stopout cooldown", async () => {
   const blockedPlan = service.createPlan({ scopeId: scope.scope.id, marketId: "LINK", dex: "", coin: "LINK", snapshotId: blockedSnap.snapshotId, proposal: operatorTicket(blockedSnap.levels, { thesis: "two zeros" }) });
   const blocked = service.check(blockedPlan.campaignId, { snapshotId: blockedSnap.snapshotId });
   assert.ok(blocked.reasons?.includes("two campaign stopouts cooldown"), blocked.reasons?.join("; "));
+  assert.equal(service.load().books.find((book) => book.scopeId === scope.scope.id)?.stopoutLockUntil, "2026-09-28T18:30:00.000Z");
   db.prepare("UPDATE lab1000x_campaigns SET actual_net_pnl=NULL WHERE id=?").run(second.plan.campaignId);
   const unknown = service.check(blockedPlan.campaignId, { snapshotId: blockedSnap.snapshotId });
   assert.equal(unknown.reasons?.includes("two campaign stopouts cooldown"), false, unknown.reasons?.join("; "));
+  assert.equal(service.load().books.find((book) => book.scopeId === scope.scope.id)?.stopoutLockUntil, null);
   db.prepare("UPDATE lab1000x_campaigns SET actual_net_pnl=0 WHERE id=?").run(second.plan.campaignId);
   const knownAgain = service.check(blockedPlan.campaignId, { snapshotId: blockedSnap.snapshotId });
   assert.ok(knownAgain.reasons?.includes("two campaign stopouts cooldown"), knownAgain.reasons?.join("; "));
@@ -1712,6 +1824,7 @@ test("known zero stopouts count toward the two-stopout cooldown", async () => {
   const expiredPlan = service.createPlan({ scopeId: scope.scope.id, marketId: "DOGE", dex: "", coin: "DOGE", snapshotId: expiredSnap.snapshotId, proposal: operatorTicket(expiredSnap.levels, { thesis: "stopouts expired" }) });
   const expired = service.check(expiredPlan.campaignId, { snapshotId: expiredSnap.snapshotId });
   assert.equal(expired.reasons?.includes("two campaign stopouts cooldown"), false, expired.reasons?.join("; "));
+  assert.equal(service.load().books.find((book) => book.scopeId === scope.scope.id)?.stopoutLockUntil, null);
 
   const mixed = service.createScope({ mode: "paper", network: "testnet" });
   clock = new Date("2026-09-26T18:30:00.000Z");
@@ -1724,6 +1837,82 @@ test("known zero stopouts count toward the two-stopout cooldown", async () => {
   const mixedCheck = service.check(mixedPlan.campaignId, { snapshotId: mixedSnap.snapshotId });
   assert.ok(mixedCheck.reasons?.includes("two campaign stopouts cooldown"), mixedCheck.reasons?.join("; "));
   assert.equal(mixedCheck.reasons?.includes("weekly equity loss cooldown"), false);
+  db.close();
+});
+
+test("book caps use the canonical risk basis, and a live book does not show the paper seed", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-book-"));
+  const db = new Database(path.join(dir, "lab.sqlite"));
+  const { service } = serviceFor(db);
+  const paper = service.createScope({ mode: "paper", network: "testnet" });
+  const fresh = service.load().books.find((book) => book.scopeId === paper.scope.id);
+  assert.equal(fresh?.equityState, "paper");
+  assert.equal(fresh?.tradingEquity, 280);
+  assert.equal(fresh?.bookCap, 280 * 0.08);
+  assert.equal(fresh?.themeCap, 280 * 0.06);
+  db.prepare("UPDATE lab1000x_account_state SET paper_trading_equity=?, locked_milestone=? WHERE scope_id=?").run(25000, 25000, paper.scope.id);
+  const locked = service.load().books.find((book) => book.scopeId === paper.scope.id);
+  assert.equal(locked?.bookCap, 600);
+  assert.equal(locked?.themeCap, 450);
+
+  const live = service.createScope({ mode: "live-read", network: "mainnet", accountAddress: "0x0000000000000000000000000000000000000001" });
+  const unread = service.load().books.find((book) => book.scopeId === live.scope.id);
+  assert.equal(unread?.equityState, "unknown");
+  assert.equal(unread?.tradingEquity, null);
+  assert.equal(unread?.nav, null);
+  assert.equal(unread?.bookCap, null);
+  assert.equal(unread?.themeCap, null);
+  assert.notEqual(unread?.tradingEquity, 280);
+
+  const venue = createLabService(openSqliteLabStore(db), {
+    now: () => NOW,
+    reader: async () => ({ ...facts(), tradingEquity: 10000, equitySource: "venue" as const, accountAsOf: NOW.toISOString() }),
+  });
+  await venue.takeSnapshot({ scopeId: live.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
+  const identified = venue.load().books.find((book) => book.scopeId === live.scope.id);
+  assert.equal(identified?.equityState, "venue");
+  assert.equal(identified?.tradingEquity, 10000);
+  assert.equal(identified?.nav, 10000);
+  assert.equal(identified?.bookCap, 800);
+  assert.equal(identified?.themeCap, 600);
+  assert.equal(identified?.protectedReserve, null);
+  db.prepare("UPDATE lab1000x_snapshots SET as_of=?, account_as_of=? WHERE scope_id=?").run("2026-09-26T17:00:00.000Z", "2026-09-26T17:00:00.000Z", live.scope.id);
+  const stale = venue.load().books.find((book) => book.scopeId === live.scope.id);
+  assert.equal(stale?.equityState, "stale");
+  assert.equal(stale?.tradingEquity, 10000);
+  assert.notEqual(stale?.tradingEquity, 280);
+  db.close();
+});
+
+test("a namespaced ticker is normalized once and a conflicting id is rejected", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-market-"));
+  const db = new Database(path.join(dir, "lab.sqlite"));
+  const seen: Array<{ marketId: string; dex: string; coin: string }> = [];
+  const store = openSqliteLabStore(db);
+  const service = createLabService(store, {
+    now: () => NOW,
+    reader: async (request) => {
+      seen.push({ marketId: request.marketId, dex: request.dex, coin: request.coin });
+      return facts();
+    },
+  });
+  const scope = service.createScope({ mode: "paper", network: "testnet" });
+  const resolved = resolveLabMarket("xyz", "xyz:GOLD");
+  if ("error" in resolved) throw new Error(resolved.error);
+  const snap = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: resolved.marketId, dex: resolved.dex, coin: resolved.coin });
+  assert.deepEqual(seen, [{ marketId: "xyz:GOLD", dex: "xyz", coin: "GOLD" }]);
+  const stored = store.getSnapshot(snap.snapshotId);
+  assert.equal(stored?.coin, "GOLD");
+  assert.equal(stored?.marketId, "xyz:GOLD");
+  assert.equal(stored?.displaySymbol, "GOLD");
+  await assert.rejects(
+    () => service.takeSnapshot({ scopeId: scope.scope.id, marketId: "xyz:XYZ:GOLD", dex: "xyz", coin: "XYZ:GOLD" }),
+    /market id, DEX, and coin do not match/,
+  );
+  assert.throws(
+    () => service.createPlan({ scopeId: scope.scope.id, marketId: "xyz:XYZ:GOLD", dex: "xyz", coin: "XYZ:GOLD", snapshotId: snap.snapshotId, proposal: proposal() }),
+    /market id, DEX, and coin do not match/,
+  );
   db.close();
 });
 

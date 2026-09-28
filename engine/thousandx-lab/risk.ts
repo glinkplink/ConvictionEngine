@@ -10,35 +10,37 @@ export type TakeProfit = { price: number; quantity: number; fraction: number };
 
 export type Assessment = {
   allowed: boolean;
+  /** False when freshness blocked the check before capital, exposure, or size were calculated. */
+  calculated: boolean;
   reasons: string[];
-  milestone: MilestoneState;
-  highWater: number;
-  drawdownFromH: number;
-  stage: string;
-  riskFraction: number;
-  r0: number;
-  latch: DayLatch;
+  milestone: MilestoneState | null;
+  highWater: number | null;
+  drawdownFromH: number | null;
+  stage: string | null;
+  riskFraction: number | null;
+  r0: number | null;
+  latch: DayLatch | null;
   leverage: number | null;
   quantities: number[];
   rungPrices: number[];
   displayedRungPrices: number[];
   notionals: number[];
-  totalNotional: number;
-  plannedLoss: number;
-  displayedPlannedLoss: number;
-  friction: number;
-  frictionR: number;
-  fundingR: number;
+  totalNotional: number | null;
+  plannedLoss: number | null;
+  displayedPlannedLoss: number | null;
+  friction: number | null;
+  frictionR: number | null;
+  fundingR: number | null;
   fundingReview: boolean;
-  marginRequired: number;
-  marginReserve: number;
+  marginRequired: number | null;
+  marginReserve: number | null;
   liquidationMultiple: number | null;
   stop: number | null;
   displayedStop: number | null;
   takeProfits: TakeProfit[];
   runnerQuantity: number | null;
-  bookRisk: number;
-  themeRisk: number;
+  bookRisk: number | null;
+  themeRisk: number | null;
   protectionBlocked: boolean;
 };
 
@@ -116,7 +118,7 @@ function targetPrice(side: string, entry: number, stop: number, target: PlannerP
 
 function blank(reasons: string[], milestone: MilestoneState, highWater: number, drawdown: number, stage: string, fraction: number, r0: number, latch: DayLatch, protectionBlocked: boolean): Assessment {
   return {
-    allowed: false, reasons, milestone, highWater, drawdownFromH: drawdown, stage, riskFraction: fraction, r0, latch,
+    allowed: false, calculated: true, reasons, milestone, highWater, drawdownFromH: drawdown, stage, riskFraction: fraction, r0, latch,
     leverage: null, quantities: [], rungPrices: [], displayedRungPrices: [], notionals: [], totalNotional: 0, plannedLoss: 0,
     displayedPlannedLoss: 0, friction: 0, frictionR: 0, fundingR: 0, fundingReview: false, marginRequired: 0, marginReserve: 0,
     liquidationMultiple: null, stop: null, displayedStop: null, takeProfits: [], runnerQuantity: null, bookRisk: 0, themeRisk: 0, protectionBlocked,
@@ -293,7 +295,7 @@ export function assess(input: {
   }
   const marginRequired = leverage ? totalNotional / leverage : 0;
   return {
-    allowed, reasons, milestone: state, highWater, drawdownFromH: drawdown, stage, riskFraction: latched.fraction, r0: latched.r0, latch: latched.latch,
+    allowed, calculated: true, reasons, milestone: state, highWater, drawdownFromH: drawdown, stage, riskFraction: latched.fraction, r0: latched.r0, latch: latched.latch,
     leverage, quantities, rungPrices: input.proposal.entry_rungs.map((rung) => rung.price), displayedRungPrices, notionals, totalNotional,
     plannedLoss, displayedPlannedLoss, friction, frictionR, fundingR, fundingReview: fundingR > LAB_POLICY.fundingReviewR,
     marginRequired, marginReserve: input.tradingEquity - marginBase - marginRequired, liquidationMultiple: multiple,

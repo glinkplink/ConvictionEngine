@@ -273,6 +273,16 @@ CREATE TABLE IF NOT EXISTS lab1000x_operator_reports (
   created_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS lab1000x_operator_report_identity ON lab1000x_operator_reports(scope_id, report_id);
+CREATE INDEX IF NOT EXISTS lab1000x_snapshots_scope ON lab1000x_snapshots(scope_id, created_at);
+CREATE INDEX IF NOT EXISTS lab1000x_events_scope ON lab1000x_events(scope_id, created_at);
+CREATE INDEX IF NOT EXISTS lab1000x_events_campaign ON lab1000x_events(campaign_id);
+CREATE INDEX IF NOT EXISTS lab1000x_checks_scope ON lab1000x_checks(scope_id);
+CREATE INDEX IF NOT EXISTS lab1000x_checks_campaign ON lab1000x_checks(campaign_id, created_at);
+CREATE INDEX IF NOT EXISTS lab1000x_plans_scope ON lab1000x_plans(scope_id);
+CREATE INDEX IF NOT EXISTS lab1000x_plans_campaign ON lab1000x_plans(campaign_id, revision);
+CREATE INDEX IF NOT EXISTS lab1000x_cashflows_scope ON lab1000x_cashflows(scope_id, created_at);
+CREATE INDEX IF NOT EXISTS lab1000x_violations_scope ON lab1000x_violations(scope_id, created_at);
+CREATE INDEX IF NOT EXISTS lab1000x_violations_campaign ON lab1000x_violations(campaign_id);
 `;
 
 type Row = Record<string, unknown>;
@@ -353,6 +363,14 @@ export class SqliteThousandXLabStore implements LabStore {
 
   listSnapshots(scopeId: string): SnapshotRow[] {
     return mapRows(this.db.prepare("SELECT * FROM lab1000x_snapshots WHERE scope_id=? ORDER BY created_at").all(scopeId), snapshot);
+  }
+
+  listSnapshotSummaries(scopeId: string): Array<Omit<SnapshotRow, "payloadJson" | "coverageJson">> {
+    return mapRows(this.db.prepare("SELECT id, scope_id, network, market_id, dex, coin, display_symbol, as_of, account_as_of, digest, created_at FROM lab1000x_snapshots WHERE scope_id=? ORDER BY created_at").all(scopeId), snapshotSummary);
+  }
+
+  latestSnapshot(scopeId: string): SnapshotRow | null {
+    return maybe(this.db.prepare("SELECT * FROM lab1000x_snapshots WHERE scope_id=? ORDER BY created_at DESC LIMIT 1").get(scopeId), snapshot);
   }
 
   insertCampaign(row: CampaignRow): void {
@@ -573,6 +591,10 @@ function account(row: Row): AccountStateRow {
   return { scopeId: String(row.scope_id), highWaterNav: num(row.high_water_nav), lockedMilestone: num(row.locked_milestone), dayLatchDay: str(row.day_latch_day), dayLatchFraction: num(row.day_latch_fraction), dayLatchDollarCeiling: num(row.day_latch_dollar_ceiling), weekId: str(row.week_id), weekOpenTradingEquity: num(row.week_open_trading_equity), weeklyLockUntil: str(row.weekly_lock_until), weeklyBreachWeek: str(row.weekly_breach_week), protectionAckMilestone: num(row.protection_ack_milestone), humanRecovery: Number(row.human_recovery), paperTradingEquity: Number(row.paper_trading_equity), revision: Number(row.revision), updatedAt: String(row.updated_at) };
 }
 
+function snapshotSummary(row: Row): Omit<SnapshotRow, "payloadJson" | "coverageJson"> {
+  return { id: String(row.id), scopeId: String(row.scope_id), network: String(row.network), marketId: String(row.market_id), dex: String(row.dex), coin: String(row.coin), displaySymbol: String(row.display_symbol), asOf: str(row.as_of), accountAsOf: str(row.account_as_of), digest: String(row.digest), createdAt: String(row.created_at) };
+}
+
 function snapshot(row: Row): SnapshotRow {
   return { id: String(row.id), scopeId: String(row.scope_id), network: String(row.network), marketId: String(row.market_id), dex: String(row.dex), coin: String(row.coin), displaySymbol: String(row.display_symbol), asOf: str(row.as_of), accountAsOf: str(row.account_as_of), payloadJson: String(row.payload_json), coverageJson: String(row.coverage_json), digest: String(row.digest), createdAt: String(row.created_at) };
 }
@@ -648,8 +670,14 @@ function oi(row: Row): OiSampleRow {
   return { id: String(row.id), scopeId: String(row.scope_id), network: String(row.network), marketId: String(row.market_id), dex: String(row.dex), oi: Number(row.oi), sampledAt: String(row.sampled_at) };
 }
 
+const stores = new WeakMap<Database.Database, SqliteThousandXLabStore>();
+
 export function openSqliteLabStore(db?: Database.Database): SqliteThousandXLabStore {
-  const store = new SqliteThousandXLabStore(db ?? getSqliteDatabase());
+  const database = db ?? getSqliteDatabase();
+  const existing = stores.get(database);
+  if (existing) return existing;
+  const store = new SqliteThousandXLabStore(database);
   store.ensureSchema();
+  stores.set(database, store);
   return store;
 }

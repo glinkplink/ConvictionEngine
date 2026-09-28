@@ -130,6 +130,77 @@ test("a clean breakout retest passes the existing setup and structural-room chec
   assert.equal(proposal?.model_if_known, null);
 });
 
+test("a missing volume ratio does not block setup B", () => {
+  const { candles, now } = pullback();
+  const read = readLabLevels(facts(candles, { mark: 100, volumeRatio4h: null }), now);
+  assert.equal(read.status, "STRUCTURE");
+  if (read.status === "STRUCTURE") assert.equal(read.proposal.setup, "B");
+});
+
+test("a full-base breach is not accepted, and an older held swing is", () => {
+  const breached = flat(30, { high: 98, low: 92, close: 96 });
+  breached[16] = { high: 100, low: 92, close: 96 };
+  breached[20] = { high: 112, low: 92, close: 96 };
+  breached[29] = { high: 104, low: 92, close: 102 };
+  const early = series(breached);
+  const rejected = readLabLevels(facts(early.candles), early.now);
+  assert.equal(rejected.status, "NO_STRUCTURE");
+  if (rejected.status === "NO_STRUCTURE") assert.match(rejected.predicate, /no breakout retest|both match|pullback/);
+  assert.equal(rejected.status === "STRUCTURE" && rejected.proposal.reference_level === 100, false);
+
+  const held = flat(30, { high: 98, low: 92, close: 96 });
+  held[4] = { high: 200, low: 92, close: 96 };
+  held[14] = { high: 110, low: 92, close: 96 };
+  held[20] = { high: 100, low: 92, close: 96 };
+  held[24] = { high: 102, low: 92, close: 96 };
+  held[25] = { high: 102, low: 92, close: 96 };
+  held[29] = { high: 114, low: 92, close: 112 };
+  const older = series(held);
+  const read = readLabLevels(facts(older.candles, { mark: 112 }), older.now);
+  assert.equal(read.status, "STRUCTURE");
+  if (read.status === "STRUCTURE") assert.equal(read.proposal.reference_level, 110);
+});
+
+test("a typed setup A level that is not a confirmed swing is rejected", () => {
+  const { candles, now } = breakout(160);
+  const proposal = parseProposal({
+    provider: "human", model_if_known: null, timestamp: now.toISOString(), symbol: "ETH", side: "LONG", setup: "A", decision: "ENTER",
+    thesis: "typed", strongest_bear_case: "typed", factual_invalidation: "typed", benchmark: "BTC", correlated_theme: "",
+    reference_level: 99, support_zone: { low: 92, high: 99 }, entry_rungs: [{ price: 100, risk_weight: 1 }], structural_stop: 89.5,
+    targets: [{ type: "PRICE", fraction: 1, price: 160, r_multiple: null }], runner_fraction: 0, expiry: new Date(now.getTime() + 86_400_000).toISOString(),
+    cancellation_conditions: ["mark below stop"], positioning_assessment: "Positioning is unknown.", evidence_for: [], evidence_against: [], unknowns: [],
+    consolidation_bars: 6, pullback_bars: null, fresh_4h_signal: true, next_review: null, event_blackout: false,
+  });
+  const errors = setupErrors(proposal, {
+    regime: "bull", btcRegime: "bull", relReturn7d: 0.01, relReturn20d: 0.02, atr4h: 10, mark: 104,
+    volumeRatio4h: 1.3, oiStalled: null, candles4h: candles,
+  });
+  assert.ok(errors.includes("setup A reference is not a confirmed swing"));
+});
+
+test("a day-0 setup A breach earlier than the last six bars is rejected", () => {
+  const bars = flat(30, { high: 98, low: 92, close: 96 });
+  bars[16] = { high: 100, low: 92, close: 96 };
+  bars[20] = { high: 112, low: 92, close: 96 };
+  bars[29] = { high: 104, low: 92, close: 102 };
+  const { candles, now } = series(bars);
+  const proposal = parseProposal({
+    provider: "human", model_if_known: null, timestamp: now.toISOString(), symbol: "ETH", side: "LONG", setup: "A", decision: "ENTER",
+    thesis: "typed", strongest_bear_case: "typed", factual_invalidation: "typed", benchmark: "BTC", correlated_theme: "",
+    reference_level: 100, support_zone: { low: 92, high: 100 }, entry_rungs: [{ price: 101, risk_weight: 1 }], structural_stop: 89.5,
+    targets: [{ type: "PRICE", fraction: 1, price: 160, r_multiple: null }], runner_fraction: 0, expiry: new Date(now.getTime() + 86_400_000).toISOString(),
+    cancellation_conditions: ["mark below stop"], positioning_assessment: "Positioning is unknown.", evidence_for: [], evidence_against: [], unknowns: [],
+    consolidation_bars: 6, pullback_bars: null, fresh_4h_signal: true, next_review: null, event_blackout: false,
+  });
+  const snapshot = {
+    regime: "bull", btcRegime: "bull", relReturn7d: 0.01, relReturn20d: 0.02, atr4h: 10, mark: 104,
+    volumeRatio4h: 1.3, oiStalled: null, candles4h: candles,
+  };
+  assert.ok(setupErrors(proposal, snapshot).includes("consolidation already broke the level"));
+  const clean = candles.map((bar, index) => index === 20 ? { ...bar, high: 98 } : bar);
+  assert.equal(setupErrors(proposal, { ...snapshot, candles4h: clean }).includes("consolidation already broke the level"), false);
+});
+
 test("a pullback passes the existing setup and structural-room checks", () => {
   const { candles, now } = pullback();
   const snapshot = facts(candles, { mark: 100, volumeRatio4h: 1 });

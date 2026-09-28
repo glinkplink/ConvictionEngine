@@ -1,4 +1,6 @@
 import type { LabCandle } from "./indicators";
+import { swingsOf } from "./levels";
+import { baseBreached, pullbackQuieter } from "./setup-measure";
 import type { PlannerProposal } from "./validation";
 
 export type SetupSnapshot = {
@@ -37,17 +39,10 @@ function setupA(proposal: PlannerProposal, snapshot: SetupSnapshot): string[] {
   if (candles.length < 7) return [...errors, "4H history UNKNOWN"];
   const level = proposal.reference_level;
   const breakout = candles[candles.length - 1];
-  const prior = candles.slice(-7, -1);
-  for (const bar of prior) {
-    if (proposal.side === "LONG" && bar.high > level + 0.1 * atr) {
-      errors.push("consolidation already broke the level");
-      break;
-    }
-    if (proposal.side === "SHORT" && bar.low < level - 0.1 * atr) {
-      errors.push("consolidation already broke the level");
-      break;
-    }
-  }
+  const kind = proposal.side === "LONG" ? "high" : "low";
+  const swing = swingsOf(candles).filter((item) => item.kind === kind && item.price === level).sort((a, b) => b.index - a.index)[0];
+  if (!swing) errors.push("setup A reference is not a confirmed swing");
+  else if (baseBreached(proposal.side, level, candles.slice(swing.index + 1, -1), atr)) errors.push("consolidation already broke the level");
   const prescribed = proposal.side === "LONG" ? level + 0.1 * atr : level - 0.1 * atr;
   if (proposal.side === "LONG") {
     if (breakout.close < level + 0.1 * atr) errors.push("4H close is not far enough through the level");
@@ -81,13 +76,7 @@ function setupB(proposal: PlannerProposal, snapshot: SetupSnapshot): string[] {
   const entry = proposal.entry_rungs[0];
   if (!entry) return [...errors, "at least one entry rung is required"];
   if (!(proposal.support_zone.low <= entry.price && entry.price <= proposal.support_zone.high)) errors.push("entry is outside the planned zone");
-  const pullback = candles.slice(-bars);
-  const impulse = candles.slice(-(bars * 2), -bars);
-  if (impulse.length) {
-    const pullbackVolume = pullback.reduce((sum, bar) => sum + bar.volume, 0) / pullback.length;
-    const impulseVolume = impulse.reduce((sum, bar) => sum + bar.volume, 0) / impulse.length;
-    if (impulseVolume && pullbackVolume >= impulseVolume) errors.push("pullback volume is not below the impulse");
-  }
+  if (pullbackQuieter(candles, bars) === false) errors.push("pullback volume is not below the impulse");
   return errors;
 }
 

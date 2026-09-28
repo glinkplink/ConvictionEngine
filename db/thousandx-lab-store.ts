@@ -248,6 +248,8 @@ export interface LabStore {
   insertSnapshot(row: SnapshotRow): void;
   getSnapshot(id: string): SnapshotRow | null;
   listSnapshots(scopeId: string): SnapshotRow[];
+  listSnapshotSummaries(scopeId: string): Array<Omit<SnapshotRow, "payloadJson" | "coverageJson">>;
+  latestSnapshot(scopeId: string): SnapshotRow | null;
   insertCampaign(row: CampaignRow): void;
   updateCampaign(row: CampaignRow, expectedRevision: number): boolean;
   getCampaign(id: string): CampaignRow | null;

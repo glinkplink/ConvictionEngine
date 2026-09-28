@@ -222,6 +222,35 @@ function contested(direction: "long" | "short") {
   return series(bars);
 }
 
+test("unknown breakout volume does not by itself block setup B", () => {
+  const pulled = pullback();
+  const assessment = assessLabMarket(facts(pulled.candles, { mark: 100, volumeRatio4h: null }), pulled.now);
+  assert.equal(assessment.analysisState, "ACTIONABLE");
+  assert.equal(assessment.headline, "Valid Setup B detected.");
+  const broken = breakout(160);
+  const blocked = assessLabMarket(facts(broken.candles, { volumeRatio4h: null }), broken.now);
+  assert.notEqual(blocked.analysisState, "ACTIONABLE");
+});
+
+test("a breached newer swing does not replace an older held breakout", () => {
+  const bars = flat(30, { high: 98, low: 92, close: 96 });
+  bars[4] = { high: 200, low: 92, close: 96 };
+  bars[14] = { high: 110, low: 92, close: 96 };
+  bars[20] = { high: 100, low: 92, close: 96 };
+  bars[24] = { high: 102, low: 92, close: 96 };
+  bars[25] = { high: 102, low: 92, close: 96 };
+  bars[29] = { high: 114, low: 92, close: 112 };
+  const older = series(bars);
+  const snapshot = facts(older.candles, { mark: 112 });
+  const read = readLabLevels(snapshot, older.now);
+  const assessment = assessLabMarket(snapshot, older.now);
+  assert.equal(read.status, "STRUCTURE");
+  if (read.status !== "STRUCTURE") return;
+  assert.equal(read.proposal.reference_level, 110);
+  assert.equal(assessment.analysisState, "ACTIONABLE");
+  assert.equal(assessment.setupA.reference, 110);
+});
+
 test("a nearer short base does not replace the accepted swing", () => {
   const longer = contested("long");
   const snapshot = facts(longer.candles);

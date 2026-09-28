@@ -161,3 +161,38 @@ test("a stale scope and a failed enrichment do not drop the snapshot assessment 
   assert.equal(refreshed.includes("message:refresh failed"), true);
   assert.equal(refreshed.includes("jev:captured"), false);
 });
+
+test("shadow collection settlement is reported even when the analyze request is no longer current", async () => {
+  let settled = 0;
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let current = true;
+  const events: string[] = [];
+  const pending = runLabAnalyze({
+    isCurrent: () => current,
+    policyId: "1000x-lab-day0-v1",
+    scopeId: "scope",
+    marketId: "ETH",
+    dex: "",
+    coin: "ETH",
+    client: {
+      snapshot: async () => ({ snapshotId: "snap-1", assessment, levels: { status: "NO_STRUCTURE", predicate: "unused" } }),
+      analyze: async () => ({ analysisState: "NO_SETUP", assessment }),
+      jev: async () => {
+        await gate;
+        current = false;
+        return { collection: "captured", analysisId: "analysis-1", snapshotId: "snap-1" };
+      },
+      load: async () => ({}),
+    },
+    emptyForm: emptyLabForm,
+    applyStructure: () => ({ form: emptyLabForm(), notice: null }),
+    effects: { ...effects(events), onShadowSettled: () => { settled += 1; } },
+  });
+  await pending;
+  assert.equal(settled, 0);
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(settled, 1);
+  assert.equal(events.includes("jev:captured"), false);
+});

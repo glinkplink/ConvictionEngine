@@ -25,5 +25,6 @@ export const labClient = {
   review: (body: unknown) => send("/api/1000x-lab/reviews", "POST", body),
   journal: (scopeId: string) => send(`/api/1000x-lab/journal?scopeId=${encodeURIComponent(scopeId)}`, "GET"),
   violations: (scopeId: string) => send(`/api/1000x-lab/violations?scopeId=${encodeURIComponent(scopeId)}`, "GET"),
+  research: (scopeId: string) => send(`/api/1000x-lab/research?scopeId=${encodeURIComponent(scopeId)}`, "GET"),
   jev: (body: unknown) => send("/api/1000x-lab/jev", "POST", body),
 };

@@ -4,11 +4,12 @@ import type { AccountStateRow, CampaignRow, CashflowRow, LabStore, ReceiptRow, S
 import { isHyperliquidAddress, normalizeHyperliquidAddress } from "@/lib/hyperliquid-client";
 import { ARM_FACTS_SERIALIZER_VERSION, ARM_SERIALIZER_VERSION, canonicalJson, sha256Text } from "@/lib/thousandx-lab/hash";
 import { buildHandoffPacket } from "@/lib/thousandx-lab/handoff";
-import { assembleLabSnapshot, labDisplaySymbol, labMarketId, readLabMarket, type LabMarketFacts, type LabReadRequest, type LabSnapshotPayload } from "@/lib/thousandx-lab/snapshot";
+import { assembleLabSnapshot, labDisplaySymbol, readLabMarket, type LabMarketFacts, type LabReadRequest, type LabSnapshotPayload } from "@/lib/thousandx-lab/snapshot";
+import { resolveLabMarket } from "@/lib/thousandx-lab/market-id";
 import { classifyPerpTheme } from "@/engine/perp-risk";
-import { cooldownReasons, fresh4h, isoWeek, rollWeekOpen, weeklyLockUntil, type Attempt } from "@/engine/thousandx-lab/cooldowns";
+import { cooldownReasons, fresh4h, isoWeek, rollWeekOpen, stopoutLockUntil, weeklyLockUntil, type Attempt } from "@/engine/thousandx-lab/cooldowns";
 import { LAB_MACRO_VETO_REASON, labMacroPermission, type LabMacroFact, type LabMacroPermission } from "@/engine/thousandx-lab/macro";
-import { cashPosition, equityAfterCashflow, evaluateMilestones, type CashflowKind } from "@/engine/thousandx-lab/milestones";
+import { campaignNav, cashPosition, equityAfterCashflow, evaluateMilestones, type CashflowKind } from "@/engine/thousandx-lab/milestones";
 import { cancellationReasons, predicatesFor } from "@/engine/thousandx-lab/cancellations";
 import { assessLabMarket, narrativeEnvelope, type AssessmentEvidence, type LabAssessment } from "@/engine/thousandx-lab/assessment";
 import { claimCatalog, operatorEnvelope, verifyModelOutput, verifyNarrative } from "@/engine/thousandx-lab/echo";
@@ -274,7 +275,8 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       const sealed = { facts: parsed.facts, digest: parsed.digest };
       if (planFactsIntact(sealed, plan) && sealed.facts.policyId === scope.policyId && sealed.facts.snapshotDigest.length > 0) {
         const source = store.getSnapshot(sealed.facts.snapshotId);
-        if (!source || source.digest !== sealed.facts.snapshotDigest || source.scopeId !== scope.id) {
+        if (!source) throw new LabServiceError("sealed plan snapshot is missing", 409, "integrity");
+        if (source.digest !== sealed.facts.snapshotDigest || source.scopeId !== scope.id) {
           throw new LabServiceError("plan facts do not match the bound snapshot", 409, "integrity");
         }
         return sealed;
@@ -330,26 +332,46 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     const history = attemptsFor(scope.id, campaign.thesisId, campaign.id);
     const exposure = openRisks(scope.id, campaign.id);
     const sealed = sealedFacts(scope, plan);
-    const frozenPayload = sealed ? loadPayload(store.getSnapshot(sealed.facts.snapshotId) as SnapshotRow) : null;
+    const macro = labMacroPermission(readMacro());
+    let frozenRow: SnapshotRow | null = null;
+    if (sealed) {
+      frozenRow = planSnapshot(scope, campaign, plan);
+      if (!frozenRow) throw new LabServiceError("sealed plan snapshot is missing", 409, "integrity");
+    }
+    if (!evidenceFresh) {
+      return {
+        assessment: freshnessAssessment(blockers),
+        evidenceFresh,
+        payload,
+        week,
+        weeklyUntil: null,
+        breachWeek: account.weeklyBreachWeek,
+        flows,
+        macro,
+        sealed,
+      };
+    }
     const atr = sealed ? sealed.facts.atr4h : payload.atr4h;
-    const extra = [...blockers, ...setupErrors(proposal, {
-      regime: payload.regime,
-      btcRegime: payload.btcRegime,
-      relReturn7d: payload.relReturn7d,
-      relReturn20d: payload.relReturn20d,
-      atr4h: atr,
-      mark: payload.mark,
-      volumeRatio4h: sealed ? sealed.facts.volumeRatio4h : payload.volumeRatio4h,
-      oiStalled: payload.oiStalled,
-      candles4h: frozenPayload ? frozenPayload.candles4h : payload.candles4h,
-    })];
+    const structure = sealed && frozenRow
+      ? measuredStructureReasons(proposal, loadPayload(frozenRow), evidenceTime(frozenRow))
+      : setupErrors(proposal, {
+        regime: payload.regime,
+        btcRegime: payload.btcRegime,
+        relReturn7d: payload.relReturn7d,
+        relReturn20d: payload.relReturn20d,
+        atr4h: atr,
+        mark: payload.mark,
+        volumeRatio4h: payload.volumeRatio4h,
+        oiStalled: payload.oiStalled,
+        candles4h: payload.candles4h,
+      });
+    const extra = [...blockers, ...structure];
     if (sealed) {
       extra.push(...cancellationReasons(sealed.facts, { mark: payload.mark, candles: payload.candles4h, now: current }));
     }
     if (exposure.unknown) extra.push("reserved exposure is UNKNOWN");
     if (exposure.unclassifiedMaterial || classifyPerpTheme(campaign.coin, campaign.dex) === "UNCLASSIFIED") extra.push(LAB_THEME_CLASSIFICATION_INCOMPLETE);
     if (campaign.dex !== "") extra.push(LAB_STANDARD_PERPS_ONLY);
-    const macro = labMacroPermission(readMacro());
     if (macro.vetoNewRisk) extra.push(LAB_MACRO_VETO_REASON);
     const theme = classifyPerpTheme(campaign.coin, campaign.dex);
     const cooldown = evidenceFresh ? cooldownReasons({
@@ -366,7 +388,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     }) : { reasons: [], weeklyUntil: null, breachWeek: account.weeklyBreachWeek };
     extra.push(...cooldown.reasons);
     let assessment = assess({
-      tradingEquity: evidenceFresh ? tradingEquity : 0,
+      tradingEquity,
       protectedReserve: flows.reserve,
       externalPrincipal: flows.external,
       lockedMilestone: account.lockedMilestone,
@@ -386,7 +408,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       extraReasons: extra,
       existingMargin: equity.margin,
     });
-    if (evidenceFresh && history.attempts.length && assessment.r0 > 0) {
+    if (evidenceFresh && assessment.calculated && assessment.r0 !== null && history.attempts.length && assessment.r0 > 0) {
       const retry = cooldownReasons({
         now: current,
         stopoutTimes: [],
@@ -408,8 +430,9 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
   }
 
   function persistAccount(account: AccountStateRow, evaluated: ReturnType<typeof evaluate>) {
-    if (!evaluated.evidenceFresh) return false;
-    const milestone = evaluated.assessment.milestone.milestone;
+    const milestoneState = evaluated.assessment.milestone;
+    if (!evaluated.evidenceFresh || !evaluated.assessment.calculated || !milestoneState || evaluated.assessment.highWater === null || !evaluated.assessment.latch) return false;
+    const milestone = milestoneState.milestone;
     const next = {
       ...account,
       highWaterNav: evaluated.assessment.highWater,
@@ -425,12 +448,12 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       updatedAt: stamp(),
     };
     if (!store.updateAccount(next, account.revision)) throw new LabServiceError("account state changed; retry the check", 409, "conflict");
-    if (milestone !== null && evaluated.assessment.milestone.protectedFloor !== null && !store.listMilestones(account.scopeId).some((row) => row.milestone === milestone)) {
+    if (milestone !== null && milestoneState.protectedFloor !== null && !store.listMilestones(account.scopeId).some((row) => row.milestone === milestone)) {
       store.insertMilestone({
         id: randomUUID(), scopeId: account.scopeId, milestone, lockedAt: stamp(),
-        protectedFloor: evaluated.assessment.milestone.protectedFloor,
-        milestoneBasis: evaluated.assessment.milestone.milestoneBasis,
-        campaignNav: evaluated.assessment.milestone.campaignNav,
+        protectedFloor: milestoneState.protectedFloor,
+        milestoneBasis: milestoneState.milestoneBasis,
+        campaignNav: milestoneState.campaignNav,
       });
     }
     return true;
@@ -627,6 +650,95 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     }
   }
 
+  function marketIdentity(dex: unknown, coin: unknown, marketId: unknown) {
+    if (typeof dex !== "string" || typeof coin !== "string" || !coin.trim() || typeof marketId !== "string") throw new LabServiceError("market id, DEX, and coin do not match");
+    const resolved = resolveLabMarket(dex, coin);
+    if ("error" in resolved) throw new LabServiceError(resolved.error);
+    if (resolved.marketId !== marketId) throw new LabServiceError("market id, DEX, and coin do not match");
+    return resolved;
+  }
+
+  function scopeBook(scopeId: string) {
+    const scope = store.getScope(scopeId);
+    const account = store.getAccount(scopeId);
+    const position = cashPosition(store.listCashflows(scopeId).map((row) => ({ kind: row.kind as CashflowKind, amount: row.amount })));
+    const milestones = store.listMilestones(scopeId);
+    const campaigns = store.listCampaigns(scopeId);
+    const open = campaigns.filter((campaign) => campaign.reserved === 1 && RESERVED_STATES.has(campaign.state));
+    const live = scope?.mode === "live-read";
+    let tradingEquity: number | null = live ? null : account?.paperTradingEquity ?? null;
+    let equityState: "paper" | "venue" | "unknown" | "stale" = live ? "unknown" : "paper";
+    if (live && scope) {
+      const venue = venueEquity(scope);
+      tradingEquity = venue.equity;
+      equityState = venue.state;
+    }
+    const reserve = live ? 0 : position.reserve;
+    const external = live ? 0 : position.external;
+    const locked = live ? null : account?.lockedMilestone ?? null;
+    const milestoneState = tradingEquity === null ? null : evaluateMilestones(tradingEquity, reserve, external, locked);
+    const floor = live ? null : milestoneState?.protectedFloor ?? milestones.find((row) => row.milestone === locked)?.protectedFloor ?? null;
+    let bookRisk: number | null = 0;
+    const byTheme = new Map<string, number>();
+    for (const campaign of open) {
+      if (campaign.authorizedR0 === null || bookRisk === null) {
+        bookRisk = null;
+        continue;
+      }
+      bookRisk += campaign.authorizedR0;
+      byTheme.set(campaign.theme, (byTheme.get(campaign.theme) ?? 0) + campaign.authorizedR0);
+    }
+    let themeName: string | null = null;
+    let themeRisk: number | null = bookRisk === null ? null : 0;
+    if (themeRisk !== null) {
+      for (const [theme, risk] of byTheme) {
+        if (themeName === null || risk > themeRisk) {
+          themeName = theme;
+          themeRisk = risk;
+        }
+      }
+    }
+    const basis = milestoneState?.riskBasis ?? null;
+    const stopouts = campaigns.flatMap((campaign) => campaign.exitReason === "stopout" && campaign.closedAt && campaign.actualNetPnl !== null && Number.isFinite(campaign.actualNetPnl) ? [new Date(campaign.closedAt)] : []);
+    const stopoutUntil = stopoutLockUntil(stopouts, now());
+    const weeklyUntil = account?.weeklyLockUntil ? new Date(account.weeklyLockUntil) : null;
+    return {
+      scopeId,
+      equityState,
+      tradingEquity,
+      protectedReserve: live ? null : position.reserve,
+      nav: tradingEquity === null || (live && equityState === "unknown") ? null : campaignNav(tradingEquity, live ? 0 : position.reserve),
+      highWaterNav: live ? null : account?.highWaterNav ?? null,
+      lockedMilestone: locked,
+      protectedFloor: floor,
+      openCampaigns: open.length,
+      openSlots: Math.max(0, LAB_POLICY.maxCampaigns - open.length),
+      maxCampaigns: LAB_POLICY.maxCampaigns,
+      bookRisk,
+      bookCap: basis === null ? null : basis * LAB_POLICY.maxTotalOpenRiskFraction,
+      themeRisk,
+      themeName,
+      themeCap: basis === null ? null : basis * LAB_POLICY.maxCorrelatedThemeRiskFraction,
+      weeklyLockUntil: weeklyUntil && weeklyUntil.getTime() > now().getTime() ? weeklyUntil.toISOString() : null,
+      stopoutLockUntil: stopoutUntil ? stopoutUntil.toISOString() : null,
+    };
+  }
+
+  function venueEquity(scope: ScopeRow): { equity: number | null; state: "venue" | "stale" | "unknown" } {
+    const latest = store.latestSnapshot(scope.id);
+    if (!latest) return { equity: null, state: "unknown" };
+    let payload: LabSnapshotPayload;
+    try {
+      payload = loadPayload(latest);
+    } catch {
+      return { equity: null, state: "unknown" };
+    }
+    const equity = payload.tradingEquity;
+    const identified = payload.equitySource === "venue" && payload.accountAddress === scope.accountAddress && typeof equity === "number" && Number.isFinite(equity);
+    if (!identified || equity === null) return { equity: null, state: "unknown" };
+    return { equity, state: evidenceIsStale(latest, scope) ? "stale" : "venue" };
+  }
+
   const service = {
     load() {
       const scopes = store.listScopes();
@@ -639,8 +751,9 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         scopes,
         accounts: scopes.map((scope) => store.getAccount(scope.id)),
         campaigns: scopes.flatMap((scope) => store.listCampaigns(scope.id).map((campaign) => ({ ...campaign, planRevision: campaign.planId ? store.getPlan(campaign.planId)?.revision ?? null : null }))),
-        snapshots: scopes.flatMap((scope) => store.listSnapshots(scope.id).map((row) => ({ id: row.id, scopeId: row.scopeId, network: row.network, marketId: row.marketId, dex: row.dex, displaySymbol: row.displaySymbol, asOf: row.asOf, accountAsOf: row.accountAsOf, digest: row.digest, createdAt: row.createdAt }))),
+        snapshots: scopes.flatMap((scope) => store.listSnapshotSummaries(scope.id)),
         milestones: scopes.flatMap((scope) => store.listMilestones(scope.id)),
+        books: scopes.map((scope) => scopeBook(scope.id)),
       };
     },
 
@@ -669,10 +782,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     async takeSnapshot(input: unknown) {
       const body = object(input, ["scopeId", "marketId", "dex", "coin"]);
       const scope = requireScope(String(body.scopeId ?? ""));
-      const dex = typeof body.dex === "string" ? body.dex : null;
-      const coin = typeof body.coin === "string" && body.coin.trim() ? body.coin.trim() : null;
-      const marketId = typeof body.marketId === "string" ? body.marketId : null;
-      if (dex === null || !coin || !marketId || labMarketId(dex, coin) !== marketId) throw new LabServiceError("market id, DEX, and coin do not match");
+      const { dex, coin, marketId } = marketIdentity(body.dex, body.coin, body.marketId);
       const current = now();
       let facts: LabMarketFacts;
       try {
@@ -708,12 +818,9 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     createPlan(input: unknown) {
       const body = object(input, ["scopeId", "marketId", "dex", "coin", "proposal", "snapshotId"]);
       const scope = requireScope(String(body.scopeId ?? ""));
-      const dex = typeof body.dex === "string" ? body.dex : null;
-      const coin = typeof body.coin === "string" ? body.coin.trim() : "";
-      const marketId = typeof body.marketId === "string" ? body.marketId : "";
-      if (dex === null || !coin || labMarketId(dex, coin) !== marketId) throw new LabServiceError("market id, DEX, and coin do not match");
+      const { dex, coin, marketId, displaySymbol } = marketIdentity(body.dex, body.coin, body.marketId);
       const proposal = parseProposal(body.proposal);
-      if (proposal.symbol !== labDisplaySymbol(coin)) throw new LabServiceError("proposal symbol is the display symbol; the market id is stored separately");
+      if (proposal.symbol !== displaySymbol) throw new LabServiceError("proposal symbol is the display symbol; the market id is stored separately");
       const errors = ingestErrors(proposal, now());
       if (errors.length) throw new LabServiceError(errors.join("; "));
       const snapshot = boundSnapshot(scope, marketId, body.snapshotId);
@@ -1317,6 +1424,8 @@ function verifiedEnvelope(receipt: ReceiptRow): { ticketText: string; ticket: { 
 
 function decisionView(input: { assessment: Assessment; proposal: PlannerProposal; snapshot: SnapshotRow; planRevision: number; campaign: CampaignRow; scope: ScopeRow; macroPermission: LabMacroPermission }) {
   const sized = input.assessment.allowed;
+  const calculated = input.assessment.calculated;
+  const milestone = calculated ? input.assessment.milestone : null;
   return {
     eligibility: sized ? "calculated" as const : "blocked" as const,
     macroPermission: input.macroPermission,
@@ -1336,14 +1445,14 @@ function decisionView(input: { assessment: Assessment; proposal: PlannerProposal
     expiry: input.proposal.expiry,
     cancellation: input.proposal.cancellation_conditions,
     dollarRisk: sized ? input.assessment.displayedPlannedLoss : null,
-    authorizedR0: input.assessment.r0,
-    riskFraction: input.assessment.riskFraction,
-    riskBasis: input.assessment.milestone.riskBasis,
-    bookRisk: input.assessment.bookRisk,
-    themeRisk: input.assessment.themeRisk,
+    authorizedR0: calculated ? input.assessment.r0 : null,
+    riskFraction: calculated ? input.assessment.riskFraction : null,
+    riskBasis: milestone ? milestone.riskBasis : null,
+    bookRisk: calculated ? input.assessment.bookRisk : null,
+    themeRisk: calculated ? input.assessment.themeRisk : null,
     theme: classifyPerpTheme(input.campaign.coin, input.campaign.dex),
     marginRequired: sized ? input.assessment.marginRequired : null,
-    marginReserve: input.assessment.marginReserve,
+    marginReserve: calculated ? input.assessment.marginReserve : null,
     leverage: input.assessment.leverage,
     policyId: input.scope.policyId,
     snapshotAsOf: input.snapshot.asOf,
@@ -1363,6 +1472,50 @@ const NARRATIVE_FIELDS = new Set([
   "thesis", "strongest_bear_case", "positioning_assessment", "evidence_for", "evidence_against", "unknowns",
   "factual_invalidation", "model_if_known", "timestamp", "correlated_theme",
 ]);
+
+function freshnessAssessment(reasons: string[]): Assessment {
+  return {
+    allowed: false,
+    calculated: false,
+    reasons,
+    milestone: null,
+    highWater: null,
+    drawdownFromH: null,
+    stage: null,
+    riskFraction: null,
+    r0: null,
+    latch: null,
+    leverage: null,
+    quantities: [],
+    rungPrices: [],
+    displayedRungPrices: [],
+    notionals: [],
+    totalNotional: null,
+    plannedLoss: null,
+    displayedPlannedLoss: null,
+    friction: null,
+    frictionR: null,
+    fundingR: null,
+    fundingReview: false,
+    marginRequired: null,
+    marginReserve: null,
+    liquidationMultiple: null,
+    stop: null,
+    displayedStop: null,
+    takeProfits: [],
+    runnerQuantity: null,
+    bookRisk: null,
+    themeRisk: null,
+    protectionBlocked: false,
+  };
+}
+
+function measuredStructureReasons(proposal: PlannerProposal, payload: LabSnapshotPayload, at: Date): string[] {
+  const measured = buildOperatorSkeleton(payload, at);
+  if (measured.status === "NO_STRUCTURE") return [measured.predicate];
+  const conflict = executionConflict(proposal, measured.proposal);
+  return conflict ? [`proposal does not match the measured setup (${conflict})`] : [];
+}
 
 function executionConflict(submitted: PlannerProposal, skeleton: PlannerProposal): string | null {
   const keys = new Set([...Object.keys(submitted), ...Object.keys(skeleton)]);
@@ -1390,23 +1543,24 @@ function thesisId(proposal: PlannerProposal, policyId: string): string {
 }
 
 function publicAssessment(assessment: Assessment, macroPermission: LabMacroPermission) {
+  const milestone = assessment.calculated ? assessment.milestone : null;
   return {
-    stage: assessment.stage,
-    riskFraction: assessment.riskFraction,
-    r0: assessment.r0,
-    highWater: assessment.highWater,
-    drawdownFromH: assessment.drawdownFromH,
-    milestone: assessment.milestone.milestone,
-    labProtectedCapitalFloor: assessment.milestone.protectedFloor,
-    cushion: assessment.milestone.cushion,
-    riskBasis: assessment.milestone.riskBasis,
-    objectiveNav: assessment.milestone.objectiveNav,
-    bookRisk: assessment.bookRisk,
-    themeRisk: assessment.themeRisk,
-    marginReserve: assessment.marginReserve,
+    stage: assessment.calculated ? assessment.stage : null,
+    riskFraction: assessment.calculated ? assessment.riskFraction : null,
+    r0: assessment.calculated ? assessment.r0 : null,
+    highWater: assessment.calculated ? assessment.highWater : null,
+    drawdownFromH: assessment.calculated ? assessment.drawdownFromH : null,
+    milestone: milestone?.milestone ?? null,
+    labProtectedCapitalFloor: milestone?.protectedFloor ?? null,
+    cushion: milestone?.cushion ?? null,
+    riskBasis: milestone?.riskBasis ?? null,
+    objectiveNav: milestone?.objectiveNav ?? null,
+    bookRisk: assessment.calculated ? assessment.bookRisk : null,
+    themeRisk: assessment.calculated ? assessment.themeRisk : null,
+    marginReserve: assessment.calculated ? assessment.marginReserve : null,
     liquidationMultiple: assessment.liquidationMultiple,
     fundingReview: assessment.fundingReview,
-    frictionR: assessment.frictionR,
+    frictionR: assessment.calculated ? assessment.frictionR : null,
     feeSource: "estimate",
     notCePermission: true,
     macroPermission,

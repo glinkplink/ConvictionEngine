@@ -248,7 +248,10 @@ function explanationAllowed(text: string): boolean {
 function selectedClaims(catalog: BoundClaim[], ids: unknown): BoundClaim[] | null {
   if (!Array.isArray(ids) || ids.some((id) => typeof id !== "string" || !id.trim())) return null;
   const chosen: BoundClaim[] = [];
+  const seen = new Set<string>();
   for (const id of ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
     const claim = catalog.find((item) => item.id === id);
     if (!claim) return null;
     chosen.push(claim);
@@ -322,7 +325,8 @@ export function verifyModelOutput(envelope: unknown, output: unknown): { ok: tru
   const high = zone && typeof zone.high === "number" ? zone.high : null;
   const stop = typeof bound.structuralStop === "number" ? bound.structuralStop : null;
   const reference = typeof bound.reference === "number" ? bound.reference : null;
-  const setup = bound.setup === "A" || bound.setup === "B" ? bound.setup : "A";
+  if (bound.setup !== "A" && bound.setup !== "B") return { ok: false, code: "MODEL_BOUND_VIOLATION" };
+  const setup = bound.setup;
   return {
     ok: true,
     qualitative: {

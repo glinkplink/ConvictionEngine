@@ -104,10 +104,7 @@ export type LabSnapshotPayload = {
   accountAddress: string | null;
 };
 
-export function labMarketId(dex: string, coin: string): string {
-  if (!dex) return coin;
-  return coin.startsWith(`${dex}:`) ? coin : `${dex}:${coin}`;
-}
+export { labMarketId } from "@/lib/thousandx-lab/market-id";
 
 /** The standard BTC perp is its own benchmark. A second history must not be substituted. */
 export function usesBtcHistory(marketId: string, dex: string, coin: string): boolean {
