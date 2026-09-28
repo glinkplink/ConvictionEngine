@@ -87,7 +87,13 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       const leverage = envelope && typeof envelope.ticket.leverage === "number" ? envelope.ticket.leverage : null;
       const originalLoss = envelope && typeof envelope.assessment.r0 === "number" ? envelope.assessment.r0 : null;
       const originalQty = envelope?.ticket.quantities?.reduce((sum, qty) => sum + qty, 0) ?? null;
-      const scale = originalQty !== null && originalQty > 0 && other.quantity !== null ? Math.min(1, Math.max(0, other.quantity / originalQty)) : 1;
+      const reservedScale = originalLoss !== null && originalLoss > 0 && other.authorizedR0 !== null && Number.isFinite(other.authorizedR0)
+        ? Math.min(1, Math.max(0, other.authorizedR0 / originalLoss))
+        : null;
+      const quantityScale = originalQty !== null && originalQty > 0 && other.quantity !== null && Number.isFinite(other.quantity)
+        ? Math.min(1, Math.max(0, other.quantity / originalQty))
+        : null;
+      const scale = reservedScale ?? quantityScale ?? 1;
       const notional = originalNotional === null ? null : originalNotional * scale;
       const plannedLoss = originalLoss === null ? null : originalLoss * scale;
       if (plannedLoss === null || notional === null || leverage === null) {
@@ -640,6 +646,21 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     return false;
   }
 
+  function storedReduce(scopeId: string, campaignId: string, body: Record<string, unknown>) {
+    const reportId = typeof body.reportId === "string" ? body.reportId.trim() : "";
+    if (!reportId) return null;
+    const existing = store.operatorReportByKey(scopeId, reportId);
+    if (!existing) return null;
+    const fraction = typeof body.reduceFraction === "number" && Number.isFinite(body.reduceFraction) ? body.reduceFraction : null;
+    const pnl = typeof body.realizedPnl === "number" && Number.isFinite(body.realizedPnl) ? body.realizedPnl : null;
+    const termsHash = fraction !== null && pnl !== null ? sha256Text(canonicalJson({ action: "reduce", reduceFraction: fraction, realizedPnl: pnl })) : "";
+    if (existing.campaignId !== campaignId || existing.termsHash !== termsHash) {
+      throw new LabServiceError("report identity was already used for different terms", 409, "conflict");
+    }
+    const stored = JSON.parse(existing.resultJson) as { ok: true; released: boolean; text: string };
+    return { ...stored, idempotent: true as const, reportId };
+  }
+
   function legalTransition(scopeId: string, campaign: CampaignRow, action: string): string | { error: LabServiceError } {
     try {
       return transition(campaign.state, action);
@@ -1070,6 +1091,10 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
           store.insertEvent({ id: randomUUID(), scopeId: scope.id, campaignId: campaign.id, kind: "OPERATOR_STATEMENT", payloadJson: canonicalJson({ action, realizedPnl: body.realizedPnl ?? null }), createdAt: stamp() });
           return { ok: true, released: false, text: "Recorded as an operator statement. Live completion does not release reserved risk until a completion standard is adopted." };
         }
+        if (action === "reduce") {
+          const replay = storedReduce(scope.id, campaign.id, body);
+          if (replay) return replay;
+        }
         const exitReason = body.outcome === "stopped" ? "stopout" : "simulated_close";
         if (campaign.state === "CLOSED" || campaign.state === "CANCELLED") {
           const sameClose = action === "close" && campaign.state === "CLOSED" && campaign.exitReason === exitReason && campaign.actualNetPnl === body.realizedPnl;
@@ -1096,18 +1121,16 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
             if (!reportId) throw new LabServiceError("paper reduce requires a report identity");
             const fraction = typeof body.reduceFraction === "number" ? body.reduceFraction : null;
             if (fraction === null || !(fraction > 0) || fraction > 1) return { error: new LabServiceError("reduce fraction must be greater than 0 and at most 1", 400, "violation") };
-            const termsHash = sha256Text(canonicalJson({ action: "reduce", reduceFraction: fraction, realizedPnl: body.realizedPnl }));
-            const existing = store.operatorReportByKey(scope.id, reportId);
-            if (existing) {
-              if (existing.campaignId !== campaign.id || existing.termsHash !== termsHash) throw new LabServiceError("report identity was already used for different terms", 409, "conflict");
-              const stored = JSON.parse(existing.resultJson) as { ok: true; released: boolean; text: string };
-              return { ...stored, idempotent: true, reportId };
-            }
-            if (campaign.quantity === null || campaign.authorizedR0 === null || !(campaign.quantity > 0)) return { error: new LabServiceError("remaining size is unknown", 400, "violation") };
+            const currentQty = campaign.quantity;
+            const currentR0 = campaign.authorizedR0;
+            if (currentQty === null || currentR0 === null || !(currentQty > 0)) return { error: new LabServiceError("remaining size is unknown", 400, "violation") };
             const applied = (campaign.appliedNetPnl ?? 0) + body.realizedPnl;
             addPaperEquity(scope.id, body.realizedPnl);
-            const quantity = campaign.quantity * (1 - fraction);
-            const authorizedR0 = campaign.authorizedR0 * (1 - fraction);
+            const remaining = currentQty * (1 - fraction);
+            const flattened = !(remaining > 1e-9);
+            const quantity = flattened ? 0 : remaining;
+            const authorizedR0 = flattened ? currentR0 : currentR0 * (1 - fraction);
+            const termsHash = sha256Text(canonicalJson({ action: "reduce", reduceFraction: fraction, realizedPnl: body.realizedPnl }));
             const next = { ...campaign, state: nextState, revision: campaign.revision + 1, appliedNetPnl: applied, quantity, authorizedR0, reserved: 1 };
             if (!store.updateCampaign(next, campaign.revision)) throw new LabServiceError("campaign changed", 409, "conflict");
             const text = quantity > 1e-9

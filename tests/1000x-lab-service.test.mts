@@ -1661,6 +1661,123 @@ test("paper reduce reports are idempotent and conflicting reuse fails", async ()
   verify.close();
 });
 
+test("a full reduction keeps book and theme exposure until an explicit close", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-flat-risk-"));
+  const db = new Database(path.join(dir, "lab.sqlite"));
+  const { store, service } = serviceFor(db);
+  const scope = service.createScope({ mode: "paper", network: "testnet" });
+  const eth = await armCoin(service, scope.scope.id, "ETH", "full flatten", "flat-eth");
+  const sol = await armCoin(service, scope.scope.id, "SOL", "theme partner", "flat-sol");
+  const probeSnap = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "LINK", dex: "", coin: "LINK" });
+  const probe = service.createPlan({ scopeId: scope.scope.id, marketId: "LINK", dex: "", coin: "LINK", snapshotId: probeSnap.snapshotId, proposal: operatorTicket(probeSnap.levels, { thesis: "exposure probe" }) });
+  const book = () => service.load().books.find((item) => item.scopeId === scope.scope.id);
+  const openExposure = () => {
+    const checked = service.check(probe.campaignId, { snapshotId: probeSnap.snapshotId });
+    const own = checked.allowed ? checked.assessment.r0 ?? 0 : 0;
+    return {
+      allowed: checked.allowed,
+      book: (checked.assessment.bookRisk ?? Number.NaN) - own,
+      theme: (checked.assessment.themeRisk ?? Number.NaN) - own,
+    };
+  };
+  const near = (actual: number, expected: number, label: string) => assert.ok(Math.abs(actual - expected) < 1e-6, `${label}: ${actual} vs ${expected}`);
+  const ethR0 = store.getCampaign(eth.plan.campaignId)?.authorizedR0 ?? 0;
+  const solR0 = store.getCampaign(sol.plan.campaignId)?.authorizedR0 ?? 0;
+  const before = book();
+  const beforeOpen = openExposure();
+  assert.ok(ethR0 > 5 && solR0 > 5);
+  near(before?.bookRisk ?? 0, ethR0 + solR0, "book");
+  near(before?.themeRisk ?? 0, ethR0 + solR0, "theme");
+  assert.equal(beforeOpen.allowed, true, "probe check");
+  near(beforeOpen.book, ethR0 + solR0, "open book");
+  near(beforeOpen.theme, ethR0 + solR0, "open theme");
+
+  const flattened = service.act(eth.plan.campaignId, { action: "reduce", phase: "operator-report", reportId: "flat-eth", reduceFraction: 1, realizedPnl: 0 });
+  assert.match(String(flattened.text), /Reserved risk stays until an explicit close/);
+  const flatRow = store.getCampaign(eth.plan.campaignId);
+  assert.equal(flatRow?.reserved, 1);
+  assert.notEqual(flatRow?.state, "CLOSED");
+  assert.ok(Math.abs(flatRow?.quantity ?? 1) < 1e-9);
+  near(flatRow?.authorizedR0 ?? 0, ethR0, "retained ETH risk");
+  const held = book();
+  const heldOpen = openExposure();
+  near(held?.bookRisk ?? 0, ethR0 + solR0, "book after full reduce");
+  near(held?.themeRisk ?? 0, ethR0 + solR0, "theme after full reduce");
+  near(heldOpen.book, ethR0 + solR0, "open book after full reduce");
+  near(heldOpen.theme, ethR0 + solR0, "open theme after full reduce");
+
+  service.act(sol.plan.campaignId, { action: "reduce", phase: "operator-report", reportId: "half-sol", reduceFraction: 0.5, realizedPnl: 0 });
+  const half = book();
+  const halfOpen = openExposure();
+  near(store.getCampaign(sol.plan.campaignId)?.authorizedR0 ?? 0, solR0 * 0.5, "halved SOL risk");
+  near(half?.bookRisk ?? 0, ethR0 + solR0 * 0.5, "book after partial");
+  near(half?.themeRisk ?? 0, ethR0 + solR0 * 0.5, "theme after partial");
+  near(halfOpen.book, ethR0 + solR0 * 0.5, "open book after partial");
+  near(halfOpen.theme, ethR0 + solR0 * 0.5, "open theme after partial");
+
+  service.act(sol.plan.campaignId, { action: "reduce", phase: "operator-report", reportId: "flat-sol", reduceFraction: 1, realizedPnl: 0 });
+  const still = book();
+  const stillOpen = openExposure();
+  assert.ok(Math.abs(store.getCampaign(sol.plan.campaignId)?.quantity ?? 1) < 1e-9);
+  near(store.getCampaign(sol.plan.campaignId)?.authorizedR0 ?? 0, solR0 * 0.5, "SOL remainder stays reserved");
+  near(still?.bookRisk ?? 0, ethR0 + solR0 * 0.5, "book after flattening the remainder");
+  near(still?.themeRisk ?? 0, ethR0 + solR0 * 0.5, "theme after flattening the remainder");
+  near(stillOpen.book, ethR0 + solR0 * 0.5, "open book after flattening the remainder");
+  near(stillOpen.theme, ethR0 + solR0 * 0.5, "open theme after flattening the remainder");
+
+  service.act(eth.plan.campaignId, { action: "close", phase: "operator-report", outcome: "closed", realizedPnl: 0 });
+  const released = book();
+  const releasedOpen = openExposure();
+  assert.equal(store.getCampaign(eth.plan.campaignId)?.reserved, 0);
+  near(released?.bookRisk ?? 0, solR0 * 0.5, "book after close");
+  near(released?.themeRisk ?? 0, solR0 * 0.5, "theme after close");
+  near(releasedOpen.book, solR0 * 0.5, "open book after close");
+  near(releasedOpen.theme, solR0 * 0.5, "open theme after close");
+  db.close();
+});
+
+test("a reduction replay after close returns the stored report", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-reduce-replay-"));
+  const db = new Database(path.join(dir, "lab.sqlite"));
+  const { store, service } = serviceFor(db);
+  const scope = service.createScope({ mode: "paper", network: "testnet" });
+  const armed = await armCoin(service, scope.scope.id, "ETH", "replay after close", "replay-eth");
+  const first = service.act(armed.plan.campaignId, { action: "reduce", phase: "operator-report", reportId: "keep", reduceFraction: 0.25, realizedPnl: 4 });
+  service.act(armed.plan.campaignId, { action: "close", phase: "operator-report", outcome: "closed", realizedPnl: 9 });
+  const closed = store.getCampaign(armed.plan.campaignId);
+  const equity = store.getAccount(scope.scope.id)?.paperTradingEquity;
+  const revision = closed?.revision;
+  const quantity = closed?.quantity;
+  const reports = () => (db.prepare("SELECT COUNT(*) AS count FROM lab1000x_operator_reports WHERE campaign_id=?").get(armed.plan.campaignId) as { count: number }).count;
+  const events = () => store.listEvents(scope.scope.id).filter((row) => row.campaignId === armed.plan.campaignId).length;
+  const violations = () => service.violations(scope.scope.id).violations.length;
+  const reportCount = reports();
+  const eventCount = events();
+  const violationCount = violations();
+  const replay = service.act(armed.plan.campaignId, { action: "reduce", phase: "operator-report", reportId: "keep", reduceFraction: 0.25, realizedPnl: 4 });
+  assert.equal(replay.idempotent, true);
+  assert.equal(replay.text, first.text);
+  assert.equal(replay.released, false);
+  assert.equal(store.getCampaign(armed.plan.campaignId)?.revision, revision);
+  assert.equal(store.getCampaign(armed.plan.campaignId)?.quantity, quantity);
+  assert.equal(store.getCampaign(armed.plan.campaignId)?.state, "CLOSED");
+  assert.equal(store.getAccount(scope.scope.id)?.paperTradingEquity, equity);
+  assert.equal(reports(), reportCount);
+  assert.equal(events(), eventCount);
+  assert.equal(violations(), violationCount);
+  assert.throws(() => service.act(armed.plan.campaignId, { action: "reduce", phase: "operator-report", reportId: "keep", reduceFraction: 0.5, realizedPnl: 4 }), /different terms/);
+  assert.equal(store.getCampaign(armed.plan.campaignId)?.revision, revision);
+  assert.equal(store.getAccount(scope.scope.id)?.paperTradingEquity, equity);
+  assert.equal(reports(), reportCount);
+  assert.equal(events(), eventCount);
+  assert.equal(violations(), violationCount);
+  assert.throws(() => service.act(armed.plan.campaignId, { action: "reduce", phase: "operator-report", reportId: "new-after-close", reduceFraction: 0.25, realizedPnl: 4 }), /terminal outcome is immutable/);
+  assert.equal(violations(), violationCount + 1);
+  assert.equal(store.getAccount(scope.scope.id)?.paperTradingEquity, equity);
+  assert.equal(reports(), reportCount);
+  db.close();
+});
+
 test("retry budget uses the ARM receipt R0 after reductions", async () => {
   let clock = new Date("2026-09-26T18:30:00.000Z");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-r0-"));
@@ -1702,7 +1819,7 @@ test("retry budget uses the ARM receipt R0 after reductions", async () => {
   const fullBytes = store.receiptForCampaign(fullPlan.campaignId)?.canonicalBytes;
   service.act(fullPlan.campaignId, { action: "reduce", phase: "operator-report", reportId: "all", reduceFraction: 1, realizedPnl: 0 });
   assert.equal(store.receiptForCampaign(fullPlan.campaignId)?.canonicalBytes, fullBytes);
-  assert.ok(Math.abs(store.getCampaign(fullPlan.campaignId)?.authorizedR0 ?? 1) < 1e-9);
+  assert.ok(Math.abs((store.getCampaign(fullPlan.campaignId)?.authorizedR0 ?? 0) - fullOriginal) < 1e-6);
   assert.equal(store.getCampaign(fullPlan.campaignId)?.reserved, 1);
   assert.equal(store.getCampaign(fullPlan.campaignId)?.closedAt, null);
   service.act(fullPlan.campaignId, { action: "close", phase: "operator-report", outcome: "closed", realizedPnl: 0 });
@@ -1764,13 +1881,15 @@ test("completion metadata matches the stored count", async () => {
   assert.equal(await countNow(), 2);
   const full = await armCoin(service, scope.scope.id, "LINK", "full then close", "count-link");
   const equityBeforeFull = store.getAccount(scope.scope.id)?.paperTradingEquity ?? 0;
+  const fullR0 = store.getCampaign(full.plan.campaignId)?.authorizedR0 ?? 0;
   service.act(full.plan.campaignId, { action: "reduce", phase: "operator-report", reportId: "count-full", reduceFraction: 1, realizedPnl: 1 });
   const flattened = store.getCampaign(full.plan.campaignId);
   assert.notEqual(flattened?.state, "CLOSED");
   assert.equal(flattened?.closedAt, null);
   assert.equal(flattened?.reserved, 1);
   assert.ok(Math.abs(flattened?.quantity ?? 1) < 1e-9);
-  assert.ok(Math.abs(flattened?.authorizedR0 ?? 1) < 1e-9);
+  assert.ok(fullR0 > 0);
+  assert.ok(Math.abs((flattened?.authorizedR0 ?? 0) - fullR0) < 1e-6);
   const fullClose = service.act(full.plan.campaignId, { action: "close", phase: "operator-report", outcome: "closed", realizedPnl: 3 });
   assert.equal(fullClose.countedCompletion, true);
   assert.equal(store.getCampaign(full.plan.campaignId)?.actualNetPnl, 3);
