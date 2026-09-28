@@ -63,6 +63,16 @@ function pullback(): { candles: LabCandle[]; now: Date } {
   return series(bars);
 }
 
+/** Eight-bar pullback whose prior window is shorter than the pullback. */
+function shortPullbackWindow(): { candles: LabCandle[]; now: Date } {
+  const bars = flat(12, { high: 98, low: 90, close: 94, volume: 50 });
+  bars[3] = { high: 101, low: 80, close: 90, volume: 400 };
+  bars[6] = { high: 180, low: 90, close: 94, volume: 400 };
+  bars[10] = { high: 99, low: 90, close: 96, volume: 10 };
+  bars[11] = { high: 102, low: 90, close: 100, volume: 10 };
+  return series(bars);
+}
+
 /** Both the breakout base and the swing-low pullback are present. */
 function both(): { candles: LabCandle[]; now: Date } {
   const bars = flat(30, { high: 98, low: 90, close: 94, volume: 100 });
@@ -135,6 +145,34 @@ test("a missing volume ratio does not block setup B", () => {
   const read = readLabLevels(facts(candles, { mark: 100, volumeRatio4h: null }), now);
   assert.equal(read.status, "STRUCTURE");
   if (read.status === "STRUCTURE") assert.equal(read.proposal.setup, "B");
+});
+
+test("a setup B volume comparison that cannot be made blocks the reader and the validator", () => {
+  const pulled = pullback();
+  const snapshot = facts(pulled.candles, { mark: 100, volumeRatio4h: 1 });
+  const proposal = checked(readLabLevels(snapshot, pulled.now), snapshot, pulled.now);
+  assert.ok(proposal);
+  const fields = {
+    regime: "bull", btcRegime: "bull", relReturn7d: 0.01, relReturn20d: 0.02, atr4h: 10, mark: 100,
+    volumeRatio4h: null, oiStalled: null,
+  };
+  assert.deepEqual(setupErrors(proposal, { ...fields, candles4h: pulled.candles }), []);
+
+  const zeroImpulse = pulled.candles.map((bar, index) => index === 26 || index === 27 ? { ...bar, volume: 0 } : bar);
+  const allZero = pulled.candles.map((bar) => ({ ...bar, volume: 0 }));
+  const short = shortPullbackWindow();
+  for (const sample of [
+    { candles: zeroImpulse, now: pulled.now },
+    { candles: allZero, now: pulled.now },
+    short,
+  ]) {
+    const read = readLabLevels(facts(sample.candles, { mark: 100, volumeRatio4h: null }), sample.now);
+    assert.equal(read.status, "NO_STRUCTURE");
+    if (read.status === "NO_STRUCTURE") assert.match(read.predicate, /setup B: pullback volume comparison is unavailable/);
+  }
+  assert.ok(setupErrors(proposal, { ...fields, candles4h: zeroImpulse }).includes("pullback volume comparison is unavailable"));
+  assert.ok(setupErrors(proposal, { ...fields, candles4h: allZero }).includes("pullback volume comparison is unavailable"));
+  assert.ok(setupErrors({ ...proposal, pullback_bars: 8 }, { ...fields, candles4h: short.candles }).includes("pullback volume comparison is unavailable"));
 });
 
 test("a full-base breach is not accepted, and an older held swing is", () => {

@@ -56,10 +56,11 @@ export function campaignStateLabel(state: string): string {
   return CAMPAIGN_STATE_LABELS[state] ?? "Saved campaign";
 }
 
-export function riskCheckHeading(input: { missing: boolean; blocked: boolean; headline: string | null; notice: string | null }): string {
+export function riskCheckHeading(input: { missing: boolean; blocked: boolean; checked?: boolean; headline: string | null; notice: string | null }): string {
   if (input.missing) return "INPUT REQUIRED";
   if (input.blocked) return "Blocked";
   if (input.headline) return input.headline;
+  if (input.checked) return "Setup and risk calculation";
   if (input.notice) return input.notice;
   return "No result yet";
 }

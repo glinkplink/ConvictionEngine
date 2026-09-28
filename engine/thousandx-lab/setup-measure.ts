@@ -48,12 +48,12 @@ export function acceptedBreakout(bases: HeldBreakout[]): HeldBreakout | null {
  * The prior window of the same length is the impulse. Null means the windows cannot be compared.
  */
 export function pullbackQuieter(candles: LabCandle[], barsAfter: number): boolean | null {
-  if (barsAfter < 1) return null;
+  if (!Number.isInteger(barsAfter) || barsAfter < 1) return null;
   const pullback = candles.slice(-barsAfter);
   const impulse = candles.slice(-(barsAfter * 2), -barsAfter);
-  if (!pullback.length || !impulse.length) return null;
+  if (pullback.length !== barsAfter || impulse.length !== barsAfter) return null;
   const pullbackVolume = pullback.reduce((sum, bar) => sum + bar.volume, 0) / pullback.length;
   const impulseVolume = impulse.reduce((sum, bar) => sum + bar.volume, 0) / impulse.length;
-  if (!impulseVolume) return null;
+  if (!(impulseVolume > 0) || !Number.isFinite(pullbackVolume)) return null;
   return pullbackVolume < impulseVolume;
 }

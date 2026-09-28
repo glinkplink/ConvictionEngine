@@ -117,6 +117,23 @@ test("a blocked check leads with the blocker instead of the structural headline"
   assert.match(blockedResult(["portfolio planned-loss cap"]).next, /Resolve these blockers before ARM/);
 });
 
+test("a successful check without an assessment headline says setup and risk calculation", () => {
+  assert.equal(riskCheckHeading({ missing: false, blocked: false, checked: true, headline: null, notice: null }), "Setup and risk calculation");
+  assert.equal(riskCheckHeading({ missing: false, blocked: false, checked: true, headline: null, notice: "NO STRUCTURE" }), "Setup and risk calculation");
+  assert.equal(riskCheckHeading({ missing: false, blocked: false, checked: true, headline: "Valid Setup B detected.", notice: null }), "Valid Setup B detected.");
+  assert.equal(riskCheckHeading({ missing: true, blocked: false, checked: true, headline: null, notice: null }), "INPUT REQUIRED");
+  assert.equal(riskCheckHeading({ missing: false, blocked: true, checked: false, headline: null, notice: null }), "Blocked");
+  assert.equal(riskCheckHeading({ missing: false, blocked: false, checked: false, headline: null, notice: "NO STRUCTURE" }), "NO STRUCTURE");
+  const result = fs.readFileSync(new URL("../components/thousandx-lab/RiskCheck.tsx", import.meta.url), "utf8");
+  assert.match(result, /checked: Boolean\(view && view\.eligibility !== "blocked"\)/);
+  const validate = lab.slice(lab.indexOf("async function validate"), lab.indexOf("async function recheck"));
+  const recheck = lab.slice(lab.indexOf("async function recheck"), lab.indexOf("async function arm"));
+  assert.match(validate, /setAssessment\(null\)/);
+  assert.match(recheck, /setAssessment\(null\)/);
+  assert.match(lab, /Refresh \/ Re-check/);
+  assert.match(lab, />Validate</);
+});
+
 test("a level read fills measured prices and leaves runner, cancellation, and expiry blank", () => {
   const absent = applyLevelRead({ status: "NO_STRUCTURE", predicate: "no confirmed 4H swing" });
   assert.equal(absent.form, null);

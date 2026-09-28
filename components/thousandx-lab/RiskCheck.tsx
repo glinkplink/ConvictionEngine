@@ -43,7 +43,7 @@ function evaluated(value: number | null): string {
 export function RiskCheck({ missing, notice, view, jevStatus, assessment }: { missing: string[]; notice?: LevelNotice | null; view: LabDecisionView | null; jevStatus: string | null; assessment?: LabAssessment | null }) {
   const blocked = Boolean(view && view.eligibility === "blocked" && missing.length === 0);
   const lead = blocked && view ? blockedResult(view.blockers) : null;
-  const heading = riskCheckHeading({ missing: missing.length > 0, blocked, headline: assessment?.headline ?? null, notice: notice?.heading ?? null });
+  const heading = riskCheckHeading({ missing: missing.length > 0, blocked, checked: Boolean(view && view.eligibility !== "blocked"), headline: assessment?.headline ?? null, notice: notice?.heading ?? null });
   const sentence = lead
     ? lead.reason
     : assessment && !missing.length

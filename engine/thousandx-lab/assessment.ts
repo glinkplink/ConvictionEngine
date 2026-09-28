@@ -368,8 +368,9 @@ function inspectB(side: Side, candles: LabCandle[], atr: number, swings: Swing[]
   else satisfied.push("close is inside the swing zone");
   if (barsAfter >= 2 && broke && inside) {
     const quieter = pullbackQuieter(candles, barsAfter);
-    if (quieter === false) missing.push("pullback volume is not below the impulse");
-    else if (quieter === true) satisfied.push("pullback volume is below the impulse");
+    if (quieter === true) satisfied.push("pullback volume is below the impulse");
+    else if (quieter === false) missing.push("pullback volume is not below the impulse");
+    else missing.push("pullback volume comparison is unavailable");
     if (!(last.close > 0) || !(stop > 0)) failed.push("stop or entry is not positive");
     else {
       const target = opposingTarget(side, last.close, stop, swings);
@@ -430,7 +431,9 @@ function setupBPredicates(input: {
   else if (input.windowOpen) known.push(gate("inside_zone", "UNKNOWN", "entry is outside the planned zone. A later completed bar can still enter it. This is not a pass."));
   else known.push(gate("inside_zone", "FAIL", "entry is outside the planned zone"));
   const volumeMiss = input.missing.includes("pullback volume is not below the impulse") || input.failed.includes("pullback volume is not below the impulse");
+  const volumeUnavailable = input.missing.includes("pullback volume comparison is unavailable") || input.failed.includes("pullback volume comparison is unavailable");
   if (!input.volumeKnown) known.push(gate("pullback_volume", "UNKNOWN", "Pullback volume was not compared because the trigger close and zone are not both met. This is not a pass."));
+  else if (volumeUnavailable) known.push(gate("pullback_volume", "UNKNOWN", "pullback volume comparison is unavailable"));
   else if (volumeMiss && input.windowOpen) known.push(gate("pullback_volume", "UNKNOWN", "pullback volume is not below the impulse. A later completed bar can still change it. This is not a pass."));
   else if (volumeMiss) known.push(gate("pullback_volume", "FAIL", "pullback volume is not below the impulse"));
   else if (input.satisfied.some((item) => item.includes("pullback volume is below"))) known.push(gate("pullback_volume", "PASS", "pullback volume is below the impulse"));

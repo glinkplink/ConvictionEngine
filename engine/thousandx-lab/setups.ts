@@ -76,7 +76,15 @@ function setupB(proposal: PlannerProposal, snapshot: SetupSnapshot): string[] {
   const entry = proposal.entry_rungs[0];
   if (!entry) return [...errors, "at least one entry rung is required"];
   if (!(proposal.support_zone.low <= entry.price && entry.price <= proposal.support_zone.high)) errors.push("entry is outside the planned zone");
-  if (pullbackQuieter(candles, bars) === false) errors.push("pullback volume is not below the impulse");
+  const quieter = pullbackQuieter(candles, bars);
+  if (quieter === null) errors.push("pullback volume comparison is unavailable");
+  else if (!quieter) errors.push("pullback volume is not below the impulse");
+  return errors;
+}
+
+export function currentEligibilityErrors(proposal: PlannerProposal, snapshot: SetupSnapshot): string[] {
+  const errors = leader(proposal, snapshot);
+  if (proposal.setup === "A" && snapshot.oiStalled === true) errors.push("known crowded or stalled breakout");
   return errors;
 }
 

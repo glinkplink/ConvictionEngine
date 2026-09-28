@@ -169,7 +169,9 @@ function setupB(side: Side, candles: LabCandle[], atr: number, swings: Swing[]):
   if (side === "SHORT" && !(last.close < previous.low)) return { ok: false, predicate: "4H close did not break the previous bar low" };
   const zone = { low: candles[swing.index].low, high: candles[swing.index].high };
   if (!(zone.low <= last.close && last.close <= zone.high)) return { ok: false, predicate: "entry is outside the planned zone" };
-  if (pullbackQuieter(candles, barsAfter) === false) return { ok: false, predicate: "pullback volume is not below the impulse" };
+  const quieter = pullbackQuieter(candles, barsAfter);
+  if (quieter === null) return { ok: false, predicate: "pullback volume comparison is unavailable" };
+  if (!quieter) return { ok: false, predicate: "pullback volume is not below the impulse" };
   const entry = last.close;
   const stop = side === "LONG" ? zone.low - 0.25 * atr : zone.high + 0.25 * atr;
   if (!(entry > 0) || !(stop > 0)) return { ok: false, predicate: "stop or entry is not positive" };

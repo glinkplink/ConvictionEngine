@@ -18,7 +18,7 @@ import { LAB_POLICY, LAB_POLICY_ID, LAB_POLICY_V2_ID, LAB_STANDARD_PERPS_ONLY, L
 import { assess, refreshBlockers, type Assessment, type OpenRisk } from "@/engine/thousandx-lab/risk";
 import { readLabLevels } from "@/engine/thousandx-lab/levels";
 import { buildOperatorSkeleton } from "@/engine/thousandx-lab/skeleton";
-import { setupErrors } from "@/engine/thousandx-lab/setups";
+import { currentEligibilityErrors, setupErrors } from "@/engine/thousandx-lab/setups";
 import { IllegalAction, assertTighterStop, transition } from "@/engine/thousandx-lab/state-machine";
 import { RUNNER_EXIT_RULE, emergencyInstruction, formatTicket } from "@/engine/thousandx-lab/ticket";
 import { LAB_NARRATIVE_OUTPUT_SCHEMA, LAB_NARRATIVE_PROMPT, LAB_NARRATIVE_PROMPT_VERSION, LAB_PROMPT_VERSION, runLabCodex, type LabCodexResult } from "@/lib/thousandx-lab/lab-codex";
@@ -359,7 +359,20 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     }
     const atr = sealed ? sealed.facts.atr4h : payload.atr4h;
     const structure = sealed && frozenRow
-      ? measuredStructureReasons(proposal, loadPayload(frozenRow), evidenceTime(frozenRow))
+      ? [
+          ...measuredStructureReasons(proposal, loadPayload(frozenRow), evidenceTime(frozenRow)),
+          ...currentEligibilityErrors(proposal, {
+            regime: payload.regime,
+            btcRegime: payload.btcRegime,
+            relReturn7d: payload.relReturn7d,
+            relReturn20d: payload.relReturn20d,
+            atr4h: payload.atr4h,
+            mark: payload.mark,
+            volumeRatio4h: payload.volumeRatio4h,
+            oiStalled: payload.oiStalled,
+            candles4h: payload.candles4h,
+          }),
+        ]
       : setupErrors(proposal, {
         regime: payload.regime,
         btcRegime: payload.btcRegime,

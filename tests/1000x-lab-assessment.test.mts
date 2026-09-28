@@ -232,6 +232,29 @@ test("unknown breakout volume does not by itself block setup B", () => {
   assert.notEqual(blocked.analysisState, "ACTIONABLE");
 });
 
+test("a setup B volume comparison that cannot be made is not a pass", () => {
+  const pulled = pullback();
+  const zeroImpulse = pulled.candles.map((bar, index) => index === 26 || index === 27 ? { ...bar, volume: 0 } : bar);
+  const allZero = pulled.candles.map((bar) => ({ ...bar, volume: 0 }));
+  const bars = flat(12, { high: 98, low: 90, close: 94, volume: 50 });
+  bars[3] = { high: 101, low: 80, close: 90, volume: 400 };
+  bars[6] = { high: 180, low: 90, close: 94, volume: 400 };
+  bars[10] = { high: 99, low: 90, close: 96, volume: 10 };
+  bars[11] = { high: 102, low: 90, close: 100, volume: 10 };
+  const short = series(bars);
+  for (const sample of [
+    { candles: zeroImpulse, now: pulled.now },
+    { candles: allZero, now: pulled.now },
+    short,
+  ]) {
+    const assessment = assessLabMarket(facts(sample.candles, { mark: 100, volumeRatio4h: null }), sample.now);
+    assert.notEqual(assessment.analysisState, "ACTIONABLE");
+    const volume = assessment.setupB.predicates.find((item) => item.id === "pullback_volume");
+    assert.equal(volume?.result, "UNKNOWN");
+    assert.match([...assessment.setupB.missing, ...assessment.setupB.failed, volume?.detail ?? ""].join(" "), /pullback volume comparison is unavailable/);
+  }
+});
+
 test("a breached newer swing does not replace an older held breakout", () => {
   const bars = flat(30, { high: 98, low: 92, close: 96 });
   bars[4] = { high: 200, low: 92, close: 96 };

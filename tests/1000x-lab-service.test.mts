@@ -2035,6 +2035,186 @@ test("a namespaced ticker is normalized once and a conflicting id is rejected", 
   db.close();
 });
 
+function dailySeries(start: number, step: number): LabCandle[] {
+  const end = Date.parse("2026-09-26T00:00:00.000Z");
+  return Array.from({ length: 60 }, (_, index) => {
+    const close = start + index * step;
+    return { timeMs: end - (59 - index) * DAY, open: close - 1, high: close + 1, low: close - 2, close, volume: 10 };
+  });
+}
+
+function retouched(base: LabMarketFacts, close: number, dailies: { coin: [number, number]; btc: [number, number] }): LabMarketFacts {
+  const candles4h = base.candles4h.map((bar, index) => index === base.candles4h.length - 1 ? { ...bar, close } : bar);
+  return { ...base, candles4h, candles1d: dailySeries(dailies.coin[0], dailies.coin[1]), btcDaily: dailySeries(dailies.btc[0], dailies.btc[1]) };
+}
+
+function shortFacts(): LabMarketFacts {
+  const lastOpen = Date.parse("2026-09-26T12:00:00.000Z");
+  const candles4h = Array.from({ length: 30 }, (_, index) => {
+    const timeMs = lastOpen - (29 - index) * FOUR;
+    return { timeMs, open: 106, high: 110, low: 102, close: 106, volume: 100 };
+  });
+  candles4h[4] = { ...candles4h[4], high: 80, low: 50, close: 70 };
+  candles4h[22] = { ...candles4h[22], high: 110, low: 100, close: 104 };
+  candles4h[29] = { ...candles4h[29], high: 110, low: 97, close: 98, volume: 200 };
+  return { ...facts(), mark: 96, candles4h, candles1d: dailySeries(200, -1), btcDaily: dailySeries(200, -0.2) };
+}
+
+function pullbackFacts(): LabMarketFacts {
+  const lastOpen = Date.parse("2026-09-26T12:00:00.000Z");
+  const candles4h = Array.from({ length: 30 }, (_, index) => {
+    const timeMs = lastOpen - (29 - index) * FOUR;
+    return { timeMs, open: 94, high: 98, low: 90, close: 94, volume: 100 };
+  });
+  candles4h[4] = { ...candles4h[4], high: 180 };
+  candles4h[26] = { ...candles4h[26], volume: 400 };
+  candles4h[27] = { ...candles4h[27], high: 101, low: 80, close: 90, volume: 400 };
+  candles4h[28] = { ...candles4h[28], high: 99, close: 96, volume: 20 };
+  candles4h[29] = { ...candles4h[29], high: 102, close: 100, volume: 200 };
+  return { ...facts(), mark: 100, candles4h };
+}
+
+async function expectCurrentEligibilityBlocks(initial: LabMarketFacts, later: LabMarketFacts, reason: RegExp, absent: RegExp) {
+  let current = initial;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-eligibility-"));
+  const db = new Database(path.join(dir, "lab.sqlite"));
+  try {
+    const store = openSqliteLabStore(db);
+    const service = createLabService(store, { now: () => NOW, reader: async () => current });
+    const scope = service.createScope({ mode: "paper", network: "testnet" });
+    const snap = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
+    const plan = service.createPlan({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH", snapshotId: snap.snapshotId, proposal: operatorTicket(snap.levels) });
+    const checked = service.check(plan.campaignId, { snapshotId: snap.snapshotId });
+    assert.equal(checked.allowed, true, checked.reasons?.join("; "));
+    const before = JSON.parse(store.listEvents(scope.scope.id).find((row) => row.kind === "PLAN_FACTS")?.payloadJson ?? "{}") as { digest?: string; facts?: { atr4h?: number; triggerOpenMs?: number; expiry?: string; snapshotId?: string; entry?: number; stop?: number } };
+    const proposalBefore = JSON.parse(store.latestPlan(plan.campaignId)?.proposalJson ?? "{}") as { structural_stop?: number; expiry?: string; targets?: unknown; entry_rungs?: Array<{ price: number }> };
+    current = later;
+    const fresh = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
+    const again = service.check(plan.campaignId, { snapshotId: fresh.snapshotId });
+    assert.equal(again.allowed, false, again.reasons?.join("; "));
+    const reasons = again.reasons?.join("; ") ?? "";
+    assert.match(reasons, reason);
+    assert.equal(absent.test(reasons), false, reasons);
+    const after = JSON.parse(store.listEvents(scope.scope.id).filter((row) => row.kind === "PLAN_FACTS").at(-1)?.payloadJson ?? "{}") as { digest?: string; facts?: { atr4h?: number; triggerOpenMs?: number; expiry?: string; snapshotId?: string; entry?: number; stop?: number } };
+    assert.equal(store.listEvents(scope.scope.id).filter((row) => row.kind === "PLAN_FACTS").length, 1);
+    assert.equal(after.digest, before.digest);
+    assert.equal(after.facts?.atr4h, before.facts?.atr4h);
+    assert.equal(after.facts?.triggerOpenMs, before.facts?.triggerOpenMs);
+    assert.equal(after.facts?.expiry, before.facts?.expiry);
+    assert.equal(after.facts?.entry, before.facts?.entry);
+    assert.equal(after.facts?.stop, before.facts?.stop);
+    assert.equal(after.facts?.snapshotId, snap.snapshotId);
+    const proposalAfter = JSON.parse(store.latestPlan(plan.campaignId)?.proposalJson ?? "{}") as { structural_stop?: number; expiry?: string; targets?: unknown; entry_rungs?: Array<{ price: number }> };
+    assert.equal(proposalAfter.entry_rungs?.[0]?.price, proposalBefore.entry_rungs?.[0]?.price);
+    assert.equal(proposalAfter.structural_stop, proposalBefore.structural_stop);
+    assert.equal(proposalAfter.expiry, proposalBefore.expiry);
+    assert.deepEqual(proposalAfter.targets, proposalBefore.targets);
+    await assert.rejects(
+      () => service.arm(plan.campaignId, { checkId: again.checkId, confirmation: again.ticketDigest, acknowledged: true, idempotencyKey: "disqualified" }),
+      /terms changed/,
+    );
+    assert.notEqual(store.getCampaign(plan.campaignId)?.state, "ARMED");
+  } finally {
+    db.close();
+  }
+}
+
+test("a previously valid long cannot ARM after the fresh regime turns against it", async () => {
+  await expectCurrentEligibilityBlocks(
+    facts(),
+    retouched(facts(), 96, { coin: [200, -1], btc: [200, -0.2] }),
+    /continuation long requires bull BTC and bull symbol/,
+    /proposal does not match|no breakout retest|4H close is not far enough/,
+  );
+});
+
+test("a previously valid long cannot ARM after fresh relative strength stops leading", async () => {
+  await expectCurrentEligibilityBlocks(
+    facts(),
+    retouched(facts(), 96, { coin: [100, 0.2], btc: [100, 1] }),
+    /not a relative-strength leader/,
+    /continuation long requires|proposal does not match|no breakout retest/,
+  );
+});
+
+test("a previously valid short cannot ARM after the fresh regime turns against it", async () => {
+  await expectCurrentEligibilityBlocks(
+    shortFacts(),
+    retouched(shortFacts(), 106, { coin: [100, 1], btc: [100, 0.2] }),
+    /continuation short requires bear BTC and bear symbol/,
+    /proposal does not match|no breakout retest|4H close is not far enough/,
+  );
+});
+
+test("a previously valid short cannot ARM after fresh relative strength stops leading", async () => {
+  await expectCurrentEligibilityBlocks(
+    shortFacts(),
+    retouched(shortFacts(), 106, { coin: [200, -0.2], btc: [200, -1] }),
+    /not a relative-strength leader/,
+    /continuation short requires|proposal does not match|no breakout retest/,
+  );
+});
+
+test("known stalled open interest blocks a sealed setup A, and unknown open interest does not", async () => {
+  let current = facts();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-oi-"));
+  const db = new Database(path.join(dir, "lab.sqlite"));
+  try {
+    const store = openSqliteLabStore(db);
+    const service = createLabService(store, { now: () => NOW, reader: async () => current });
+    const scope = service.createScope({ mode: "paper", network: "testnet" });
+    const snap = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
+    assert.equal(snap.oiStalled, null);
+    const plan = service.createPlan({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH", snapshotId: snap.snapshotId, proposal: operatorTicket(snap.levels) });
+    const checked = service.check(plan.campaignId, { snapshotId: snap.snapshotId });
+    assert.equal(checked.allowed, true, checked.reasons?.join("; "));
+    assert.equal(checked.reasons?.includes("known crowded or stalled breakout"), false);
+    store.insertOi({ id: "prior-oi", scopeId: scope.scope.id, network: "testnet", marketId: "ETH", dex: "", oi: 100, sampledAt: new Date(NOW.getTime() - 5 * 60 * 60 * 1000).toISOString() });
+    current = { ...facts(), funding: 0.002, openInterest: 80 };
+    const stalled = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
+    assert.equal(stalled.oiStalled, true);
+    const blocked = service.check(plan.campaignId, { snapshotId: stalled.snapshotId });
+    assert.equal(blocked.allowed, false);
+    assert.match(blocked.reasons?.join("; ") ?? "", /known crowded or stalled breakout/);
+    await assert.rejects(
+      () => service.arm(plan.campaignId, { checkId: blocked.checkId, confirmation: blocked.ticketDigest, acknowledged: true, idempotencyKey: "stalled" }),
+      /terms changed/,
+    );
+    current = facts();
+    const later = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
+    assert.notEqual(later.oiStalled, true);
+    const cleared = service.check(plan.campaignId, { snapshotId: later.snapshotId });
+    assert.equal(cleared.allowed, true, cleared.reasons?.join("; "));
+    assert.equal(cleared.reasons?.includes("known crowded or stalled breakout"), false);
+  } finally {
+    db.close();
+  }
+});
+
+test("stalled open interest does not block a sealed setup B", async () => {
+  let current = pullbackFacts();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-oi-b-"));
+  const db = new Database(path.join(dir, "lab.sqlite"));
+  try {
+    const store = openSqliteLabStore(db);
+    const service = createLabService(store, { now: () => NOW, reader: async () => current });
+    const scope = service.createScope({ mode: "paper", network: "testnet" });
+    const snap = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
+    assert.equal(snap.levels.status, "STRUCTURE");
+    if (snap.levels.status === "STRUCTURE") assert.equal(snap.levels.proposal.setup, "B");
+    const plan = service.createPlan({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH", snapshotId: snap.snapshotId, proposal: operatorTicket(snap.levels) });
+    store.insertOi({ id: "prior-oi-b", scopeId: scope.scope.id, network: "testnet", marketId: "ETH", dex: "", oi: 100, sampledAt: new Date(NOW.getTime() - 5 * 60 * 60 * 1000).toISOString() });
+    current = { ...pullbackFacts(), funding: 0.002, openInterest: 80 };
+    const stalled = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
+    assert.equal(stalled.oiStalled, true);
+    const checked = service.check(plan.campaignId, { snapshotId: stalled.snapshotId });
+    assert.equal(checked.allowed, true, checked.reasons?.join("; "));
+    assert.equal(checked.reasons?.includes("known crowded or stalled breakout"), false);
+  } finally {
+    db.close();
+  }
+});
+
 test("temp database path is disposable", () => {
   const previous = process.env.CE_DB_PATH;
   process.env.CE_DB_PATH = path.join(os.tmpdir(), "ce-lab-unused.sqlite");
