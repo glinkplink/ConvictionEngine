@@ -378,6 +378,9 @@
 .lab1000x-check{flex-direction:row;align-items:center}
 .lab1000x-form button{align-self:end}
 .lab1000x-trade-idea{margin:16px 0;border-color:rgba(52,205,230,.38);background:linear-gradient(135deg,rgba(52,205,230,.07),rgba(7,22,28,.35))}
+.lab1000x-planner-bar{margin:16px 0;border-color:rgba(52,205,230,.45);background:linear-gradient(120deg,rgba(52,205,230,.1),rgba(7,22,28,.3))}
+.lab1000x-primary-controls{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin-top:10px}.lab1000x-primary-controls label{display:flex;flex:1 1 260px;flex-direction:column;gap:6px;color:var(--dim);font-size:13px}.lab1000x-primary-controls input{min-height:48px;padding:10px 12px;border:1px solid var(--cyan);border-radius:8px;background:#07161c;color:var(--text);font:700 18px var(--mono)}.lab1000x-primary-controls button{min-height:48px}.lab1000x-primary-controls .pill{margin-bottom:10px}
+.lab1000x-legacy-callout{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding:10px 12px;border:1px solid rgba(241,184,93,.35);border-radius:8px;background:rgba(241,184,93,.06)}.lab1000x-legacy-callout p{margin:0;flex:1 1 360px}.lab1000x-settings{margin:12px 0;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:rgba(255,255,255,.015)}
 .lab1000x-chart{display:block;width:100%;max-width:560px;max-height:260px;margin:14px auto;border:1px solid var(--line);border-radius:8px;background:#07161c}
 .lab1000x-chart text{fill:var(--dim);font:8px var(--mono)}
 .lab1000x-candle-up{stroke:var(--green);fill:var(--green)}.lab1000x-candle-down{stroke:var(--red);fill:var(--red)}

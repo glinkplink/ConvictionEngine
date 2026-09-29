@@ -209,6 +209,27 @@ export function ThousandXLab() {
     }
   }
 
+  async function createTickerPlannerScope() {
+    const token = clearResult();
+    setBusy(true);
+    try {
+      const created = await labClient.createScope({ mode: "paper", network, policyId: "1000x-lab-ticker-plan-v3" }) as { error?: string; scope?: { id: string } };
+      if (created.error || !created.scope) {
+        setMessage(created.error ?? "Ticker-planning paper scope was not created.");
+        return;
+      }
+      setMode("paper");
+      setScopeId(created.scope.id);
+      setCampaignId("");
+      setSnapshotId("");
+      setSavedTicket(null);
+      await refresh();
+      setMessage("Ticker planner paper scope selected. Enter a ticker and Analyze.");
+    } finally {
+      if (analysis.current.finish(token)) setBusy(false);
+    }
+  }
+
   async function analyze() {
     const market = commitMarket();
     const token = analysis.current.begin();
@@ -419,13 +440,25 @@ export function ThousandXLab() {
       {dex.trim() && <p>Namespaced DEX markets are inspection-only. Standard perps only can be sized or armed.</p>}
       {message && <p className="text-amber">{message}</p>}
       <BookStatus book={book} />
+      <section className="panel lab1000x-panel lab1000x-planner-bar">
+        <span className="label">Ticker-to-trade planner</span>
+        <div className="lab1000x-primary-controls">
+          <label>Ticker<input autoFocus value={coinDraft} onChange={(event) => setCoinDraft(event.target.value)} onBlur={() => { commitMarket(); }} placeholder="ETH" /></label>
+          <button type="button" className="primary-button" disabled={busy || !scopeId} onClick={() => void analyze()}>Analyze ticker</button>
+          <span className="pill pill-amber">{scope ? `${scope.mode === "paper" ? "Paper" : "Live read"} · ${scope.policyId}` : "Choose a paper scope"}</span>
+        </div>
+        {!scope && <p>Create a ticker-planning paper scope, then enter a ticker. Nothing is submitted.</p>}
+        {scope && !tickerPlanV3 && <div className="lab1000x-legacy-callout"><p>This selected scope uses legacy {scope.policyId}. Its records remain unchanged; use a new v3 scope for ticker-to-trade planning.</p><button type="button" className="primary-button" disabled={busy} onClick={() => void createTickerPlannerScope()}>Create ticker planner v3</button></div>}
+        {tickerPlanV3 && <p>Measured entry, structural invalidation, maximum feasible size, and the exact placement blocker appear below.</p>}
+      </section>
+      <details className="lab1000x-settings">
+        <summary>Capital, network, market, and legacy settings</summary>
       <div className="lab1000x-form">
         <label>Capital<select value={mode} onChange={(event) => setMode(event.target.value as "paper" | "live-read")}><option value="paper">Paper book · ticker planner v3</option><option value="live-read">Live account, read only</option></select></label>
         <label>Network<select value={network} onChange={(event) => setNetwork(event.target.value as "testnet" | "mainnet")}><option value="mainnet">Mainnet</option><option value="testnet">Testnet</option></select></label>
         {mode === "live-read" && <label>Account address<input value={accountAddress} onChange={(event) => setAccountAddress(event.target.value)} placeholder="0x public address" /></label>}
         <button type="button" disabled={busy} onClick={() => void createScope()}>Use this capital</button>
         <label>Saved scope<select value={scopeId} onChange={(event) => { setScopeId(event.target.value); setCampaignId(""); setSnapshotId(""); setSavedTicket(null); setCoin(""); setDex(""); setCoinDraft(""); setDexDraft(""); setForm(emptyLabForm()); clearResult(); }}><option value="">Select</option>{(loaded?.scopes ?? []).map((item) => <option key={item.id} value={item.id}>{item.mode} · {item.network} · {item.policyId} · {item.accountAddress ?? "paper book"}</option>)}</select></label>
-        <label>Ticker<input value={coinDraft} onChange={(event) => setCoinDraft(event.target.value)} onBlur={() => { commitMarket(); }} placeholder="ETH" /></label>
         <label>DEX<input value={dexDraft} onChange={(event) => setDexDraft(event.target.value)} onBlur={() => { commitMarket(); }} placeholder="blank = standard perp" /></label>
         <label>Campaign<select value={campaignId} onChange={(event) => {
           const id = event.target.value;
@@ -442,13 +475,13 @@ export function ThousandXLab() {
           setForm(emptyLabForm());
           clearResult();
         }}><option value="">New from ticker</option>{campaigns.map((item) => <option key={item.id} value={item.id}>{campaignStateLabel(item.state)} · {item.displaySymbol}</option>)}</select></label>
-        <button type="button" className="primary-button" disabled={busy || !scopeId} onClick={() => void analyze()}>Analyze</button>
         {(operatorV2 || tickerPlanV3) && (campaign?.state === "DRAFT" || campaign?.state === "VALIDATED") && <button type="button" disabled={busy} onClick={() => void recheck()}>Refresh / Re-check</button>}
         {!operatorV2 && !tickerPlanV3 && <button type="button" disabled={busy || !scopeId} onClick={() => void validate()}>Validate</button>}
       </div>
+      </details>
       <TradeIdea planning={planning} view={shownCheck} />
       <div className="lab1000x-grid">
-        {!tickerPlanV3 && <PlanEditor value={form} busy={busy} onValidate={operatorV2 ? undefined : () => void validate()} onChange={(next) => { setForm(next); clearResult(); }} />}
+        {!tickerPlanV3 && <details className="panel lab1000x-panel"><summary>Legacy operator levels</summary><PlanEditor value={form} busy={busy} onValidate={operatorV2 ? undefined : () => void validate()} onChange={(next) => { setForm(next); clearResult(); }} /></details>}
         <RiskCheck missing={missing} notice={notice} view={shownCheck} jevStatus={jevStatus} assessment={assessment} />
         {!tickerPlanV3 && <ManualTicket text={shownTicket?.ticketText ?? (shownCheck ? check?.ticketText ?? null : null)} busy={busy} liveBlocked={scope?.mode === "live-read"} armEnabled={armEnabled} ticketRead={ticketRead} onTicketRead={setTicketRead} onArm={() => void arm()} />}
       </div>
