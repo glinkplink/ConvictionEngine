@@ -4,6 +4,9 @@ export const LAB_POLICY_ID = "1000x-lab-day0-v1";
 export const LAB_CONFIG_VERSION = "1000x-lab-day0-v1";
 export const LAB_POLICY_V2_ID = "1000x-lab-operator-v2";
 export const LAB_CONFIG_V2_VERSION = "1000x-lab-operator-v2";
+/** Ticker-first planning policy.  It is deliberately paper-only and never reinterprets v1/v2 records. */
+export const LAB_POLICY_V3_ID = "1000x-lab-ticker-plan-v3";
+export const LAB_CONFIG_V3_VERSION = "1000x-lab-ticker-plan-v3";
 export const LIVE_ARM_BLOCK_MESSAGE = "Live Lab policy adoption required";
 export const LAB_STANDARD_PERPS_ONLY = "HIP-3 and namespaced markets are inspection-only; standard perps only";
 export const LAB_THEME_CLASSIFICATION_INCOMPLETE = "THEME_CLASSIFICATION_INCOMPLETE";
@@ -62,6 +65,16 @@ export const LAB_POLICY_V2 = {
   expiryBars: 6,
 } as const;
 
+/** V3 retains every v2 risk limit.  Only the deterministic entry-selection and runner close rule change. */
+export const LAB_POLICY_V3 = {
+  ...LAB_POLICY_V2,
+  policyId: LAB_POLICY_V3_ID,
+  configVersion: LAB_CONFIG_V3_VERSION,
+  entryModel: "confirmed-structure-retest-v1",
+  runnerExit: "close-unfilled-runner-at-expiry",
+  requiresTopOfBookForRestingOrder: true,
+} as const;
+
 export function policyDigest(): string {
   return sha256Canonical(LAB_POLICY);
 }
@@ -70,6 +83,7 @@ export function policyDigest(): string {
 export function policyDigestFor(policyId: string): string | null {
   if (policyId === LAB_POLICY_ID) return sha256Canonical(LAB_POLICY);
   if (policyId === LAB_POLICY_V2_ID) return sha256Canonical(LAB_POLICY_V2);
+  if (policyId === LAB_POLICY_V3_ID) return sha256Canonical(LAB_POLICY_V3);
   return null;
 }
 

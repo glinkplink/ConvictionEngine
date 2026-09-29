@@ -14,10 +14,11 @@ import { cancellationReasons, predicatesFor } from "@/engine/thousandx-lab/cance
 import { assessLabMarket, narrativeEnvelope, type AssessmentEvidence, type LabAssessment } from "@/engine/thousandx-lab/assessment";
 import { claimCatalog, operatorEnvelope, verifyModelOutput, verifyNarrative } from "@/engine/thousandx-lab/echo";
 import { bindPlanFacts, measurePlanGeometry, planFactsIntact, type PlanFacts, type PlanGeometry } from "@/engine/thousandx-lab/facts";
-import { LAB_POLICY, LAB_POLICY_ID, LAB_POLICY_V2_ID, LAB_STANDARD_PERPS_ONLY, LAB_THEME_CLASSIFICATION_INCOMPLETE, LIVE_ARM_BLOCK_MESSAGE, policyDigestFor } from "@/engine/thousandx-lab/policy";
+import { LAB_POLICY, LAB_POLICY_ID, LAB_POLICY_V2_ID, LAB_POLICY_V3_ID, LAB_STANDARD_PERPS_ONLY, LAB_THEME_CLASSIFICATION_INCOMPLETE, LIVE_ARM_BLOCK_MESSAGE, policyDigestFor } from "@/engine/thousandx-lab/policy";
 import { assess, refreshBlockers, type Assessment, type OpenRisk } from "@/engine/thousandx-lab/risk";
 import { readLabLevels } from "@/engine/thousandx-lab/levels";
 import { buildOperatorSkeleton } from "@/engine/thousandx-lab/skeleton";
+import { buildTickerPlan } from "@/engine/thousandx-lab/planning";
 import { currentEligibilityErrors, setupErrors } from "@/engine/thousandx-lab/setups";
 import { IllegalAction, assertTighterStop, transition } from "@/engine/thousandx-lab/state-machine";
 import { RUNNER_EXIT_RULE, emergencyInstruction, formatTicket } from "@/engine/thousandx-lab/ticket";
@@ -163,8 +164,8 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
   }
 
   function boundSnapshot(scope: ScopeRow, marketId: string, snapshotId: unknown): SnapshotRow | null {
-    if (scope.policyId !== LAB_POLICY_V2_ID) return null;
-    if (typeof snapshotId !== "string" || !snapshotId) throw new LabServiceError("operator-v2 requires the bound snapshot");
+    if (scope.policyId !== LAB_POLICY_V2_ID && scope.policyId !== LAB_POLICY_V3_ID) return null;
+    if (typeof snapshotId !== "string" || !snapshotId) throw new LabServiceError("versioned Lab policy requires the bound snapshot");
     const snapshot = store.getSnapshot(snapshotId);
     if (!snapshot || snapshot.scopeId !== scope.id || snapshot.marketId !== marketId || snapshot.network !== scope.network) {
       throw new LabServiceError("snapshot identity does not match the scope and market", 409, "identity");
@@ -255,10 +256,18 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     if (payload.network !== scope.network || payload.marketId !== snapshot.marketId) {
       throw new LabServiceError("snapshot identity does not match the scope and market", 409, "identity");
     }
-    const skeleton = buildOperatorSkeleton(payload, evidenceTime(snapshot));
-    if (skeleton.status === "NO_STRUCTURE") throw new LabServiceError(skeleton.predicate);
-    const conflict = executionConflict(proposal, skeleton.proposal);
-    if (conflict) throw new LabServiceError(`proposal does not match the operator skeleton (${conflict})`);
+    if (scope.policyId !== LAB_POLICY_V3_ID) {
+      const skeleton = buildOperatorSkeleton(payload, evidenceTime(snapshot));
+      if (skeleton.status === "NO_STRUCTURE") throw new LabServiceError(skeleton.predicate);
+      const conflict = executionConflict(proposal, skeleton.proposal);
+      if (conflict) throw new LabServiceError(`proposal does not match the operator skeleton (${conflict})`);
+      return geometryFor(scope, proposal, snapshot);
+    }
+    const assessed = assessLabMarket(payload, evidenceTime(snapshot), assessmentEvidence(scope, snapshot), { scopeId: scope.id, snapshotId: snapshot.id });
+    const expected = buildTickerPlan(payload, assessed, evidenceTime(snapshot)).candidate?.proposal ?? null;
+    if (!expected) throw new LabServiceError("no placement-ready deterministic candidate exists");
+    const conflict = executionConflict(proposal, expected);
+    if (conflict) throw new LabServiceError(`proposal does not match the versioned planning skeleton (${conflict})`);
     return geometryFor(scope, proposal, snapshot);
   }
 
@@ -273,7 +282,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
   }
 
   function sealedFacts(scope: ScopeRow, plan: { id: string; campaignId: string; revision: number; proposalHash: string }): { facts: PlanFacts; digest: string } | null {
-    if (scope.policyId !== LAB_POLICY_V2_ID) return null;
+    if (scope.policyId !== LAB_POLICY_V2_ID && scope.policyId !== LAB_POLICY_V3_ID) return null;
     const rows = store.listEvents(scope.id).filter((row) => row.kind === "PLAN_FACTS" && row.campaignId === plan.campaignId);
     for (let index = rows.length - 1; index >= 0; index -= 1) {
       const parsed = JSON.parse(rows[index].payloadJson) as { facts?: PlanFacts; digest?: string };
@@ -292,7 +301,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
   }
 
   function planSnapshot(scope: ScopeRow, campaign: CampaignRow, plan: { id: string; campaignId: string; revision: number; proposalHash: string }): SnapshotRow | null {
-    if (scope.policyId === LAB_POLICY_V2_ID) {
+    if (scope.policyId === LAB_POLICY_V2_ID || scope.policyId === LAB_POLICY_V3_ID) {
       const sealed = sealedFacts(scope, plan);
       if (!sealed) return null;
       const bound = store.getSnapshot(sealed.facts.snapshotId);
@@ -360,7 +369,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     const atr = sealed ? sealed.facts.atr4h : payload.atr4h;
     const structure = sealed && frozenRow
       ? [
-          ...measuredStructureReasons(proposal, loadPayload(frozenRow), evidenceTime(frozenRow)),
+          ...measuredStructureReasons(scope.policyId, proposal, loadPayload(frozenRow), evidenceTime(frozenRow), scope, frozenRow),
           ...currentEligibilityErrors(proposal, {
             regime: payload.regime,
             btcRegime: payload.btcRegime,
@@ -426,6 +435,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       takerFee: payload.takerFee,
       extraReasons: extra,
       existingMargin: equity.margin,
+      reserveActualRisk: scope.policyId === LAB_POLICY_V3_ID,
     });
     if (evidenceFresh && assessment.calculated && assessment.r0 !== null && history.attempts.length && assessment.r0 > 0) {
       const retry = cooldownReasons({
@@ -485,6 +495,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       paper: scope.mode === "paper", network: scope.network, symbol: campaign.displaySymbol, marketId: campaign.marketId, dex: campaign.dex, side: proposal.side,
       leverage: assessment.leverage, quantities: assessment.quantities, prices: assessment.displayedRungPrices, stop: assessment.displayedStop,
       takeProfits: assessment.takeProfits, szDecimals: evaluated.payload.szDecimals, estimates: true,
+      runnerRule: scope.policyId === LAB_POLICY_V3_ID ? "If still open at expiry, close the remaining filled size with a reduce-only order after checking the venue position." : RUNNER_EXIT_RULE,
     });
   }
 
@@ -792,14 +803,16 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     },
 
     createScope(input: unknown) {
-      const body = object(input, ["mode", "network", "accountAddress"]);
+      const body = object(input, ["mode", "network", "accountAddress", "policyId"]);
       const mode = body.mode === "paper" || body.mode === "live-read" ? body.mode : null;
       const network = body.network === "testnet" || body.network === "mainnet" ? body.network : null;
       if (!mode || !network) throw new LabServiceError("mode and network are required");
       if (mode === "paper" && body.accountAddress) throw new LabServiceError("paper scopes do not attach an account");
       if (mode === "live-read" && (typeof body.accountAddress !== "string" || !isHyperliquidAddress(body.accountAddress))) throw new LabServiceError("live-read requires the actual account address");
       const created = stamp();
-      const policyId = mode === "paper" ? LAB_POLICY_V2_ID : LAB_POLICY_ID;
+      const policyId = mode === "paper"
+        ? (body.policyId === LAB_POLICY_V2_ID || body.policyId === LAB_POLICY_V3_ID ? body.policyId : LAB_POLICY_V2_ID)
+        : LAB_POLICY_ID;
       const digest = policyDigestFor(policyId);
       if (!digest) throw new LabServiceError("policy/config digest mismatch", 409, "integrity");
       const scope: ScopeRow = {
@@ -843,8 +856,9 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
           store.insertOi({ id: randomUUID(), scopeId: scope.id, network: scope.network, marketId, dex, oi: facts.openInterest, sampledAt: current.toISOString() });
         }
       });
-      const levels = scope.policyId === LAB_POLICY_V2_ID ? buildOperatorSkeleton(payload, current) : readLabLevels(payload, current);
       const assessment = assessLabMarket(payload, current, { network: scope.network, marketId, dex, coin, displaySymbol: labDisplaySymbol(coin), evidenceAsOf: row.asOf }, { scopeId: scope.id, snapshotId: row.id });
+      const levels = scope.policyId === LAB_POLICY_V2_ID ? buildOperatorSkeleton(payload, current)
+        : scope.policyId === LAB_POLICY_V3_ID ? buildTickerPlan(payload, assessment, current) : readLabLevels(payload, current);
       const remembered = rememberAssessment(scope, row, payload, assessment);
       return { snapshotId: row.id, asOf: row.asOf, accountAsOf: row.accountAsOf, digest: row.digest, readErrors: payload.readErrors, oiStalled: payload.oiStalled, regime: payload.regime, equitySource: payload.equitySource, network: scope.network, paper: scope.mode === "paper", requests: facts.requests, levels, assessment, researchPersistence: remembered.error ? "unavailable" as const : "stored" as const, researchReason: remembered.error };
     },
@@ -971,7 +985,10 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         }
         throw new LabServiceError("idempotency key was already used for different terms", 409, "conflict");
       }
-      if (scope.policyId === LAB_POLICY_V2_ID) {
+      if (scope.policyId === LAB_POLICY_V3_ID) {
+        throw new LabServiceError("Top-of-book evidence is required before a v3 resting ticket can be armed", 409, "placement_recheck_required");
+      }
+      if (scope.policyId === LAB_POLICY_V2_ID || scope.policyId === LAB_POLICY_V3_ID) {
         const preview = store.getCheck(checkId);
         const account = store.getAccount(scope.id);
         const bound = preview ? store.getSnapshot(preview.snapshotId) : null;
@@ -997,7 +1014,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         const proposal = parseProposal(JSON.parse(plan.proposalJson));
         const evaluated = evaluate(campaign, proposal, snapshot, scope, account, plan);
         const recordedDigest = (JSON.parse(check.assessmentJson) as { planFactsDigest?: string | null }).planFactsDigest ?? null;
-        if (scope.policyId === LAB_POLICY_V2_ID && (!evaluated.sealed || recordedDigest !== evaluated.sealed.digest)) {
+        if ((scope.policyId === LAB_POLICY_V2_ID || scope.policyId === LAB_POLICY_V3_ID) && (!evaluated.sealed || recordedDigest !== evaluated.sealed.digest)) {
           throw new LabServiceError("plan facts do not match this plan", 409, "integrity");
         }
         const previewJson = canonicalJson(ticketBody(evaluated.assessment));
@@ -1374,8 +1391,28 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       if (assessed.analysisState === "INSUFFICIENT") {
         return { status: "INSUFFICIENT", analysisState: assessed.analysisState, assessment: assessed, saved: false, codexInvoked: false, researchPersistence, researchReason: remembered.error };
       }
-      if (assessed.analysisState === "ACTIONABLE" && scope.policyId !== LAB_POLICY_V2_ID) {
+      if (assessed.analysisState === "ACTIONABLE" && scope.policyId !== LAB_POLICY_V2_ID && scope.policyId !== LAB_POLICY_V3_ID) {
         throw new LabServiceError("operator analysis requires 1000x-lab-operator-v2");
+      }
+      if (scope.policyId === LAB_POLICY_V3_ID) {
+        const planning = buildTickerPlan(payload, assessed, evidenceTime(snapshot));
+        if (planning.candidate?.proposal) {
+          const binding = analysisBinding(scope.id, snapshot.marketId);
+          const persisted = store.transaction(() => {
+            const late = analysisMoved(scope.id, snapshot.marketId, binding);
+            if (late) return { status: "LATE" as const, saved: false as const, campaignId: late.campaignId, planId: null, check: undefined };
+            const saved = binding.campaignId
+              ? service.revisePlan(binding.campaignId, { proposal: planning.candidate!.proposal, snapshotId: snapshot.id })
+              : service.createPlan({ scopeId: scope.id, marketId: snapshot.marketId, dex: snapshot.dex, coin: snapshot.coin, proposal: planning.candidate!.proposal, snapshotId: snapshot.id });
+            return { status: "SAVED" as const, saved: true as const, campaignId: saved.campaignId, planId: saved.planId, check: service.check(saved.campaignId, { snapshotId: snapshot.id }) };
+          });
+          return { ...persisted, analysisState: assessed.analysisState, assessment: assessed, planning, proposal: planning.candidate.proposal, codexInvoked: false, researchPersistence, researchReason: remembered.error };
+        }
+        return {
+          status: planning.tradeIdea, analysisState: assessed.analysisState, assessment: assessed, planning,
+          proposal: planning.candidate?.proposal ?? undefined, saved: false, codexInvoked: false,
+          researchPersistence, researchReason: remembered.error,
+        };
       }
       const skeleton = buildOperatorSkeleton(payload, evidenceTime(snapshot));
       if (assessed.analysisState !== "ACTIONABLE" || skeleton.status !== "STRUCTURE") {
@@ -1477,7 +1514,8 @@ function decisionView(input: { assessment: Assessment; proposal: PlannerProposal
     takeProfits: input.assessment.takeProfits,
     operatorTargets: input.proposal.targets,
     runnerQuantity: input.assessment.runnerQuantity,
-    runnerRule: RUNNER_EXIT_RULE,
+    bindingConstraint: input.assessment.bindingConstraint,
+    runnerRule: input.scope.policyId === LAB_POLICY_V3_ID ? "At expiry, manually close any remaining filled runner after verifying venue size." : RUNNER_EXIT_RULE,
     expiry: input.proposal.expiry,
     cancellation: input.proposal.cancellation_conditions,
     dollarRisk: sized ? input.assessment.displayedPlannedLoss : null,
@@ -1540,13 +1578,22 @@ function freshnessAssessment(reasons: string[]): Assessment {
     displayedStop: null,
     takeProfits: [],
     runnerQuantity: null,
+    bindingConstraint: null,
     bookRisk: null,
     themeRisk: null,
     protectionBlocked: false,
   };
 }
 
-function measuredStructureReasons(proposal: PlannerProposal, payload: LabSnapshotPayload, at: Date): string[] {
+function measuredStructureReasons(policyId: string, proposal: PlannerProposal, payload: LabSnapshotPayload, at: Date, scope?: ScopeRow, snapshot?: SnapshotRow): string[] {
+  if (policyId === LAB_POLICY_V3_ID) {
+    if (!scope || !snapshot) return ["planning snapshot is missing"];
+    const assessment = assessLabMarket(payload, at, { network: scope.network, marketId: snapshot.marketId, dex: snapshot.dex, coin: snapshot.coin, displaySymbol: snapshot.displaySymbol, evidenceAsOf: snapshot.asOf }, { scopeId: scope.id, snapshotId: snapshot.id });
+    const planned = buildTickerPlan(payload, assessment, at).candidate?.proposal;
+    if (!planned) return ["no placement-ready deterministic candidate exists"];
+    const conflict = executionConflict(proposal, planned);
+    return conflict ? [`proposal does not match the measured setup (${conflict})`] : [];
+  }
   const measured = buildOperatorSkeleton(payload, at);
   if (measured.status === "NO_STRUCTURE") return [measured.predicate];
   const conflict = executionConflict(proposal, measured.proposal);

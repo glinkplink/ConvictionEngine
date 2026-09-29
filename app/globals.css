@@ -377,4 +377,9 @@
 .lab1000x-wide{grid-column:1 / -1}
 .lab1000x-check{flex-direction:row;align-items:center}
 .lab1000x-form button{align-self:end}
+.lab1000x-trade-idea{margin:16px 0;border-color:rgba(52,205,230,.38);background:linear-gradient(135deg,rgba(52,205,230,.07),rgba(7,22,28,.35))}
+.lab1000x-chart{display:block;width:100%;max-width:560px;max-height:260px;margin:14px auto;border:1px solid var(--line);border-radius:8px;background:#07161c}
+.lab1000x-chart text{fill:var(--dim);font:8px var(--mono)}
+.lab1000x-candle-up{stroke:var(--green);fill:var(--green)}.lab1000x-candle-down{stroke:var(--red);fill:var(--red)}
+.lab1000x-level-entry{stroke:var(--cyan);stroke-dasharray:4 3}.lab1000x-level-stop{stroke:var(--red);stroke-dasharray:4 3}.lab1000x-level-target{stroke:var(--green);stroke-dasharray:4 3}
 @media(max-width:960px){.lab1000x-grid,.lab1000x-picker,.lab1000x-metrics,.lab1000x-form{grid-template-columns:1fr}}

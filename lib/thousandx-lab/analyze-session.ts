@@ -1,4 +1,5 @@
 import type { LabAssessment } from "@/engine/thousandx-lab/assessment";
+import type { PlanningResult } from "@/engine/thousandx-lab/planning";
 import type { LabCheckResult, LabForm, LevelNotice } from "@/data/thousandx-lab";
 
 type SnapshotBody = { error?: string; snapshotId?: string; levels?: unknown; assessment?: LabAssessment };
@@ -13,6 +14,7 @@ type AnalyzeBody = {
   proposal?: unknown;
   check?: LabCheckResult;
   assessment?: LabAssessment;
+  planning?: PlanningResult;
 };
 type JevBody = { collection?: string; reason?: string; analysisId?: string; snapshotId?: string; error?: string };
 
@@ -50,6 +52,7 @@ export type AnalyzeSessionEffects = {
   setCheck: (check: LabCheckResult | null) => void;
   setCampaignId: (id: string) => void;
   setJevStatus: (value: string | null) => void;
+  setPlanning?: (value: PlanningResult | null) => void;
   refresh: () => Promise<void>;
   onShadowSettled?: () => void;
 };
@@ -95,7 +98,7 @@ export async function runLabAnalyze(input: {
       effects.onShadowSettled?.();
     });
   }
-  const operator = input.policyId === "1000x-lab-operator-v2";
+  const operator = input.policyId === "1000x-lab-operator-v2" || input.policyId === "1000x-lab-ticker-plan-v3";
   const needsNarrative = operator || (snap.assessment != null && snap.assessment.analysisState !== "ACTIONABLE");
   if (!needsNarrative) {
     const applied = input.applyStructure(snap.levels);
@@ -117,6 +120,13 @@ export async function runLabAnalyze(input: {
     return;
   }
   if (analyzed.assessment) effects.setAssessment(analyzed.assessment);
+  if (analyzed.planning) effects.setPlanning?.(analyzed.planning);
+  if (input.policyId === "1000x-lab-ticker-plan-v3") {
+    if (analyzed.campaignId) effects.setCampaignId(analyzed.campaignId);
+    if (analyzed.check?.view) effects.setCheck(analyzed.check);
+    try { await effects.refresh(); } catch (error) { if (isCurrent()) effects.setMessage(error instanceof Error ? error.message : "Refresh failed."); }
+    return;
+  }
   if (operator && analyzed.analysisState === "ACTIONABLE" && analyzed.proposal) {
     if (analyzed.enrichment && analyzed.enrichment !== "AVAILABLE") effects.setMessage(`Qualitative analysis unavailable: ${analyzed.reason ?? analyzed.enrichment}.`);
     const applied = input.applyStructure({ status: "STRUCTURE", proposal: analyzed.proposal });

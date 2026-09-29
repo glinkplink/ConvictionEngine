@@ -39,6 +39,8 @@ export type Assessment = {
   displayedStop: number | null;
   takeProfits: TakeProfit[];
   runnerQuantity: number | null;
+  /** The first cap encountered by the final rounded ticket; informational, never an override. */
+  bindingConstraint: string | null;
   bookRisk: number | null;
   themeRisk: number | null;
   protectionBlocked: boolean;
@@ -121,7 +123,7 @@ function blank(reasons: string[], milestone: MilestoneState, highWater: number, 
     allowed: false, calculated: true, reasons, milestone, highWater, drawdownFromH: drawdown, stage, riskFraction: fraction, r0, latch,
     leverage: null, quantities: [], rungPrices: [], displayedRungPrices: [], notionals: [], totalNotional: 0, plannedLoss: 0,
     displayedPlannedLoss: 0, friction: 0, frictionR: 0, fundingR: 0, fundingReview: false, marginRequired: 0, marginReserve: 0,
-    liquidationMultiple: null, stop: null, displayedStop: null, takeProfits: [], runnerQuantity: null, bookRisk: 0, themeRisk: 0, protectionBlocked,
+    liquidationMultiple: null, stop: null, displayedStop: null, takeProfits: [], runnerQuantity: null, bindingConstraint: null, bookRisk: 0, themeRisk: 0, protectionBlocked,
   };
 }
 
@@ -145,6 +147,8 @@ export function assess(input: {
   takerFee: number;
   extraReasons?: string[];
   existingMargin: number | null;
+  /** V3 reserves the final rounded ticket; legacy policies retain their original R0 reservation semantics. */
+  reserveActualRisk?: boolean;
 }): Assessment {
   const state = evaluateMilestones(input.tradingEquity, input.protectedReserve, input.externalPrincipal, input.lockedMilestone);
   const nav = state.campaignNav;
@@ -173,7 +177,30 @@ export function assess(input: {
   const notionals: number[] = [];
   let friction = 0;
   let fundingDollars = 0;
+  let bindingConstraint: string | null = null;
   if (!blocked) {
+    const existingBookRisk = input.openRisks.reduce((sum, item) => sum + Math.max(0, item.plannedLoss), 0);
+    const existingThemeRisk = input.openRisks.filter((item) => item.theme === input.theme).reduce((sum, item) => sum + Math.max(0, item.plannedLoss), 0);
+    const remainingBook = Math.max(0, LAB_POLICY.maxTotalOpenRiskFraction * state.riskBasis - existingBookRisk);
+    const remainingTheme = Math.max(0, LAB_POLICY.maxCorrelatedThemeRiskFraction * state.riskBasis - existingThemeRisk);
+    let riskBudget = latched.r0;
+    const caps: Array<[string, number]> = [["campaign dollar-risk ceiling", latched.r0], ["remaining book risk", remainingBook], ["remaining correlated-theme risk", remainingTheme]];
+    const first = input.proposal.entry_rungs[0];
+    if (first) {
+      const grossHeadroom = Math.max(0, LAB_POLICY.maxGrossNotionalMultiple * input.tradingEquity - input.openRisks.reduce((sum, item) => sum + Math.max(0, item.notional), 0));
+      const firstRisk = unitRisk(first.price, input.proposal.structural_stop, input.makerFee, input.takerFee, LAB_POLICY.estimatedSlippageRate, LAB_POLICY.estimatedFundingRate);
+      if (firstRisk > 0) caps.push(["remaining gross exposure", grossHeadroom * firstRisk / first.price]);
+      const existingMargin = input.existingMargin ?? input.openRisks.reduce((sum, item) => sum + (item.leverage > 0 ? item.notional / item.leverage : 0), 0);
+      const usableMargin = Math.max(0, input.tradingEquity * (1 - LAB_POLICY.minMarginReserveFraction) - existingMargin);
+      const stopFraction = Math.abs(first.price - input.proposal.structural_stop) / first.price;
+      const liquidationCap = stopFraction > 0 ? Math.min(maxLeverage, 1 / (LAB_POLICY.liquidationDistanceMultiple * stopFraction + LAB_POLICY.maintenanceMarginRate)) : 0;
+      if (firstRisk > 0 && liquidationCap > 0) caps.push(["margin reserve", usableMargin * liquidationCap * firstRisk / first.price]);
+    }
+    for (const [label, cap] of caps) {
+      if (cap < riskBudget - 1e-10) { riskBudget = cap; bindingConstraint = label; }
+    }
+    if (input.openRisks.length >= LAB_POLICY.maxCampaigns) reasons.push("max campaigns");
+    if (!(riskBudget > 0)) reasons.push(bindingConstraint === "remaining correlated-theme risk" ? "theme planned-loss cap" : bindingConstraint === "remaining book risk" ? "portfolio planned-loss cap" : bindingConstraint === "remaining gross exposure" ? "gross notional cap" : "margin reserve");
     const minSize = 10 ** (-szDecimals);
     for (const rung of input.proposal.entry_rungs) {
       const risk = unitRisk(rung.price, input.proposal.structural_stop, input.makerFee, input.takerFee, LAB_POLICY.estimatedSlippageRate, LAB_POLICY.estimatedFundingRate);
@@ -183,7 +210,7 @@ export function assess(input: {
         notionals.length = 0;
         break;
       }
-      const qty = floorSize((latched.r0 * rung.risk_weight) / risk, szDecimals);
+      const qty = floorSize((riskBudget * rung.risk_weight) / risk, szDecimals);
       if (qty < minSize) {
         reasons.push("below minimum size; refusing to round risk up");
         quantities.length = 0;
@@ -197,8 +224,9 @@ export function assess(input: {
     }
   }
   const totalNotional = notionals.reduce((sum, value) => sum + value, 0);
-  const frictionR = latched.r0 ? friction / latched.r0 : 0;
-  const fundingR = latched.r0 ? fundingDollars / latched.r0 : 0;
+  const actualRiskBeforeRounding = quantities.reduce((sum, qty, index) => sum + qty * unitRisk(input.proposal.entry_rungs[index].price, input.proposal.structural_stop, input.makerFee, input.takerFee, LAB_POLICY.estimatedSlippageRate, LAB_POLICY.estimatedFundingRate), 0);
+  const frictionR = actualRiskBeforeRounding ? friction / actualRiskBeforeRounding : 0;
+  const fundingR = actualRiskBeforeRounding ? fundingDollars / actualRiskBeforeRounding : 0;
   if (quantities.length && frictionR > LAB_POLICY.maxFrictionR + 1e-12) reasons.push("friction above max R");
   let stopFraction = 0;
   if (input.proposal.entry_rungs.length) {
@@ -222,7 +250,7 @@ export function assess(input: {
     multiple = chosen.multiple;
     if (chosen.error) reasons.push(chosen.error);
   }
-  const plannedLoss = quantities.length ? latched.r0 : 0;
+  const plannedLoss = quantities.length ? (input.reserveActualRisk ? actualRiskBeforeRounding : latched.r0) : 0;
   if (quantities.length && leverage) {
     reasons.push(...portfolioReasons({
       riskBasis: state.riskBasis,
@@ -299,7 +327,7 @@ export function assess(input: {
     leverage, quantities, rungPrices: input.proposal.entry_rungs.map((rung) => rung.price), displayedRungPrices, notionals, totalNotional,
     plannedLoss, displayedPlannedLoss, friction, frictionR, fundingR, fundingReview: fundingR > LAB_POLICY.fundingReviewR,
     marginRequired, marginReserve: input.tradingEquity - marginBase - marginRequired, liquidationMultiple: multiple,
-    stop: input.proposal.structural_stop, displayedStop, takeProfits, runnerQuantity,
+    stop: input.proposal.structural_stop, displayedStop, takeProfits, runnerQuantity, bindingConstraint,
     bookRisk: input.openRisks.reduce((sum, item) => sum + Math.max(0, item.plannedLoss), 0) + plannedLoss,
     themeRisk: input.openRisks.filter((item) => item.theme === input.theme).reduce((sum, item) => sum + Math.max(0, item.plannedLoss), 0) + plannedLoss,
     protectionBlocked,

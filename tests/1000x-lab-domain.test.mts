@@ -174,6 +174,17 @@ test("long and short stops, zero decimals, and rounded ticket risk", () => {
   assert.equal(chooseLeverage({ notional: 100, tradingEquity: 1000, existingMargin: 0, stopFraction: 0.1, maxLeverage: 5, maintenance: 0.005, reserveFraction: 0.35, requiredMultiple: 3 }).leverage, 1);
 });
 
+test("sizing rounds down to the largest feasible ticket instead of rejecting an oversized risk-budget quantity", () => {
+  const tight = proposal({ structural_stop: 89.5, targets: [{ type: "PRICE", fraction: 0.5, price: 140, r_multiple: null }] });
+  const sized = assess({
+    tradingEquity: 10000, protectedReserve: 0, externalPrincipal: 0, lockedMilestone: null, highWater: null, protectionAckMilestone: null, latch: null, now: NOW, completedCampaigns: 0, openRisks: [{ campaignId: "open", theme: "Crypto", plannedLoss: 550, notional: 100, leverage: 1 }],
+    proposal: tight, theme: "Crypto", atr: 2, szDecimals: 2, maxLeverage: 50, makerFee: LAB_POLICY.estimatedMakerFeeRate, takerFee: LAB_POLICY.estimatedTakerFeeRate, existingMargin: null, reserveActualRisk: true,
+  });
+  assert.equal(sized.allowed, true);
+  assert.equal(sized.bindingConstraint, "remaining correlated-theme risk");
+  assert.ok((sized.displayedPlannedLoss ?? Infinity) < (sized.r0 ?? 0));
+});
+
 test("macro permission vetoes only a fresh B2 or C code", () => {
   assert.equal(labMacroPermission(null).permission, "NOT EVALUATED");
   assert.equal(labMacroPermission(null).vetoNewRisk, false);

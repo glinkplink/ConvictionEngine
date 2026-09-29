@@ -6,6 +6,8 @@ import { FOUR_H_MS, type LabCandle } from "../engine/thousandx-lab/indicators.ts
 import { measuredSwingRoom, readLabLevels, type LabLevelSnapshot } from "../engine/thousandx-lab/levels.ts";
 import { LAB_POLICY_ID, LAB_POLICY_V2_ID, policyDigest, policyDigestFor } from "../engine/thousandx-lab/policy.ts";
 import { buildOperatorSkeleton } from "../engine/thousandx-lab/skeleton.ts";
+import { assessLabMarket } from "../engine/thousandx-lab/assessment.ts";
+import { buildTickerPlan } from "../engine/thousandx-lab/planning.ts";
 import { parseProposal } from "../engine/thousandx-lab/validation.ts";
 
 const START = Date.parse("2026-01-01T00:00:00.000Z");
@@ -156,4 +158,27 @@ test("policy digests stay paired to one id", () => {
   assert.ok(v2);
   assert.notEqual(v2, policyDigest());
   assert.equal(policyDigestFor("1000x-lab-day0-v1-with-v2-digest"), null);
+});
+
+test("v3 exposes a structural retest plan but requires a top-of-book recheck", () => {
+  const { candles, now } = breakout(160);
+  const snapshot = facts(candles);
+  const planning = buildTickerPlan(snapshot, assessLabMarket(snapshot, now), now);
+  assert.equal(planning.tradeIdea, "VALID");
+  assert.equal(planning.placement, "RECHECK_TOP_OF_BOOK");
+  assert.equal(planning.candidate?.entry, 100);
+  assert.equal(planning.candidate?.stop, 89.5);
+  assert.equal(planning.candidate?.proposal?.targets[0]?.r_multiple, 3);
+  assert.match(planning.placementReason, /Mark alone cannot prove/);
+});
+
+test("v3 keeps a developing structure conditional rather than calling it a resting order", () => {
+  const { candles, now } = breakout(160);
+  candles[candles.length - 1] = { ...candles[candles.length - 1], close: 99, high: 100 };
+  const snapshot = facts(candles, { mark: 99 });
+  const planning = buildTickerPlan(snapshot, assessLabMarket(snapshot, now), now);
+  assert.equal(planning.tradeIdea, "CONDITIONAL");
+  assert.equal(planning.placement, "CONFIRMATION_REQUIRED");
+  assert.equal(planning.candidate?.proposal, null);
+  assert.match(planning.placementReason, /4H close/);
 });

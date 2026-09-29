@@ -148,6 +148,7 @@ export type LabDecisionView = {
   takeProfits: Array<{ price: number; quantity: number; fraction: number }>;
   runnerQuantity: number | null;
   runnerRule: string;
+  bindingConstraint?: string | null;
   expiry: string;
   cancellation: string[];
   dollarRisk: number | null;

@@ -45,6 +45,7 @@ export type TicketInput = {
   takeProfits: Array<{ price: number; quantity: number; fraction: number }>;
   szDecimals: number;
   estimates: boolean;
+  runnerRule?: string;
 };
 
 export const RUNNER_EXIT_RULE = "No runner exit price is adopted. The residual quantity is not a resting order and is not a confirmed fill.";
@@ -72,7 +73,7 @@ export function formatTicket(input: TicketInput): string {
   const allocated = input.takeProfits.reduce((sum, target) => sum + target.quantity, 0);
   const runner = Number((planned - allocated).toFixed(Math.max(input.szDecimals, 8)));
   lines.push(`Planned quantity ${planned}. This is not a confirmed fill or remaining size.`);
-  if (runner > 0) lines.push(`Residual runner quantity ${runner}. ${RUNNER_EXIT_RULE}`);
+  if (runner > 0) lines.push(`Residual runner quantity ${runner}. ${input.runnerRule ?? RUNNER_EXIT_RULE}`);
   lines.push("Fee, slippage, and funding figures are estimates.");
   lines.push("Estimated liquidation distance uses configured maintenance margin. It is not venue liquidation proof, especially for unified or portfolio-margin accounts.");
   lines.push("Do not widen the stop, add size, or replace a missed entry with a market order.");

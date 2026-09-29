@@ -10,8 +10,10 @@ import { ManualTicket } from "@/components/thousandx-lab/ManualTicket";
 import { PlanEditor } from "@/components/thousandx-lab/PlanEditor";
 import { ResearchNotes } from "@/components/thousandx-lab/ResearchNotes";
 import { RiskCheck } from "@/components/thousandx-lab/RiskCheck";
+import { TradeIdea } from "@/components/thousandx-lab/TradeIdea";
 import { applyLevelRead, campaignStateLabel, emptyLabForm, missingStructuralInputs, sameBound, structuralProposal, visibleTicket, type LabCheckResult, type LabForm, type LabLoad, type LevelNotice, type SavedTicket } from "@/data/thousandx-lab";
 import type { LabAssessment } from "@/engine/thousandx-lab/assessment";
+import type { PlanningResult } from "@/engine/thousandx-lab/planning";
 import { createAnalysisBusy, runLabAnalyze } from "@/lib/thousandx-lab/analyze-session";
 import { labClient } from "@/lib/thousandx-lab/client";
 import { labMarketId, resolveLabMarket, type LabMarketIdentity } from "@/lib/thousandx-lab/market-id";
@@ -41,6 +43,7 @@ export function ThousandXLab() {
   const [missing, setMissing] = useState<string[]>([]);
   const [notice, setNotice] = useState<LevelNotice | null>(null);
   const [assessment, setAssessment] = useState<LabAssessment | null>(null);
+  const [planning, setPlanning] = useState<PlanningResult | null>(null);
   const [jevStatus, setJevStatus] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -119,11 +122,12 @@ export function ThousandXLab() {
     setTicketRead(false);
     setCheck(value);
   }
-  const analysisOwnsPlan = !assessment || assessment.analysisState === "ACTIONABLE";
+  const analysisOwnsPlan = !assessment || assessment.analysisState === "ACTIONABLE" || scope?.policyId === "1000x-lab-ticker-plan-v3";
   const shownCheck = analysisOwnsPlan && check?.view && scope && campaign && sameBound(check.view, { scopeId: scope.id, marketId, campaignId, planRevision: campaign.planRevision ?? -1, snapshotId }) ? check.view : null;
   const paperMainnet = (scope?.mode === "paper" && scope.network === "mainnet") || (mode === "paper" && network === "mainnet");
   const operatorV2 = scope?.policyId === "1000x-lab-operator-v2";
-  const armEnabled = Boolean(campaign && !RESERVED.has(campaign.state) && shownCheck?.eligibility === "calculated" && shownCheck.macroPermission !== "VETO" && scope?.mode === "paper" && check?.allowed && check.ticketText);
+  const tickerPlanV3 = scope?.policyId === "1000x-lab-ticker-plan-v3";
+  const armEnabled = Boolean(scope?.policyId !== "1000x-lab-ticker-plan-v3" && campaign && !RESERVED.has(campaign.state) && shownCheck?.eligibility === "calculated" && shownCheck.macroPermission !== "VETO" && scope?.mode === "paper" && check?.allowed && check.ticketText);
 
   function commitMarket(): LabMarketIdentity | { error: string } {
     const resolved = resolveLabMarket(dexDraft, coinDraft);
@@ -138,6 +142,7 @@ export function ThousandXLab() {
         setMissing([]);
         setNotice(null);
         setAssessment(null);
+        setPlanning(null);
         setJevStatus(null);
       }
       setCoin("");
@@ -157,6 +162,7 @@ export function ThousandXLab() {
       setMissing([]);
       setNotice(null);
       setAssessment(null);
+      setPlanning(null);
       setJevStatus(null);
     }
     return resolved;
@@ -178,6 +184,7 @@ export function ThousandXLab() {
     setMissing([]);
     setNotice(null);
     setAssessment(null);
+    setPlanning(null);
     setMessage("");
     setJevStatus(null);
     return token;
@@ -187,7 +194,7 @@ export function ThousandXLab() {
     const token = clearResult();
     setBusy(true);
     try {
-      const created = await labClient.createScope(mode === "paper" ? { mode, network } : { mode, network, accountAddress }) as { error?: string; scope?: { id: string } };
+      const created = await labClient.createScope(mode === "paper" ? { mode, network, policyId: "1000x-lab-ticker-plan-v3" } : { mode, network, accountAddress }) as { error?: string; scope?: { id: string } };
       if (created.error || !created.scope) {
         setMessage(created.error ?? "Scope was not created.");
         return;
@@ -209,6 +216,7 @@ export function ThousandXLab() {
     setMissing([]);
     setNotice(null);
     setAssessment(null);
+    setPlanning(null);
     setMessage("");
     setJevStatus(null);
     try {
@@ -230,7 +238,7 @@ export function ThousandXLab() {
         emptyForm: emptyLabForm,
         applyStructure: (levels) => applyLevelRead(levels),
         effects: {
-          setSnapshotId, setAssessment, setMessage, setForm, setNotice, setCheck: replaceCheck, setCampaignId, setJevStatus, refresh,
+          setSnapshotId, setAssessment, setPlanning, setMessage, setForm, setNotice, setCheck: replaceCheck, setCampaignId, setJevStatus, refresh,
           onShadowSettled: () => setJournalTick((tick) => tick + 1),
         },
       });
@@ -395,7 +403,7 @@ export function ThousandXLab() {
 
   const journal = visibleBundle(journalBundle, scopeId, EMPTY_JOURNAL);
   const research = visibleBundle(researchBundle, scopeId, EMPTY_RESEARCH);
-  const bookLabel = !scope ? "Choose a paper book to start." : scope.mode === "live-read" ? "Live account, read only." : operatorV2 ? "Paper book. Operator rules." : "Paper book. Day-0 rules.";
+  const bookLabel = !scope ? "Choose a paper book to start." : scope.mode === "live-read" ? "Live account, read only." : tickerPlanV3 ? "Paper book. Ticker-to-trade planning rules." : operatorV2 ? "Paper book. Operator rules." : "Paper book. Day-0 rules.";
 
   return (
     <section className="page-view lab1000x">
@@ -412,11 +420,11 @@ export function ThousandXLab() {
       {message && <p className="text-amber">{message}</p>}
       <BookStatus book={book} />
       <div className="lab1000x-form">
-        <label>Capital<select value={mode} onChange={(event) => setMode(event.target.value as "paper" | "live-read")}><option value="paper">Paper book</option><option value="live-read">Live account, read only</option></select></label>
+        <label>Capital<select value={mode} onChange={(event) => setMode(event.target.value as "paper" | "live-read")}><option value="paper">Paper book · ticker planner v3</option><option value="live-read">Live account, read only</option></select></label>
         <label>Network<select value={network} onChange={(event) => setNetwork(event.target.value as "testnet" | "mainnet")}><option value="mainnet">Mainnet</option><option value="testnet">Testnet</option></select></label>
         {mode === "live-read" && <label>Account address<input value={accountAddress} onChange={(event) => setAccountAddress(event.target.value)} placeholder="0x public address" /></label>}
         <button type="button" disabled={busy} onClick={() => void createScope()}>Use this capital</button>
-        <label>Saved scope<select value={scopeId} onChange={(event) => { setScopeId(event.target.value); setCampaignId(""); setSnapshotId(""); setSavedTicket(null); setCoin(""); setDex(""); setCoinDraft(""); setDexDraft(""); setForm(emptyLabForm()); clearResult(); }}><option value="">Select</option>{(loaded?.scopes ?? []).map((item) => <option key={item.id} value={item.id}>{item.mode} · {item.network} · {item.accountAddress ?? "paper book"}</option>)}</select></label>
+        <label>Saved scope<select value={scopeId} onChange={(event) => { setScopeId(event.target.value); setCampaignId(""); setSnapshotId(""); setSavedTicket(null); setCoin(""); setDex(""); setCoinDraft(""); setDexDraft(""); setForm(emptyLabForm()); clearResult(); }}><option value="">Select</option>{(loaded?.scopes ?? []).map((item) => <option key={item.id} value={item.id}>{item.mode} · {item.network} · {item.policyId} · {item.accountAddress ?? "paper book"}</option>)}</select></label>
         <label>Ticker<input value={coinDraft} onChange={(event) => setCoinDraft(event.target.value)} onBlur={() => { commitMarket(); }} placeholder="ETH" /></label>
         <label>DEX<input value={dexDraft} onChange={(event) => setDexDraft(event.target.value)} onBlur={() => { commitMarket(); }} placeholder="blank = standard perp" /></label>
         <label>Campaign<select value={campaignId} onChange={(event) => {
@@ -435,13 +443,14 @@ export function ThousandXLab() {
           clearResult();
         }}><option value="">New from ticker</option>{campaigns.map((item) => <option key={item.id} value={item.id}>{campaignStateLabel(item.state)} · {item.displaySymbol}</option>)}</select></label>
         <button type="button" className="primary-button" disabled={busy || !scopeId} onClick={() => void analyze()}>Analyze</button>
-        {operatorV2 && (campaign?.state === "DRAFT" || campaign?.state === "VALIDATED") && <button type="button" disabled={busy} onClick={() => void recheck()}>Refresh / Re-check</button>}
-        {!operatorV2 && <button type="button" disabled={busy || !scopeId} onClick={() => void validate()}>Validate</button>}
+        {(operatorV2 || tickerPlanV3) && (campaign?.state === "DRAFT" || campaign?.state === "VALIDATED") && <button type="button" disabled={busy} onClick={() => void recheck()}>Refresh / Re-check</button>}
+        {!operatorV2 && !tickerPlanV3 && <button type="button" disabled={busy || !scopeId} onClick={() => void validate()}>Validate</button>}
       </div>
+      <TradeIdea planning={planning} view={shownCheck} />
       <div className="lab1000x-grid">
-        <PlanEditor value={form} busy={busy} onValidate={operatorV2 ? undefined : () => void validate()} onChange={(next) => { setForm(next); clearResult(); }} />
+        {!tickerPlanV3 && <PlanEditor value={form} busy={busy} onValidate={operatorV2 ? undefined : () => void validate()} onChange={(next) => { setForm(next); clearResult(); }} />}
         <RiskCheck missing={missing} notice={notice} view={shownCheck} jevStatus={jevStatus} assessment={assessment} />
-        <ManualTicket text={shownTicket?.ticketText ?? (shownCheck ? check?.ticketText ?? null : null)} busy={busy} liveBlocked={scope?.mode === "live-read"} armEnabled={armEnabled} ticketRead={ticketRead} onTicketRead={setTicketRead} onArm={() => void arm()} />
+        {!tickerPlanV3 && <ManualTicket text={shownTicket?.ticketText ?? (shownCheck ? check?.ticketText ?? null : null)} busy={busy} liveBlocked={scope?.mode === "live-read"} armEnabled={armEnabled} ticketRead={ticketRead} onTicketRead={setTicketRead} onArm={() => void arm()} />}
       </div>
       <CampaignPanel key={campaign?.id ?? "none"} campaign={campaign} paper={scope?.mode === "paper"} busy={busy} onAct={recordAction} />
       <Journal

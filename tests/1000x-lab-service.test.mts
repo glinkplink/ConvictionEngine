@@ -9,7 +9,7 @@ import Database from "better-sqlite3";
 import { claimCatalog } from "../engine/thousandx-lab/echo.ts";
 import { canonicalJson, sha256Text } from "../engine/thousandx-lab/hash.ts";
 import { LAB_MACRO_VETO_REASON } from "../engine/thousandx-lab/macro.ts";
-import { LAB_POLICY_ID, LAB_POLICY_V2_ID, LAB_STANDARD_PERPS_ONLY, LAB_THEME_CLASSIFICATION_INCOMPLETE, policyDigestFor } from "../engine/thousandx-lab/policy.ts";
+import { LAB_POLICY_ID, LAB_POLICY_V2_ID, LAB_POLICY_V3_ID, LAB_STANDARD_PERPS_ONLY, LAB_THEME_CLASSIFICATION_INCOMPLETE, policyDigestFor } from "../engine/thousandx-lab/policy.ts";
 import { validateCandleWindow, type LabCandle } from "../engine/thousandx-lab/indicators.ts";
 import { closeSqliteConnection } from "../db/sqlite-connection.ts";
 import { openSqliteLabStore } from "../db/sqlite-thousandx-lab-store.ts";
@@ -154,6 +154,20 @@ test("paper check, ARM, replay, instruction, and completion stay local", async (
   db.prepare("UPDATE lab1000x_arm_receipts SET canonical_bytes=? WHERE campaign_id=?").run("{}", plan.campaignId);
   assert.throws(() => service.ticket(plan.campaignId), /tamper/);
   db.close();
+});
+
+test("v3 ticker planning saves a measured preview but blocks ARM without top-of-book evidence", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-v3-"));
+  const db = new Database(path.join(dir, "lab.sqlite"));
+  const { service } = serviceFor(db);
+  const scope = service.createScope({ mode: "paper", network: "testnet", policyId: LAB_POLICY_V3_ID });
+  assert.equal(scope.scope.policyId, LAB_POLICY_V3_ID);
+  const snap = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
+  const analyzed = await service.analyze({ scopeId: scope.scope.id, snapshotId: snap.snapshotId, coin: "ETH" }) as { planning?: { placement?: string; candidate?: { entry?: number } }; campaignId?: string; check?: { checkId?: string; ticketDigest?: string } };
+  assert.equal(analyzed.planning?.placement, "RECHECK_TOP_OF_BOOK");
+  assert.equal(analyzed.planning?.candidate?.entry, 100);
+  assert.ok(analyzed.campaignId);
+  await assert.rejects(() => service.arm(analyzed.campaignId!, { checkId: analyzed.check?.checkId, confirmation: analyzed.check?.ticketDigest, acknowledged: true, idempotencyKey: "v3" }), /Top-of-book evidence/);
 });
 
 test("a missing sealed snapshot is a service error", async () => {
