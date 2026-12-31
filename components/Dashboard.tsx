@@ -19,6 +19,7 @@ import { evaluateRetainedObservationStatus, effectiveExpiryAt } from "@/engine/e
 import type { HyperliquidApiResponse, HyperliquidPosition } from "@/data/hyperliquid";
 import { portfolioPerpSummary } from "@/lib/perp-display";
 import { PerpOpenPositions } from "@/components/PerpOpenPositions";
+import { PerpsLatentEntryRisk } from "@/components/PerpsLatentEntryRisk";
 import { PerpRiskConcentration } from "@/components/PerpRiskConcentration";
 import { PerpsPerformanceSummary } from "@/components/PerpsPerformanceSummary";
 import { PerpAnalysisPanel } from "@/components/PerpAnalysisPanel";
@@ -311,6 +312,7 @@ function PerpsView({ data, status, error, refreshing, onRefresh, onConnect, onOp
     <div className="page-heading compact"><div><span className="eyebrow">HYPERLIQUID · READ-ONLY</span><h1>Perps portfolio</h1><p>Live account equity, trading performance, open positions, and stop-defined risk. No execution controls are present.</p><small className="hyperliquid-source">Source: Hyperliquid · Last refreshed: {fmtTime(snapshot.refreshedAt)} · {data.configurationSource === "ENVIRONMENT" ? "Configured from local environment" : "Saved server-side"}</small></div><div className="perps-actions"><Pill tone={data.status === "LIVE" ? "green" : "amber"}>{data.status}</Pill><button className="refresh-button" onClick={onRefresh} disabled={refreshing}>{refreshing ? "Refreshing…" : "Refresh account"}</button></div></div>
     {data.status === "STALE" && <div className="refresh-message error"><strong>STALE / API UNAVAILABLE.</strong> {data.error} Showing the last successful snapshot from {fmtTime(snapshot.refreshedAt)}.</div>}
     <PerpsPerformanceSummary snapshot={snapshot} status={data.status} displayedNotional={displayedNotional} onOpenTradeReview={onOpenTradeReview}/>
+    <PerpsLatentEntryRisk orders={snapshot.latentEntryOrders} accounts={snapshot.accounts} snapshotStatus={data.status} refreshedAt={snapshot.refreshedAt} />
     <div className="section-heading"><div><span className="eyebrow">OPEN POSITIONS</span><h2>Actual market facts and existing risk management</h2></div><Pill>{snapshot.positions.length} open</Pill></div>
     {snapshot.positions.length === 0 ? <div className="empty-state"><span className="eyebrow">NO OPEN PERP POSITIONS</span><h2>Hyperliquid returned no non-zero positions</h2><p>Account balances and open orders remain read-only facts; this view never substitutes examples.</p></div> : <>
     <div className="perp-summary-bar" aria-label="Portfolio risk summary">

@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { HyperliquidApiError, HyperliquidClient } from "../lib/hyperliquid-client.ts";
+import { buildLatentEntryOrders, HyperliquidApiError, HyperliquidClient } from "../lib/hyperliquid-client.ts";
+import { calculatePerpPositionRisk } from "../engine/perp-risk.ts";
+import { isWholePositionOrder } from "../lib/hyperliquid-order-classify.ts";
 import { refreshHyperliquidAccount } from "../lib/hyperliquid-service.ts";
 
 const fixture = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "fixtures/hyperliquid-account-sanitized.json"), "utf8"));
@@ -24,6 +26,7 @@ function fixtureFetch(overrides: Partial<Record<string, unknown>> = {}) {
     else if (key === "spotClearinghouseState") payload = body.user === fixture.master ? fixture.spotStates.master : fixture.spotStates.subaccount;
     else if (key === "perpDexs") payload = fixture.perpDexs;
     else if (key === "clearinghouseState") payload = fixture.states[stateKey(body.user, body.dex)];
+    else if (key === "meta") payload = fixture.contexts[body.dex || "standard"][0];
     else if (key === "metaAndAssetCtxs") payload = fixture.contexts[body.dex || "standard"];
     else if (key === "frontendOpenOrders") payload = fixture.orders[stateKey(body.user, body.dex)];
     else if (key === "userFills" || key === "userFillsByTime") payload = body.user === fixture.master ? fixture.fills : [];
@@ -368,4 +371,240 @@ test("invalid explicit tables do not fall back even when the low table ID matche
       assert.equal(market.get("SOL")?.maintenanceTiers, null);
     });
   }
+});
+
+test("every successful snapshot emits latentEntryOrders and one native open-order request per account", async () => {
+  const counts = new Map<string, number>();
+  const fetchCounted = async (input: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.type === "frontendOpenOrders" && body.dex === "") {
+      const key = body.user === fixture.master ? "master" : "subaccount";
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return fixtureFetch()(input, init);
+  };
+  const snapshot = await new HyperliquidClient(fetchCounted).getAccountSnapshot(fixture.master);
+  assert.ok(Array.isArray(snapshot.latentEntryOrders));
+  assert.equal(counts.get("master"), 1);
+  assert.equal(counts.get("subaccount"), 1);
+});
+
+test("detects latent native entries on flat accounts and excludes position, reduce-only, TP/SL, spot, and HIP-3 orders", async () => {
+  const states = structuredClone(fixture.states);
+  states["master:standard"].assetPositions = [{ position: { coin: "SOL", szi: "2", entryPx: "100", positionValue: "220", unrealizedPnl: "20", returnOnEquity: "0.1", leverage: { type: "cross", value: 5 }, marginUsed: "44", liquidationPx: "78", cumFunding: { allTime: "0", sinceOpen: "0" }, maxLeverage: 20 } }];
+  states["master:xyz"].assetPositions = [];
+  states["subaccount:standard"].assetPositions.push({ position: { coin: "SOL", szi: "0", entryPx: "0", positionValue: "0", unrealizedPnl: "0", returnOnEquity: "0", leverage: { type: "cross", value: 1 }, marginUsed: "0", liquidationPx: null, cumFunding: { allTime: "0", sinceOpen: "0" }, maxLeverage: 20 } });
+  const orders = structuredClone(fixture.orders);
+  orders["master:standard"] = [
+    ...orders["master:standard"],
+    { coin: "FARTCOIN", isPositionTpsl: false, isTrigger: false, limitPx: "0.42", oid: 50, orderType: "Limit", origSz: "1000", reduceOnly: false, side: "B", sz: "500", timestamp: 1735689600000, triggerCondition: "N/A", triggerPx: "0" },
+    { coin: "SOL", isPositionTpsl: false, isTrigger: false, limitPx: "95", oid: 51, orderType: "Limit", origSz: "1", reduceOnly: false, side: "B", sz: "1", timestamp: 1735689600000, triggerCondition: "N/A", triggerPx: "0" },
+    { coin: "FARTCOIN", isPositionTpsl: false, isTrigger: true, limitPx: "0", oid: 52, orderType: "Stop Market", origSz: "200", reduceOnly: false, side: "A", sz: "200", timestamp: 1735689600000, triggerCondition: "Stop Market", triggerPx: "0.35" },
+    { coin: "FARTCOIN", isPositionTpsl: false, isTrigger: true, limitPx: "0.30", oid: 53, orderType: "Stop Limit", origSz: "50", reduceOnly: false, side: "A", sz: "50", timestamp: 1735689600000, triggerCondition: "Stop Limit", triggerPx: "0.32" },
+    { coin: "FARTCOIN", isPositionTpsl: false, isTrigger: false, limitPx: "0.40", oid: 54, orderType: "Limit", origSz: "10", reduceOnly: true, side: "A", sz: "10", timestamp: 1735689600000, triggerCondition: "N/A", triggerPx: "0" },
+    { coin: "FARTCOIN", isPositionTpsl: true, isTrigger: false, limitPx: "0.50", oid: 55, orderType: "Limit", origSz: "10", reduceOnly: false, side: "A", sz: "10", timestamp: 1735689600000, triggerCondition: "N/A", triggerPx: "0" },
+    { coin: "@142", isPositionTpsl: false, isTrigger: false, limitPx: "1", oid: 56, orderType: "Limit", origSz: "1", reduceOnly: false, side: "B", sz: "1", timestamp: 1735689600000, triggerCondition: "N/A", triggerPx: "0" },
+    { coin: "xyz:XYZ100", isPositionTpsl: false, isTrigger: false, limitPx: "90", oid: 57, orderType: "Limit", origSz: "1", reduceOnly: false, side: "B", sz: "1", timestamp: 1735689600000, triggerCondition: "N/A", triggerPx: "0" },
+    ...["PURR/USDC", "#10"].map((coin, index) => ({
+      coin, oid: 58 + index, isPositionTpsl: false, isTrigger: false, reduceOnly: false, side: "B", orderType: "Limit", limitPx: "1", sz: "10",
+    })),
+  ];
+  orders["subaccount:standard"] = [{
+    coin: "ETH", isPositionTpsl: false, isTrigger: false, limitPx: "2500", oid: 60, orderType: "Limit", origSz: "0.2", reduceOnly: false, side: "B", sz: "0.2", timestamp: 1735689600000, triggerCondition: "N/A", triggerPx: "0",
+  }];
+  const contexts = structuredClone(fixture.contexts.standard);
+  contexts[0].universe.push({ name: "FARTCOIN", szDecimals: 0, maxLeverage: 5, marginTableId: 1 });
+  // The native universe includes FARTCOIN even when its asset context is missing.
+  let hip3OrderCalls = 0;
+  const fetchLatent = async (input: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.type === "clearinghouseState") return new Response(JSON.stringify(states[stateKey(body.user, body.dex)]));
+    if (body.type === "frontendOpenOrders" && body.dex === "xyz") hip3OrderCalls += 1;
+    if (body.type === "frontendOpenOrders") return new Response(JSON.stringify(orders[stateKey(body.user, body.dex)]));
+    if (body.type === "meta" && body.dex === "") return new Response(JSON.stringify(contexts[0]));
+    if (body.type === "metaAndAssetCtxs" && (body.dex ?? "") === "") return new Response(JSON.stringify(contexts));
+    return fixtureFetch()(input, init);
+  };
+  const snapshot = await new HyperliquidClient(fetchLatent).getAccountSnapshot(fixture.master);
+  const latent = snapshot.latentEntryOrders ?? [];
+  assert.equal(latent.some((row) => row.orderId === "50" && row.limitNotionalUsd === 0.42 * 500), true);
+  assert.equal(latent.some((row) => row.orderId === "52" && row.isTrigger && row.limitNotionalUsd === null), true);
+  assert.equal(latent.some((row) => row.orderId === "53" && row.triggerPrice === 0.32), true);
+  assert.equal(latent.some((row) => row.orderId === "60"), true);
+  assert.equal(latent.some((row) => row.orderId === "51"), false);
+  assert.deepEqual(latent.map(({ orderId }) => orderId).sort(), ["50", "52", "53", "60"]);
+  assert.equal(hip3OrderCalls, 0);
+});
+
+test("native snapshot preserves the whole-position sentinel on zero-size reduce-only triggers", async () => {
+  const client = new HyperliquidClient(async (input, init) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.type === "frontendOpenOrders" && body.user === fixture.master && body.dex === "") {
+      return new Response(JSON.stringify([{
+        coin: "SOL", oid: 700, side: "A", orderType: "Stop Market", isTrigger: true, reduceOnly: true,
+        isPositionTpsl: false, triggerPx: "90", limitPx: "0", sz: "0.0", origSz: "0.0",
+      }]));
+    }
+    return fixtureFetch()(input, init);
+  });
+  const snapshot = await client.getAccountSnapshot(fixture.master);
+  const position = snapshot.positions.find(({ marketId }) => marketId === "SOL");
+  assert.ok(position);
+  const stop = position.orders.find(({ id }) => id === "700");
+  assert.ok(stop);
+  assert.equal(stop.size, 0);
+  assert.equal(isWholePositionOrder(stop), true);
+  const risk = calculatePerpPositionRisk(position, snapshot.overview.accountValue);
+  assert.equal(risk.protection, "FULL");
+  assert.equal(risk.maxPlannedRiskPnl, -20);
+  assert.equal(snapshot.latentEntryOrders?.length, 0);
+});
+
+test("retains latent rows with invalid price or size as unavailable notional", () => {
+  const accounts = [{ id: "master:x", address: "0x1", kind: "MASTER" as const, name: null }];
+  const order = (id: string, overrides: Record<string, unknown>) => ({
+    id, marketId: "FARTCOIN", coin: "FARTCOIN", kind: "LIMIT" as const, side: "BUY" as const, limitPrice: 0.4, triggerPrice: null, triggerCondition: null, orderType: "Limit", size: 10, originalSize: 10, reduceOnly: false, isTrigger: false, isPositionTpsl: false, timestamp: null, ...overrides,
+  });
+  const rows = buildLatentEntryOrders({
+    accounts,
+    nativeOrdersByAccount: new Map([["master:x", [
+      order("bad-price", { limitPrice: 0 }),
+      order("bad-size", { size: -1 }),
+      order("trigger", { isTrigger: true, limitPrice: null, triggerPrice: 0.35, size: 1 }),
+    ]]]),
+    openNativeMarketsByAccount: new Map([["master:x", new Set()]]),
+    nativePerpMarketIds: new Set(["FARTCOIN"]),
+  });
+  assert.equal(rows.find((row) => row.orderId === "bad-price")?.limitNotionalUsd, null);
+  assert.equal(rows.find((row) => row.orderId === "bad-size")?.limitNotionalUsd, null);
+  assert.equal(rows.find((row) => row.orderId === "trigger")?.limitNotionalUsd, null);
+});
+
+test("failed native open-order read preserves cache without writing a partial snapshot", async () => {
+  const cached = await new HyperliquidClient(fixtureFetch()).getAccountSnapshot(fixture.master);
+  const cachedList = cached.latentEntryOrders;
+  assert.ok(cachedList);
+  let saveCalls = 0;
+  const failing = new HyperliquidClient(async (_input: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.type === "frontendOpenOrders" && body.dex === "" && body.user === fixture.subaccount) {
+      return new Response("down", { status: 503 });
+    }
+    return fixtureFetch()( _input, init);
+  });
+  const result = await refreshHyperliquidAccount({
+    address: fixture.master, configurationSource: "SAVED", stored: { masterAddress: fixture.master, lastGoodSnapshot: cached },
+    store: { saveHyperliquidLastGoodSnapshot() { saveCalls += 1; } }, client: failing,
+  });
+  assert.equal(result.status, "STALE");
+  assert.deepEqual(result.snapshot?.latentEntryOrders, cachedList);
+  assert.equal(saveCalls, 0);
+});
+
+test("failed required native metadata preserves cache for latent verification", async () => {
+  const cached = await new HyperliquidClient(fixtureFetch()).getAccountSnapshot(fixture.master);
+  const states = structuredClone(fixture.states);
+  states["master:standard"].assetPositions = [];
+  const orders = structuredClone(fixture.orders);
+  orders["master:standard"] = [{
+    coin: "FARTCOIN", isPositionTpsl: false, isTrigger: false, limitPx: "1", oid: 88, orderType: "Limit", origSz: "1", reduceOnly: false, side: "B", sz: "1", timestamp: 1735689600000, triggerCondition: "N/A", triggerPx: "0",
+  }];
+  let saveCalls = 0;
+  const fetchMetaFail = async (input: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.type === "clearinghouseState") return new Response(JSON.stringify(states[stateKey(body.user, body.dex)]));
+    if (body.type === "frontendOpenOrders") return new Response(JSON.stringify(orders[stateKey(body.user, body.dex)] ?? []));
+    if (body.type === "meta" && body.dex === "") return new Response("broken", { status: 500 });
+    return fixtureFetch()(input, init);
+  };
+  const result = await refreshHyperliquidAccount({
+    address: fixture.master, configurationSource: "SAVED", stored: { masterAddress: fixture.master, lastGoodSnapshot: cached },
+    store: { saveHyperliquidLastGoodSnapshot() { saveCalls += 1; } }, client: new HyperliquidClient(fetchMetaFail),
+  });
+  assert.equal(result.status, "STALE");
+  assert.equal(saveCalls, 0);
+});
+
+test("no-cache account returns ERROR when native open-order read fails", async () => {
+  const failed = new HyperliquidClient(async (_input: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.type === "frontendOpenOrders" && body.dex === "") return new Response("down", { status: 503 });
+    return fixtureFetch()(_input, init);
+  });
+  const result = await refreshHyperliquidAccount({
+    address: fixture.master, configurationSource: "SAVED", stored: { masterAddress: fixture.master, lastGoodSnapshot: null },
+    store: { saveHyperliquidLastGoodSnapshot() {} }, client: failed,
+  });
+  assert.equal(result.status, "ERROR");
+  assert.equal(result.snapshot, null);
+});
+
+test("incomplete native observations preserve a populated latent cache and fail without one", async (t) => {
+  const accountState = fixture.states["subaccount:standard"];
+  const entry = {
+    coin: "SOL", oid: 901, side: "B", orderType: "Limit", isTrigger: false, reduceOnly: false,
+    isPositionTpsl: false, limitPx: "95", sz: "1",
+  };
+  const makeClient = ({
+    order = entry, positionSize, universe, duplicateOrder,
+  }: { order?: Record<string, unknown>; positionSize?: string; universe?: unknown[]; duplicateOrder?: boolean } = {}) =>
+    new HyperliquidClient(async (input, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      if (body.type === "frontendOpenOrders" && body.user === fixture.subaccount && body.dex === "") {
+        return new Response(JSON.stringify(duplicateOrder ? [order, order] : [order]));
+      }
+      if (body.type === "clearinghouseState" && body.user === fixture.subaccount && body.dex === "" && positionSize !== undefined) {
+        return new Response(JSON.stringify({
+          ...accountState,
+          assetPositions: [...accountState.assetPositions, { position: { coin: "SOL", szi: positionSize } }],
+        }));
+      }
+      if (body.type === "meta" && body.dex === "" && universe !== undefined) {
+        return new Response(JSON.stringify({ universe }));
+      }
+      return fixtureFetch()(input, init);
+    });
+  const cached = await makeClient().getAccountSnapshot(fixture.master);
+  assert.deepEqual(cached.latentEntryOrders?.map(({ orderId }) => orderId), ["901"]);
+  const cases = [
+    { label: "missing order ID", order: { ...entry, oid: undefined } },
+    { label: "blank order ID", order: { ...entry, oid: " " } },
+    { label: "duplicate order ID", duplicateOrder: true },
+    { label: "unresolved padded symbol", order: { ...entry, coin: "SOL " } },
+    { label: "missing reduce-only flag", order: { ...entry, reduceOnly: undefined } },
+    { label: "invalid position TP/SL flag", order: { ...entry, isPositionTpsl: "false" } },
+    { label: "missing trigger flag", order: { ...entry, orderType: "Stop Limit", isTrigger: undefined, triggerPx: "100" } },
+    { label: "invalid position size", positionSize: "invalid" },
+    { label: "blank position size", positionSize: " " },
+    { label: "empty universe", universe: [] },
+    { label: "nonempty universe missing an entry market", universe: [{ name: "BTC" }] },
+    { label: "malformed universe descriptor", universe: [{ name: "" }] },
+  ];
+  for (const { label, ...failure } of cases) {
+    await t.test(label, async () => {
+      for (const lastGoodSnapshot of [cached, null]) {
+        let saveCalls = 0;
+        const result = await refreshHyperliquidAccount({
+          address: fixture.master, configurationSource: "SAVED", stored: { masterAddress: fixture.master, lastGoodSnapshot },
+          store: { saveHyperliquidLastGoodSnapshot() { saveCalls += 1; } },
+          client: makeClient(failure),
+        });
+        assert.equal(result.status, lastGoodSnapshot ? "STALE" : "ERROR");
+        assert.deepEqual(result.snapshot, lastGoodSnapshot);
+        assert.equal(saveCalls, 0);
+      }
+    });
+  }
+  await t.test("malformed optional prices and sizes stay unavailable", async () => {
+    for (const order of [
+      { ...entry, limitPx: "0x50", sz: "0x2" },
+      { ...entry, limitPx: " ", sz: "-2" },
+    ]) {
+      const snapshot = await makeClient({ order }).getAccountSnapshot(fixture.master);
+      const row = snapshot.latentEntryOrders?.[0];
+      assert.equal(row?.limitPrice, null);
+      assert.equal(row?.remainingSize, null);
+      assert.equal(row?.limitNotionalUsd, null);
+    }
+  });
 });

@@ -1,13 +1,17 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 
-const stripUrl = new URL("../components/PerpOpenPositions.tsx", import.meta.url);
+const transpileTargets = [
+  new URL("../components/PerpOpenPositions.tsx", import.meta.url),
+  new URL("../components/PerpsLatentEntryRisk.tsx", import.meta.url),
+];
 
 export async function load(url, context, nextLoad) {
-  if (url !== stripUrl.href) return nextLoad(url, context);
-  const { outputText } = ts.transpileModule(readFileSync(stripUrl, "utf8"), {
+  const target = transpileTargets.find((item) => item.href === url);
+  if (!target) return nextLoad(url, context);
+  const { outputText } = ts.transpileModule(readFileSync(target, "utf8"), {
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext },
-    fileName: stripUrl.pathname,
+    fileName: target.pathname,
   });
   return { format: "module", source: outputText, shortCircuit: true };
 }

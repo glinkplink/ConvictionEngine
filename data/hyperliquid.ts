@@ -89,6 +89,21 @@ export type HyperliquidOrderCoverage = {
   error: string | null;
 };
 
+/** Resting native perp entry exposure with no open position on the same account. */
+export type HyperliquidLatentEntryOrder = {
+  accountId: string;
+  orderId: string;
+  marketId: string;
+  side: "BUY" | "SELL" | "UNKNOWN";
+  orderType: string | null;
+  limitPrice: number | null;
+  triggerPrice: number | null;
+  remainingSize: number | null;
+  /** Limit price × remaining size for non-trigger limits only. */
+  limitNotionalUsd: number | null;
+  isTrigger: boolean;
+};
+
 export type HyperliquidPosition = {
   id: string;
   accountId: string;
@@ -188,6 +203,8 @@ export type HyperliquidAccountSnapshot = {
   accountSummaries?: HyperliquidAccountSummary[];
   spotUsdc?: HyperliquidSpotUsdc[];
   positions: HyperliquidPosition[];
+  /** Present on every successful fresh snapshot; omitted on older cached snapshots. */
+  latentEntryOrders?: HyperliquidLatentEntryOrder[];
   histories: Record<string, HyperliquidHistory>;
   overview: {
     accountValue: number;
