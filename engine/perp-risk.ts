@@ -1,4 +1,5 @@
 import type { HyperliquidFill, HyperliquidOrder, HyperliquidPosition } from "@/data/hyperliquid";
+import { formatPerpPrice } from "@/lib/perp-display";
 import { classifyOrderForPosition, formatOrderChipPrice, isWholePositionOrder, takeProfitExecutionType, sortTakeProfitOrders, takeProfitCoverage, takeProfitOrders, takeProfitSharePct } from "@/lib/hyperliquid-order-classify";
 
 /** Live-position / book risk policy version. Distinct from trading strategy version `ce-perps-v1`. */
@@ -126,7 +127,7 @@ export type PerpPositionRisk = {
   campaign: CurrentPerpCampaign;
   simulationLimitation: string | null;
   hasUnavailableStopData: boolean;
-  stopLegs: Array<{ orderId: string; quantity: number; triggerPrice: number; expectedPnl: number; givebackFromMark: number; positionWide: boolean; exposureBefore?: number }>;
+  stopLegs: Array<{ orderId: string; quantity: number; triggerPrice: number; expectedPnl: number; givebackFromMark: number; positionWide: boolean; exposureBefore?: number; currentQuantity?: number; addedQuantity?: number }>;
 };
 
 export type PerpThemeConcentration = {
@@ -452,6 +453,7 @@ function simulateAdverseCampaignPath(
   const direction = position.side === "LONG" ? 1 : -1;
   let size = position.size;
   let averageEntry = position.entryPrice!;
+  let currentRemaining = position.size;
   let totalEntered = position.size;
   let peakExposure = position.size;
   let totalStopped = 0;
@@ -487,6 +489,9 @@ function simulateAdverseCampaignPath(
     const quantity = positionWide ? size : Math.min(event.order.size!, size);
     if (positionWide) invalidationConsumed = true;
     if (quantity <= 0) continue;
+    const currentQuantity = Math.min(currentRemaining, quantity);
+    const addedQuantity = quantity - currentQuantity;
+    currentRemaining -= currentQuantity;
     const expectedPnl = direction * (event.price - averageEntry) * quantity;
     stopLegs.push({
       orderId: event.order.id,
@@ -494,6 +499,8 @@ function simulateAdverseCampaignPath(
       triggerPrice: event.price,
       positionWide,
       exposureBefore: size,
+      currentQuantity,
+      addedQuantity,
       expectedPnl,
       // Per-leg mark deltas are diagnostic only. The top-level giveback is
       // calculated against the full campaign outcome below.
@@ -813,6 +820,8 @@ export type PerpStopPathDisplayStep = {
   stoppedPct: number;
   campaignPnl: number | null;
   isFloor: boolean;
+  positionPct?: number;
+  addsPct?: number;
 };
 
 export type PerpTpPathDisplayStep = {
@@ -875,6 +884,8 @@ export function buildStopProtectionPathDisplay(
       label: leg.positionWide ? "FLOOR" : `SL${index + 1}`,
       price: leg.triggerPrice,
       stoppedPct,
+      positionPct: leg.currentQuantity === undefined ? undefined : leg.currentQuantity / position.size * 100,
+      addsPct: leg.addedQuantity === undefined ? undefined : leg.addedQuantity / position.size * 100,
       campaignPnl,
       isFloor,
     });
@@ -1355,7 +1366,7 @@ export function formatStopAllocation(risk: PerpPositionRisk, positionSize: numbe
   return risk.stopLegs.map((leg) => {
     const share = (leg.quantity / exposure) * 100;
     const formatted = Number.isInteger(Number(share.toFixed(1))) ? share.toFixed(0) : share.toFixed(1);
-    return `$${leg.triggerPrice.toFixed(2)} × ${formatted}%${leg.positionWide ? " remaining" : ""}`;
+    return `${formatPerpPrice(leg.triggerPrice)} × ${formatted}%${leg.positionWide ? " remaining" : ""}`;
   }).join(" · ");
 }
 

@@ -224,6 +224,20 @@ function normalizeContexts(raw: unknown, dex: string): Map<string, HyperliquidMa
   const universe = asArray(meta.universe, "market universe");
   const contexts = asArray(response[1], "market context entries");
   const normalized = new Map<string, HyperliquidMarketContext>();
+  const marginTables = new Map<number, Array<{ lowerBound: number; maxLeverage: number }>>();
+  if (Array.isArray(meta.marginTables)) for (const item of meta.marginTables) {
+    if (!Array.isArray(item) || item.length < 2 || !item[1] || typeof item[1] !== "object") continue;
+    const id = numberOrNull(item[0]);
+    const rawTiers = (item[1] as RecordValue).marginTiers;
+    if (id === null || !Array.isArray(rawTiers)) continue;
+    const tiers = rawTiers.map((tier: unknown) => {
+      if (!tier || typeof tier !== "object" || Array.isArray(tier)) return null;
+      const row = tier as RecordValue;
+      const lowerBound = numberOrNull(row.lowerBound), maxLeverage = numberOrNull(row.maxLeverage);
+      return lowerBound === null || maxLeverage === null ? null : { lowerBound, maxLeverage };
+    });
+    if (tiers.every((tier): tier is { lowerBound: number; maxLeverage: number } => tier !== null)) marginTables.set(id, tiers);
+  }
   universe.forEach((asset, index) => {
     const descriptor = asRecord(asset, "market descriptor");
     const coin = stringOrNull(descriptor.name);
@@ -235,6 +249,11 @@ function normalizeContexts(raw: unknown, dex: string): Map<string, HyperliquidMa
       funding: numberOrNull(context.funding), openInterest: numberOrNull(context.openInterest),
       previousDayPrice: numberOrNull(context.prevDayPx), dayNotionalVolume: numberOrNull(context.dayNtlVlm),
       szDecimals: integerOrNull(descriptor.szDecimals),
+      maintenanceTiers: (() => {
+        const id = integerOrNull(descriptor.marginTableId);
+        if (id === null) return null;
+        return marginTables.get(id) ?? (id > 0 && id < 50 ? [{ lowerBound: 0, maxLeverage: id }] : null);
+      })(),
       maxLeverage: (() => {
         const leverage = integerOrNull(descriptor.maxLeverage);
         return leverage !== null && leverage > 0 ? leverage : null;
@@ -280,6 +299,7 @@ function normalizePosition({ raw, account, dex, accountValue, context, orders, f
     coin, displaySymbol: displaySymbol(coin), side: positionSide, size: Math.abs(size), entryPrice: numberOrNull(raw.entryPx), markPrice: mark,
     positionValue: numberOrNull(raw.positionValue), unrealizedPnl, returnOnEquity: numberOrNull(raw.returnOnEquity),
     leverage: leverageRecord ? numberOrNull(leverageRecord.value) : null, marginMode: leverageRecord ? stringOrNull(leverageRecord.type) : null,
+    maintenanceTiers: context?.maintenanceTiers ?? null,
     marginUsed: numberOrNull(raw.marginUsed), liquidationPrice: liquidation, fundingSinceOpen: traderPnlFromCumFunding(funding ? numberOrNull(funding.sinceOpen) : null),
     fundingAllTime: traderPnlFromCumFunding(funding ? numberOrNull(funding.allTime) : null), funding: context?.funding ?? null, openInterest: context?.openInterest ?? null,
     previousDayPrice: context?.previousDayPrice ?? null, dayNotionalVolume: context?.dayNotionalVolume ?? null,

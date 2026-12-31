@@ -17,6 +17,7 @@ import { decidePosition, type PortfolioPosition } from "@/engine/conviction";
 import type { RefreshReport } from "@/engine/evidence";
 import { evaluateRetainedObservationStatus, effectiveExpiryAt } from "@/engine/evidence";
 import type { HyperliquidApiResponse, HyperliquidPosition } from "@/data/hyperliquid";
+import { portfolioPerpSummary } from "@/lib/perp-display";
 import { PerpOpenPositions } from "@/components/PerpOpenPositions";
 import { PerpRiskConcentration } from "@/components/PerpRiskConcentration";
 import { PerpsPerformanceSummary } from "@/components/PerpsPerformanceSummary";
@@ -295,6 +296,7 @@ function PerpsView({ data, status, error, refreshing, onRefresh, onConnect, onOp
   const accountEquityById = new Map(accountSummaries.map((summary) => [summary.accountId, summary.accountValue]));
   const risks = new Map(snapshot.positions.map((position) => [position.id, calculatePerpPositionRisk(position, accountEquityById.get(position.accountId) ?? null)]));
   const portfolioRisk = calculatePerpPortfolioRisk(snapshot.positions, snapshot.overview.accountValue, accountEquityById);
+  const perpsSummary = portfolioPerpSummary(snapshot, risks);
   const collateralStress = buildPerpCollateralStressFromSnapshot(snapshot);
   const positions = sortPerpPositions(snapshot.positions, risks, sortKey, sortDirection);
   const displayedNotional = totalDisplayedNotional(snapshot.positions);
@@ -311,7 +313,13 @@ function PerpsView({ data, status, error, refreshing, onRefresh, onConnect, onOp
     <PerpsPerformanceSummary snapshot={snapshot} status={data.status} displayedNotional={displayedNotional} onOpenTradeReview={onOpenTradeReview}/>
     <div className="section-heading"><div><span className="eyebrow">OPEN POSITIONS</span><h2>Actual market facts and existing risk management</h2></div><Pill>{snapshot.positions.length} open</Pill></div>
     {snapshot.positions.length === 0 ? <div className="empty-state"><span className="eyebrow">NO OPEN PERP POSITIONS</span><h2>Hyperliquid returned no non-zero positions</h2><p>Account balances and open orders remain read-only facts; this view never substitutes examples.</p></div> : <>
-    <PerpOpenPositions positions={positions} risks={risks} sortKey={sortKey} sortDirection={sortDirection} onSort={sort} onSelect={setSelected} onAnalyze={setAnalysisPosition} />
+    <div className="perp-summary-bar" aria-label="Portfolio risk summary">
+      <div title="Sum of modeled campaign floors, net of estimated exit fees. Unavailable if any position lacks a terminal floor."><span>Combined campaign floor</span><strong>{perpsSummary.floor === null ? "Unavailable" : signedMoney(perpsSummary.floor)}{perpsSummary.floorPct === null ? "" : ` · ${perpsSummary.floorPct.toFixed(2)}% AV`}</strong></div>
+      <div title="Sum of positive campaign floors, net of estimated exit fees."><span>Total locked profit</span><strong>{perpsSummary.lockedProfit === null ? "Unavailable" : signedMoney(perpsSummary.lockedProfit)}</strong></div>
+      <div title="Single unified account only. Estimates all same-direction resting limit adds filled at current mark with collateral held constant; excludes fees, price moves and other open orders."><span>Cross maintenance ratio · current → post-adds</span><strong>{perpsSummary.currentRatio === null ? "Unavailable" : `${perpsSummary.currentRatio.toFixed(2)}%`} → {perpsSummary.postAddsRatio === null ? "Unavailable" : `${perpsSummary.postAddsRatio.toFixed(2)}%`}</strong></div>
+      <small>Floors net of estimated exit fees</small>
+    </div>
+    <PerpOpenPositions positions={positions} risks={risks} accountValues={accountEquityById} sortKey={sortKey} sortDirection={sortDirection} onSort={sort} onSelect={setSelected} onAnalyze={setAnalysisPosition} />
       <PerpRiskConcentration risk={portfolioRisk} collateralStress={collateralStress} />
     </>}
     <div className="section-heading"><div><span className="eyebrow">ACCOUNT BREAKDOWN</span><h2>USDC equity and perp positions by account</h2></div><span>Builder DEX cash and non-USDC spot tokens are excluded.</span></div>

@@ -16,10 +16,10 @@ import {
   type PerpStopPathDisplayStep,
   type PerpTpPathDisplayStep,
 } from "@/engine/perp-risk";
+import { formatPerpPrice, fundingProjection, netStopPath, netTpCumulativeFees } from "@/lib/perp-display";
 import { stopPanelStyle, tpPanelStyle } from "@/components/perp-plan-state-styles";
 
 const moneyPrecise = (value: number | null | undefined) => value === null || value === undefined || !Number.isFinite(value) ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(value);
-const priceWhole = (value: number | null | undefined) => value === null || value === undefined || !Number.isFinite(value) ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(value);
 const pct = (value: number | null | undefined) => value === null || value === undefined || !Number.isFinite(value) ? "—" : `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
 const quantity = (value: number | null | undefined) => value === null || value === undefined || !Number.isFinite(value) ? "—" : new Intl.NumberFormat("en-US", { maximumFractionDigits: 5 }).format(value);
 const fmtSharePct = (value: number | null | undefined) => {
@@ -104,9 +104,9 @@ function SparkleIcon() {
   </svg>;
 }
 
-function AtStopsBandMetric({ risk, stopCount }: { risk: PerpPositionRisk; stopCount: number }) {
-  const maxPlanned = risk.maxPlannedRiskPnl;
-  const riskPct = risk.riskPctOfAccount;
+function AtStopsBandMetric({ risk, stopCount, netAtStops, fees, accountValue }: { risk: PerpPositionRisk; stopCount: number; netAtStops: number | null; fees: number; accountValue: number | null }) {
+  const maxPlanned = netAtStops;
+  const riskPct = maxPlanned !== null && accountValue !== null && accountValue > 0 ? Math.max(0, -maxPlanned) / accountValue * 100 : null;
   const atStopsLabel = stopCount === 1 ? "At stop" : "At stops";
 
   if (risk.protection === "UNPROTECTED" || risk.protection === "UNKNOWN") {
@@ -115,19 +115,19 @@ function AtStopsBandMetric({ risk, stopCount }: { risk: PerpPositionRisk; stopCo
   if (maxPlanned === null) {
     return <MetricCell
       label="Defined P/L"
-      value={risk.expectedStopPnl === null ? "unavailable" : signedMoney(risk.expectedStopPnl)}
-      title={risk.simulationLimitation ?? undefined}
+      value={risk.expectedStopPnl === null ? "unavailable" : signedMoney(risk.expectedStopPnl - fees)}
+      title={`${risk.simulationLimitation ?? ""} Net of estimated exit fees.`}
       tone={signedTone(risk.expectedStopPnl)}
     />;
   }
   if (maxPlanned > 0) {
-    return <MetricCell label="Profit locked" value={signedMoney(maxPlanned)} title={RISK_TITLES.maxPlanned} tone="text-green" />;
+    return <MetricCell label="Profit locked" value={signedMoney(maxPlanned)} title={`${RISK_TITLES.maxPlanned} Net of estimated exit fees.`} tone="text-green" />;
   }
   return <MetricCell
     label={atStopsLabel}
     value={signedMoney(maxPlanned)}
     sub={riskPct !== null ? `${riskPct.toFixed(2)}% AV` : undefined}
-    title={RISK_TITLES.maxPlanned}
+    title={`${RISK_TITLES.maxPlanned} Net of estimated exit fees.`}
     tone={signedTone(maxPlanned)}
   />;
 }
@@ -138,6 +138,7 @@ type SkeletalNode = {
   isFloor?: boolean;
   price: number;
   sharePct: number | null;
+  shareLabel?: string;
 };
 
 function SkeletalRail({
@@ -180,7 +181,7 @@ function SkeletalRail({
     </div>
     <div className="perp-skeletal-rail-meta" style={{ gridTemplateColumns: gridCols }}>
       {nodes.map((node) => (
-        <div key={node.label}>{priceWhole(node.price)} · {fmtSharePct(node.sharePct)}</div>
+        <div key={node.label}>{formatPerpPrice(node.price)} · {node.shareLabel ?? fmtSharePct(node.sharePct)}</div>
       ))}
     </div>
   </div>;
@@ -193,6 +194,7 @@ function stopNodesFromSteps(steps: PerpStopPathDisplayStep[]): SkeletalNode[] {
     isFloor: step.isFloor,
     price: step.price,
     sharePct: step.stoppedPct,
+    shareLabel: step.positionPct === undefined || step.addsPct === undefined ? undefined : `${fmtSharePct(step.positionPct)} pos${step.addsPct > 1e-8 ? ` (+${fmtSharePct(step.addsPct)} adds)` : ""}`,
   }));
 }
 
@@ -205,7 +207,7 @@ function tpNodesFromSteps(steps: PerpTpPathDisplayStep[]): SkeletalNode[] {
   }));
 }
 
-function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { position: HyperliquidPosition; risk: PerpPositionRisk; onSelect: (position: HyperliquidPosition) => void; onAnalyze: (position: HyperliquidPosition) => void }) {
+function PerpOpenPositionStrip({ position, risk, accountValue, onSelect, onAnalyze }: { position: HyperliquidPosition; risk: PerpPositionRisk; accountValue: number | null; onSelect: (position: HyperliquidPosition) => void; onAnalyze: (position: HyperliquidPosition) => void }) {
   const theme = classifyPerpTheme(position.displaySymbol, position.dex);
   const positionRisk = risk.riskPctOfAccount === null ? null : classifyPerpPositionRisk(risk.riskPctOfAccount);
   const rowRiskClass = risk.protection === "UNPROTECTED" || risk.protection === "UNKNOWN"
@@ -215,7 +217,12 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
       : "";
   const stopDisplay = buildStopProtectionPathDisplay(position, risk);
   const tpDisplay = buildTpPathDisplay(position);
-  const stopState = classifyPerpStopProtectionState(risk, risk.stopLegs.length);
+  const netStops = netStopPath(position, risk);
+  const tpFees = netTpCumulativeFees(tpDisplay.summary.steps);
+  stopDisplay.steps.forEach((step, index) => { if (step.campaignPnl !== null) step.campaignPnl -= netStops.cumulativeFees[index]; });
+  tpDisplay.steps.forEach((step, index) => { if (step.campaignPnl !== null) step.campaignPnl -= tpFees[index]; });
+  const funding = fundingProjection(position);
+  const stopState = classifyPerpStopProtectionState({ ...risk, netPnlAtStops: netStops.floor }, risk.stopLegs.length);
   const tpState = classifyPerpTpPathState(position, tpDisplay.summary);
   const tpStyle = tpPanelStyle(tpState);
   const stopStyle = stopPanelStyle(stopState);
@@ -223,7 +230,7 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
   const pnlTone = signedTone(position.unrealizedPnl);
   const roe = position.returnOnEquity === null ? null : position.returnOnEquity * 100;
   const liqDistance = position.distanceToLiquidationPct == null || !Number.isFinite(position.distanceToLiquidationPct) ? "—" : `${position.distanceToLiquidationPct.toFixed(2)}% away`;
-  const floor = risk.netPnlAtStops;
+  const floor = netStops.floor;
   const showGiveback = risk.protection !== "UNPROTECTED" && risk.protection !== "UNKNOWN" && risk.givebackFromMark !== null;
   const pending = risk.pendingIncrementalRiskPnl;
   const showPending = pending !== null && Math.abs(pending) > 1e-9;
@@ -312,7 +319,7 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
     </div>
 
     <div className="perp-strip-band">
-      <AtStopsBandMetric risk={risk} stopCount={stopDisplay.steps.length} />
+      <AtStopsBandMetric risk={risk} stopCount={stopDisplay.steps.length} netAtStops={netStops.atStops} fees={netStops.cumulativeFees.at(-1) ?? 0} accountValue={accountValue} />
       <MetricCell
         label="Realized"
         value={risk.campaign.realizedPnl === null ? "—" : signedMoney(risk.campaign.realizedPnl)}
@@ -332,23 +339,24 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
       <MetricCell
         label="Campaign floor"
         value={floor === null ? "unavailable" : signedMoney(floor)}
-        sub={floor !== null && risk.campaignFloorPctOfAccount !== null ? `${risk.campaignFloorPctOfAccount.toFixed(2)}% AV` : undefined}
-        title={RISK_TITLES.floor}
+        sub={floor !== null && accountValue !== null && accountValue > 0 ? `${(floor / accountValue * 100).toFixed(2)}% AV` : undefined}
+        title={`${RISK_TITLES.floor} Net of estimated exit fees; prior fill fees and future funding are excluded.`}
         tone={floor === null ? undefined : floor >= 0 ? "text-green" : "text-red"}
       />
     </div>
 
     <div className="perp-strip-facts">
       <FactCell label="Entry → mark">
-        <strong className="perp-num">{moneyPrecise(position.entryPrice)} → {moneyPrecise(position.markPrice)}</strong>
-        {move && <small className={`perp-num ${signedTone(move.abs) ?? ""}`.trim()}>{signedMoney(move.abs)}{move.percent === null ? "" : ` · ${pct(move.percent)}`}</small>}
+        <strong className="perp-num">{formatPerpPrice(position.entryPrice)} → {formatPerpPrice(position.markPrice)}</strong>
+        {move && <small className={`perp-num ${signedTone(move.abs) ?? ""}`.trim()}>{move.abs > 0 ? "+" : move.abs < 0 ? "-" : ""}{formatPerpPrice(Math.abs(move.abs))}{move.percent === null ? "" : ` · ${pct(move.percent)}`}</small>}
       </FactCell>
       <FactCell label="Liquidation">
-        <strong className="perp-num">{position.liquidationPrice == null || !Number.isFinite(position.liquidationPrice) ? "—" : `${moneyPrecise(position.liquidationPrice)} liq.`}</strong>
+        <strong className="perp-num">{position.liquidationPrice == null || !Number.isFinite(position.liquidationPrice) ? "—" : `${formatPerpPrice(position.liquidationPrice)} liq.`}</strong>
         <small className="perp-num">{liqDistance}</small>
       </FactCell>
       <FactCell label="Funding since open">
         <strong className={`perp-num ${signedTone(position.fundingSinceOpen) ?? ""}`.trim()}>{position.fundingSinceOpen === null ? "—" : signedMoney(position.fundingSinceOpen)}</strong>
+        <small className={`perp-num perp-funding-${funding.tone}`} title="Hourly rate and estimated 24-hour funding at current notional; rates and notional can change.">{funding.hourlyPct === null ? "Funding rate unavailable" : `${funding.hourlyPct.toFixed(4)}%/hr · ${funding.dailyPnl === null ? "—" : signedMoney(funding.dailyPnl)}/day`}</small>
       </FactCell>
     </div>
 
@@ -356,7 +364,7 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
       <section
         className={`perp-plan-panel ${tpStyle.panelClass}`.trim()}
         aria-label="TP Plan"
-        title={tpDisplay.summary.coverageDataQualityWarning ?? undefined}
+        title={`Net of estimated exit fees (maker 0.015%, taker 0.045%). ${tpDisplay.summary.coverageDataQualityWarning ?? ""}`}
       >
         <PlanPanelHeader title="TP Plan" stateLabel={tpState} badgeClass={tpStyle.badgeClass} />
         <div className="perp-plan-panel-body">
@@ -373,7 +381,7 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
       <section
         className={`perp-plan-panel ${stopStyle.panelClass}`.trim()}
         aria-label="Stop Plan"
-        title={formatStopAllocation(risk, position.size)}
+        title={`${formatStopAllocation(risk, position.size)} · Net of estimated exit fees (taker 0.045%).`}
       >
         <PlanPanelHeader title="Stop Plan" stateLabel={stopState} badgeClass={stopStyle.badgeClass} />
         <div className="perp-plan-panel-body">
@@ -387,6 +395,7 @@ function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { positi
 export function PerpOpenPositions({
   positions,
   risks,
+  accountValues,
   sortKey,
   sortDirection,
   onSort,
@@ -395,6 +404,7 @@ export function PerpOpenPositions({
 }: {
   positions: HyperliquidPosition[];
   risks: Map<string, PerpPositionRisk>;
+  accountValues: Map<string, number>;
   sortKey: PerpSortKey;
   sortDirection: PerpSortDirection;
   onSort: (key: PerpSortKey) => void;
@@ -416,7 +426,7 @@ export function PerpOpenPositions({
       })}
     </div>
     <div className="perp-position-list">
-      {positions.map((position) => <PerpOpenPositionStrip key={position.id} position={position} risk={risks.get(position.id)!} onSelect={onSelect} onAnalyze={onAnalyze} />)}
+      {positions.map((position) => <PerpOpenPositionStrip key={position.id} position={position} risk={risks.get(position.id)!} accountValue={accountValues.get(position.accountId) ?? null} onSelect={onSelect} onAnalyze={onAnalyze} />)}
     </div>
   </div>;
 }

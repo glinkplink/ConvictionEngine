@@ -386,3 +386,5 @@
 .lab1000x-candle-up{stroke:var(--green);fill:var(--green)}.lab1000x-candle-down{stroke:var(--red);fill:var(--red)}
 .lab1000x-level-entry{stroke:var(--cyan);stroke-dasharray:4 3}.lab1000x-level-stop{stroke:var(--red);stroke-dasharray:4 3}.lab1000x-level-target{stroke:var(--green);stroke-dasharray:4 3}
 @media(max-width:960px){.lab1000x-grid,.lab1000x-picker,.lab1000x-metrics,.lab1000x-form{grid-template-columns:1fr}}
+.perp-summary-bar{display:flex;flex-wrap:wrap;align-items:center;gap:12px 28px;margin:0 0 12px;padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-variant-numeric:tabular-nums}
+.perp-summary-bar>div{display:flex;flex-direction:column;gap:4px}.perp-summary-bar span,.perp-summary-bar small{color:var(--dim);font-size:11px}.perp-summary-bar strong{font-size:14px}.perp-funding-muted{color:var(--muted)}.perp-funding-amber{color:var(--gold)}.perp-funding-red{color:var(--red)}

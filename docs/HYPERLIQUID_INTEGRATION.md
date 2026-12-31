@@ -185,3 +185,20 @@ account UAR         = max(tokenUAR across collateral tokens)
 collateral (`overview.maintenanceMarginUsed`). The current snapshot builder is
 USDC-only; AAM uses `tokenToAvailableAfterMaintenance`, not `withdrawable`.
 Collateral stress does not override CE posture logic.
+
+## Perps display estimates
+
+Position-card TP, stop, and campaign-floor displays deduct estimated exit fees
+(0.015% maker, 0.045% taker). The integration does not fetch account fee tiers;
+these are assumptions, not confirmed fees. Historical fill fees and future
+funding are not included. Existing decision and portfolio-risk engine outputs
+remain gross of execution fees. Funding projection assumes the current hourly
+rate and current notional persist for 24 hours.
+
+The compact cross-maintenance display uses a single unified account's USDC
+collateral less isolated margin, and exchange margin tiers from market metadata.
+Post-adds assumes all same-direction resting limit adds attached to current
+positions fill, while mark and collateral remain fixed. It is unavailable for
+multiple independent accounts, unsupported account modes, isolated adds, or
+missing tier data. Other pending orders, price movement and add fees are not
+modeled; the result is not a liquidation forecast.

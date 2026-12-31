@@ -319,3 +319,11 @@ test("API failure preserves a matching last-good snapshot", async () => {
   assert.equal(result.status, "STALE");
   assert.equal(result.snapshot?.positions.length, 3);
 });
+
+test("normalizes exchange margin tiers for position estimates", async () => {
+  const contexts = structuredClone(fixture.contexts.standard);
+  contexts[0].universe[0].marginTableId = 55;
+  contexts[0].marginTables = [[55, { description: "tiered", marginTiers: [{ lowerBound: "0", maxLeverage: 20 }, { lowerBound: "10000", maxLeverage: 10 }] }]];
+  const snapshot = await new HyperliquidClient(fixtureFetch({ metaAndAssetCtxs: contexts })).getAccountSnapshot(fixture.master);
+  assert.deepEqual(snapshot.positions.find((position) => position.marketId === "SOL")?.maintenanceTiers, [{ lowerBound: 0, maxLeverage: 20 }, { lowerBound: 10000, maxLeverage: 10 }]);
+});
