@@ -75,7 +75,7 @@ export function PerpsLatentEntryRisk({
                   <td>{order.marketId}</td>
                   <td>{sideLabel(order.side)}</td>
                   <td>{order.orderType ?? "unavailable"}</td>
-                  <td>{order.isTrigger ? "—" : formatPerpPrice(order.limitPrice)}</td>
+                  <td>{!order.isTrigger || order.orderType?.toLowerCase().endsWith("limit") ? formatPerpPrice(order.limitPrice) : "—"}</td>
                   <td>{order.isTrigger ? formatPerpPrice(order.triggerPrice) : "—"}</td>
                   <td>{quantity(order.remainingSize)}</td>
                   <td>{order.isTrigger ? "unavailable" : moneyPrecise(order.limitNotionalUsd)}</td>

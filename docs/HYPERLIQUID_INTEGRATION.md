@@ -82,7 +82,10 @@ native perp resting entries on flat markets for that account: account ID,
 order ID, market ID, side, order type, limit and trigger prices, remaining
 size, limit notional (non-trigger limits only), and trigger flag. Trigger
 orders retain unknown fill economics; limit notional is `limitPx × sz` at the
-resting bound. Cached snapshots without the field leave UI coverage
+resting bound. Native membership comes from the `meta` universe independently
+of price-context availability. Incomplete native order coverage, unknown
+eligibility flags, or invalid native position sizes abort the fresh snapshot.
+Cached snapshots without the field leave UI coverage
 unavailable rather than confirmed empty.
 
 Open order normalization preserves Hyperliquid's explicit `isTrigger`,

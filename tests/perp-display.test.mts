@@ -181,6 +181,15 @@ test("PerpsLatentEntryRisk renders populated, empty, and unavailable coverage st
   assert.match(unavailable, /COVERAGE UNAVAILABLE/);
 });
 
+test("Stop Limit latent entries show both order prices with unavailable notional", () => {
+  const markup = renderToStaticMarkup(createElement(PerpsLatentEntryRisk, {
+    orders: [{ accountId: "a", orderId: "1", marketId: "FARTCOIN", side: "SELL", orderType: "Stop Limit", limitPrice: 0.3, triggerPrice: 0.32, remainingSize: 50, limitNotionalUsd: null, isTrigger: true }],
+    accounts: [{ id: "a", address: "0x1", kind: "MASTER" as const, name: "Master" }],
+    snapshotStatus: "LIVE", refreshedAt: "2026-01-01T00:00:00Z",
+  }));
+  assert.match(markup, /Stop Limit<\/td><td>\$0\.3000<\/td><td>\$0\.3200<\/td><td>50<\/td><td>unavailable/);
+});
+
 test("latent entry orders do not inflate portfolio perp summary risk totals", () => {
   const p = position();
   const risks = new Map([[p.id, calculatePerpPositionRisk(p, 100)]]);
