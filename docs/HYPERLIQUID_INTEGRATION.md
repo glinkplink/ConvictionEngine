@@ -115,6 +115,7 @@ snapshot without sending orders:
 
 - active stops and pending adverse-path entries feed stop-path risk;
 - recent fills support bounded current-campaign reconstruction and Trade Review;
+- persisted fill history also refreshes on Perps and Trade Review loads and after **Refresh account**, keeping closed-campaign performance aligned with actual fills without background polling;
 - active take-profit orders are sorted along the favorable path and shown with
   quantity, percent-of-open-position, and cumulative residual size;
 - projected realized P/L and campaign floor after a TP fill are explicitly
@@ -140,7 +141,14 @@ without calling the public Info API.
 
 The Perps tab provides a manual **Refresh Hyperliquid** button (`POST
 /api/hyperliquid`). There is no background polling while the tab is open or
-while other tabs are active.
+while other tabs are active. A manual refresh reloads the Perps closed-campaign
+performance card because fill sync runs on the performance read triggered by
+that refresh.
+
+Perps closed-campaign performance and the Trade Review campaign list sync public
+fill history on `GET /api/trade-review/performance` and `GET /api/trade-review`.
+The **Import + replay history** action on Trade Review remains the heavier path:
+it pages through all retained fills when needed and fetches replay candles.
 
 Decision Journal writes (`recordLiveSnapshotDecisions`) run on **POST only**
 (user-initiated refresh). Mount hydration and ordinary GET reads do not append
@@ -182,8 +190,10 @@ append-only collector can retain their history without changing
   positions. Eligible native entry orders on markets with no open native
   position are normalized into `latentEntryOrders` and shown in **LATENT ENTRY
   RISK**; they are not merged into `positions` or CE stop-path risk.
-- Recent fills support bounded campaign reconstruction and Trade Review, but do
-  not provide complete lifetime history or a tax-lot accounting engine.
+- Recent fills support bounded campaign reconstruction and Trade Review. Incremental
+  fill sync pages backward until it overlaps stored fills or reaches Hyperliquid’s
+  retained window; it does not provide complete lifetime history or a tax-lot
+  accounting engine.
 - No trade recommendation, position sizing, or CE action state is generated
   from this integration. Unified-account collateral stress (UAR) is computed
   separately for display; see below.

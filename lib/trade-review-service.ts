@@ -15,6 +15,25 @@ const INTERVAL_MS: Record<ReplayInterval, number> = {
 };
 const LOOKBACK_BARS = 120;
 const MAX_CANDLES_PER_REQUEST = 4_000;
+const FILL_PAGE_LIMIT = 2_000;
+/** Hyperliquid retains roughly 10k fills; cap backward paging to stay inside that window. */
+const MAX_FILL_PAGES_PER_ACCOUNT = 6;
+
+export type HyperliquidFillFetchClient = Pick<HyperliquidClient, "getAccounts" | "getHistoricalFills" | "getHistoricalFillsByTime">;
+
+export type AccountFillPageCoverage = {
+  fills: number;
+  oldest: string | null;
+  newest: string | null;
+  coverage: "FULL_AVAILABLE_WINDOW" | "PARTIAL_AVAILABLE_WINDOW";
+  pagesFetched: number;
+};
+
+export type TradeReviewFillSyncResult = {
+  importedFillCount: number;
+  syncAttempted: boolean;
+  error: string | null;
+};
 
 function finiteTime(value: string | null): number | null {
   if (!value) return null; const parsed = Date.parse(value); return Number.isFinite(parsed) ? parsed : null;
@@ -27,6 +46,79 @@ function toReviewFill(fill: Awaited<ReturnType<HyperliquidClient["getHistoricalF
 function range(fills: TradeReviewFill[]) {
   const times = fills.map((fill) => finiteTime(fill.occurredAt)).filter((value): value is number => value !== null);
   return { oldest: times.length ? new Date(Math.min(...times)).toISOString() : null, newest: times.length ? new Date(Math.max(...times)).toISOString() : null };
+}
+
+function oldestFillTimeMs(fills: Awaited<ReturnType<HyperliquidClient["getHistoricalFills"]>>): number | null {
+  const times = fills.map((fill) => finiteTime(fill.timestamp)).filter((value): value is number => value !== null);
+  return times.length ? Math.min(...times) : null;
+}
+
+function pageOverlapsKnownFills(
+  fills: Awaited<ReturnType<HyperliquidClient["getHistoricalFills"]>>,
+  knownFillIds: Set<string>,
+): boolean {
+  return fills.some((fill) => knownFillIds.has(toReviewFill(fill).id));
+}
+
+/** Pages Hyperliquid fills backward until overlap, a short page, or the retained-window cap. */
+export async function fetchAccountReviewFills({
+  address,
+  client,
+  knownFillIds,
+}: {
+  address: string;
+  client: HyperliquidFillFetchClient;
+  knownFillIds?: Set<string>;
+}): Promise<{ fills: TradeReviewFill[]; pagesFetched: number; coverage: AccountFillPageCoverage["coverage"] }> {
+  const collected = new Map<string, TradeReviewFill>();
+  const ingest = (raw: Awaited<ReturnType<HyperliquidClient["getHistoricalFills"]>>) => {
+    for (const fill of raw) {
+      const review = toReviewFill(fill);
+      collected.set(review.id, review);
+    }
+  };
+
+  let pagesFetched = 0;
+  let coverage: AccountFillPageCoverage["coverage"] = "FULL_AVAILABLE_WINDOW";
+  const incremental = Boolean(knownFillIds?.size);
+
+  const latest = await client.getHistoricalFills(address);
+  pagesFetched += 1;
+  if (!latest.length) return { fills: [], pagesFetched, coverage };
+  ingest(latest);
+  if (latest.length === FILL_PAGE_LIMIT) coverage = "PARTIAL_AVAILABLE_WINDOW";
+  if (incremental && pageOverlapsKnownFills(latest, knownFillIds!)) {
+    return { fills: [...collected.values()], pagesFetched, coverage };
+  }
+  if (latest.length < FILL_PAGE_LIMIT) return { fills: [...collected.values()], pagesFetched, coverage };
+
+  let endTime = oldestFillTimeMs(latest);
+  let currentPage = latest;
+  while (pagesFetched < MAX_FILL_PAGES_PER_ACCOUNT && endTime !== null && endTime > 0) {
+    const prior = await client.getHistoricalFillsByTime(address, 0, endTime - 1);
+    pagesFetched += 1;
+    if (!prior.length) break;
+    ingest(prior);
+    if (incremental && pageOverlapsKnownFills(prior, knownFillIds!)) break;
+    if (prior.length < FILL_PAGE_LIMIT) {
+      coverage = "FULL_AVAILABLE_WINDOW";
+      break;
+    }
+    coverage = "PARTIAL_AVAILABLE_WINDOW";
+    currentPage = prior;
+    endTime = oldestFillTimeMs(currentPage);
+  }
+
+  return { fills: [...collected.values()], pagesFetched, coverage };
+}
+
+export function resolveConfiguredHyperliquidAddress(stored: { masterAddress: string; lastGoodSnapshot: { masterAddress: string } | null }): string | null {
+  return stored.masterAddress.trim()
+    || stored.lastGoodSnapshot?.masterAddress
+    || process.env.HL_MASTER_ADDRESS?.trim()
+    || process.env.HYPERLIQUID_MASTER_ADDRESS?.trim()
+    || process.env.HYPERLIQUID_WALLET_ADDRESS?.trim()
+    || null;
 }
 function toReplayCandle(candle: Awaited<ReturnType<HyperliquidClient["getCandles"]>>[number]): ReplayCandle {
   return { marketId: candle.marketId, interval: candle.interval as ReplayInterval, startedAt: candle.startedAt, closedAt: candle.closedAt,
@@ -123,27 +215,87 @@ export async function readTradeReviewDashboard(store?: TradeReviewStore): Promis
   return buildTradeReviewDashboard(data.campaigns, data.reviews, data.recommendations, data.lastSyncedAt);
 }
 
-/** Imports the two existing official fill pages, then replays all reconstructed campaigns. */
+/** Read-only fill refresh: upserts new fills, rebuilds campaigns, and never fetches replay candles. */
+export async function syncTradeReviewFills({ masterAddress, store, client = new HyperliquidClient() }: {
+  masterAddress: string; store?: TradeReviewStore; client?: HyperliquidFillFetchClient;
+}): Promise<TradeReviewFillSyncResult> {
+  const destination = store ?? await getTradeReviewStore();
+  const master = normalizeHyperliquidAddress(masterAddress);
+  try {
+    const existing = await destination.readData();
+    const knownIds = new Set(existing.fills.map((fill) => fill.id));
+    const accounts = await client.getAccounts(master);
+    const accountCoverage: AccountFillPageCoverage[] = [];
+    const fetched: TradeReviewFill[] = [];
+    for (const account of accounts) {
+      const accountKnownIds = new Set(existing.fills.filter((fill) => fill.accountAddress === account.address).map((fill) => fill.id));
+      const paged = await fetchAccountReviewFills({
+        address: account.address,
+        client,
+        knownFillIds: accountKnownIds.size ? accountKnownIds : undefined,
+      });
+      fetched.push(...paged.fills);
+      const observed = range(paged.fills);
+      accountCoverage.push({
+        fills: paged.fills.length,
+        oldest: observed.oldest,
+        newest: observed.newest,
+        coverage: paged.coverage,
+        pagesFetched: paged.pagesFetched,
+      });
+    }
+    const unique = [...new Map(fetched.map((fill) => [fill.id, fill])).values()];
+    const novel = unique.filter((fill) => !knownIds.has(fill.id));
+    if (unique.length) await destination.upsertFills(unique);
+    if (novel.length) {
+      await writeDerivedState(destination);
+      await destination.recordSync({
+        source: "HYPERLIQUID_FILLS",
+        fillsSeen: (await destination.readData()).fills.length,
+        details: { accountCoverage, newFillCount: novel.length, pageLimit: FILL_PAGE_LIMIT, maxPagesPerAccount: MAX_FILL_PAGES_PER_ACCOUNT },
+      });
+    }
+    return { importedFillCount: novel.length, syncAttempted: true, error: null };
+  } catch (error) {
+    return {
+      importedFillCount: 0,
+      syncAttempted: true,
+      error: error instanceof Error ? error.message : "Hyperliquid fill sync failed.",
+    };
+  }
+}
+
+export async function loadTradeReviewDashboardWithFillSync(store?: TradeReviewStore, masterAddress?: string | null): Promise<TradeReviewDashboard> {
+  if (masterAddress) await syncTradeReviewFills({ masterAddress, store });
+  return readTradeReviewDashboard(store);
+}
+
+/** Imports all available official fill pages, fetches replay candles, then recomputes reviews. */
 export async function syncTradeReviewHistory({ masterAddress, store, client = new HyperliquidClient() }: {
   masterAddress: string; store?: TradeReviewStore; client?: HyperliquidClient;
 }): Promise<TradeReviewDashboard> {
   const destination = store ?? await getTradeReviewStore(); const master = normalizeHyperliquidAddress(masterAddress);
   const accounts = await client.getAccounts(master); const all: TradeReviewFill[] = [];
-  const accountCoverage: Array<{ fills: number; oldest: string | null; newest: string | null; coverage: "FULL_AVAILABLE_WINDOW" | "PARTIAL_AVAILABLE_WINDOW" }> = [];
+  const accountCoverage: AccountFillPageCoverage[] = [];
   for (const account of accounts) {
-    const latest = (await client.getHistoricalFills(account.address)).map(toReviewFill); let imported = latest;
-    const firstRange = range(latest); let coverage: "FULL_AVAILABLE_WINDOW" | "PARTIAL_AVAILABLE_WINDOW" = latest.length === 2_000 ? "PARTIAL_AVAILABLE_WINDOW" : "FULL_AVAILABLE_WINDOW";
-    const oldest = firstRange.oldest ? Date.parse(firstRange.oldest) : NaN;
-    if (latest.length === 2_000 && Number.isFinite(oldest) && oldest > 0) {
-      const prior = (await client.getHistoricalFillsByTime(account.address, 0, oldest - 1)).map(toReviewFill);
-      imported = [...latest, ...prior]; coverage = prior.length === 2_000 ? "PARTIAL_AVAILABLE_WINDOW" : "FULL_AVAILABLE_WINDOW";
-    }
-    const unique = [...new Map(imported.map((fill) => [fill.id, fill])).values()]; all.push(...unique);
-    const observed = range(unique); accountCoverage.push({ fills: unique.length, oldest: observed.oldest, newest: observed.newest, coverage });
+    const paged = await fetchAccountReviewFills({ address: account.address, client });
+    const unique = [...new Map(paged.fills.map((fill) => [fill.id, fill])).values()]; all.push(...unique);
+    const observed = range(unique);
+    accountCoverage.push({
+      fills: unique.length,
+      oldest: observed.oldest,
+      newest: observed.newest,
+      coverage: paged.coverage,
+      pagesFetched: paged.pagesFetched,
+    });
   }
   await destination.upsertFills(all); const campaigns = reconstructCampaigns((await destination.readData()).fills);
   await destination.replaceCampaigns(campaigns); const replayCoverage = await syncHistoricalReplayCandles(campaigns, destination, client);
-  await destination.recordSync({ source: "HYPERLIQUID_REPLAY", fillsSeen: all.length, details: { accountCoverage, pageLimit: 2_000, maximumPagesImportedPerAccount: 2, replayCoverage } });
+  await destination.recordSync({
+    source: "HYPERLIQUID_REPLAY",
+    fillsSeen: all.length,
+    details: { accountCoverage, pageLimit: FILL_PAGE_LIMIT, maxPagesPerAccount: MAX_FILL_PAGES_PER_ACCOUNT, replayCoverage },
+  });
   return writeDerivedState(destination);
 }
 

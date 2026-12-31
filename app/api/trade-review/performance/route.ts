@@ -1,9 +1,13 @@
+import { getAppStateStore } from "@/db/app-state-store";
 import { calculateClosedCampaignPerformance } from "@/engine/perp-performance";
-import { readTradeReviewDashboard } from "@/lib/trade-review-service";
+import { loadTradeReviewDashboardWithFillSync, resolveConfiguredHyperliquidAddress } from "@/lib/trade-review-service";
 
 export async function GET() {
   try {
-    const dashboard = await readTradeReviewDashboard();
+    const appState = await getAppStateStore();
+    const stored = await appState.readHyperliquidState();
+    const masterAddress = resolveConfiguredHyperliquidAddress(stored);
+    const dashboard = await loadTradeReviewDashboardWithFillSync(undefined, masterAddress);
     return Response.json({
       performance: calculateClosedCampaignPerformance(dashboard.campaigns),
       lastSyncedAt: dashboard.lastSyncedAt,
