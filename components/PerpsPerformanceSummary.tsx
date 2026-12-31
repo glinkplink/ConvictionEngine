@@ -85,17 +85,20 @@ export function PerpsPerformanceSummary({
   const histories = useMemo(() => Object.values(snapshot.histories), [snapshot.histories]);
   const dayPnl = sumKnown(histories.map((history) => history.perpDayPnl));
   const monthPnl = sumKnown(histories.map((history) => history.perpMonthPnl));
-  const performancePill = historyState === "LOADING" ? "Loading history" : historyState === "ERROR" ? "History unavailable" : historyState === "STALE" ? "History stale" : payload?.fillCoverage === "PARTIAL_AVAILABLE_WINDOW" ? "Partial fill window" : performance?.sampleSize ? performance.sampleSize + " complete" : "No complete history";
-  const performancePillTone = historyState === "ERROR" || historyState === "STALE" ? "pill-red" : payload?.fillCoverage === "PARTIAL_AVAILABLE_WINDOW" ? "pill-amber" : performance?.sampleSize ? "pill-cyan" : "pill-slate";
+  const syncedComplete = payload?.fillSyncStatus === "LIVE" && payload?.fillCoverage !== "PARTIAL_AVAILABLE_WINDOW";
+  const performancePill = historyState === "LOADING" ? "Loading history" : historyState === "ERROR" ? "History unavailable" : historyState === "STALE" ? "History stale" : payload?.fillCoverage === "PARTIAL_AVAILABLE_WINDOW" ? "Partial fill window" : syncedComplete && performance?.sampleSize ? performance.sampleSize + " complete" : performance?.sampleSize ? performance.sampleSize + " stored" : "No complete history";
+  const performancePillTone = historyState === "ERROR" || historyState === "STALE" ? "pill-red" : payload?.fillCoverage === "PARTIAL_AVAILABLE_WINDOW" ? "pill-amber" : syncedComplete && performance?.sampleSize ? "pill-cyan" : "pill-slate";
   const coverageNote = historyState === "STALE"
     ? "Fill sync failed. Showing the last stored closed-campaign record, which may be stale. Live account facts remain available."
     : payload?.fillCoverage === "PARTIAL_AVAILABLE_WINDOW"
       ? "Closed campaigns from a partial Hyperliquid fill window; net of recorded fees. Scratches are excluded from win rate."
-      : performance?.sampleSize
+      : syncedComplete && performance?.sampleSize
         ? "Complete closed campaigns from synced Hyperliquid fills; net of recorded fees. Scratches are excluded from win rate."
-        : historyState === "ERROR"
-          ? "Trade history could not be loaded. Live account facts remain available."
-          : "Configure Hyperliquid and sync fills to calculate closed-campaign performance.";
+        : performance?.sampleSize
+          ? "Closed campaigns from stored Hyperliquid fills; net of recorded fees. Scratches are excluded from win rate."
+          : historyState === "ERROR"
+            ? "Trade history could not be loaded. Live account facts remain available."
+            : "Configure Hyperliquid and sync fills to calculate closed-campaign performance.";
 
   return <section className="perps-overview" aria-label="Perps account and performance overview">
     <div className="perps-overview-header">

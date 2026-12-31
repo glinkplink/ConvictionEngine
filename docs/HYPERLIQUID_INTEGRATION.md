@@ -154,10 +154,15 @@ range first, at most 2,000 per response; paging advances `startTime` to the last
 returned timestamp, inclusive, and dedupes fills that share that millisecond.
 Paging continues from the exchange’s raw 2,000-row page size. Incremental sync
 still backfills older retained fills when only the newest page overlaps what is
-already stored. If stored fills no longer overlap the retained window, sync
-fails closed instead of splicing a gap.
+already stored. If stored fills no longer overlap the retained window, or
+incremental paging collects the newest `userFills` page plus older
+`userFillsByTime` pages without those pages connecting, sync fails closed
+instead of splicing a gap.
 The **Import + replay history** action on Trade Review remains the heavier path:
 it pages through all retained fills when needed and fetches replay candles.
+Import uses the same fail-closed overlap rule as incremental GET: it does not
+upsert or rebuild campaigns when stored fills and the retained window share no
+fill IDs. A failed import keeps last-known-good history and reports `STALE`.
 
 Decision Journal writes (`recordLiveSnapshotDecisions`) run on **POST only**
 (user-initiated refresh). Mount hydration and ordinary GET reads do not append

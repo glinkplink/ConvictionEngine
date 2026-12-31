@@ -302,20 +302,12 @@ test("syncTradeReviewFills imports new fills and updates closed-campaign perform
     const sync = await syncTradeReviewFills({
       masterAddress: MASTER,
       store,
-      client: {
-        getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
-        getHistoricalFills: async () => latest,
-        getHistoricalFillsByTime: async () => [],
-      },
+      client: buildWindowedFillClient(latest),
     });
     assert.equal(sync.error, null);
     assert.equal(sync.importedFillCount, 2);
 
-    const dashboard = await loadTradeReviewDashboardWithFillSync(store, MASTER, {
-      getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
-      getHistoricalFills: async () => latest,
-      getHistoricalFillsByTime: async () => [],
-    });
+    const dashboard = await loadTradeReviewDashboardWithFillSync(store, MASTER, buildWindowedFillClient(latest));
     assert.equal(dashboard.fillSync.status, "LIVE");
     const after = calculateClosedCampaignPerformance(dashboard.campaigns);
     assert.equal(after.sampleSize, 2);
@@ -375,11 +367,7 @@ test("successful fill sync rebuilds campaigns when stored fills were left withou
     const sync = await syncTradeReviewFills({
       masterAddress: MASTER,
       store,
-      client: {
-        getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
-        getHistoricalFills: async () => latest,
-        getHistoricalFillsByTime: async () => [],
-      },
+      client: buildWindowedFillClient(latest),
     });
     assert.equal(sync.error, null);
     assert.equal((await store.readData()).campaigns.length, 1);
@@ -393,18 +381,72 @@ test("incremental fill sync refuses to splice a retained-window gap", async () =
       reviewFill("old-close", new Date(BASE + 60_000).toISOString(), 8, 1, "SELL"),
     ]);
     await store.replaceCampaigns(reconstructCampaigns((await store.readData()).fills));
+    const retained = [historicalFill("new-open", BASE + 86_400_000)];
     const sync = await syncTradeReviewFills({
       masterAddress: MASTER,
       store,
-      client: {
-        getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
-        getHistoricalFills: async () => [historicalFill("new-open", BASE + 86_400_000)],
-        getHistoricalFillsByTime: async () => [],
-      },
+      client: buildWindowedFillClient(retained),
     });
     assert.ok(sync.error);
+    assert.equal(sync.status, "STALE");
     assert.equal((await store.readData()).fills.length, 2);
     assert.equal(calculateClosedCampaignPerformance((await store.readData()).campaigns).netRealized, 8);
+  });
+});
+
+test("import history refuses to splice a retained-window gap", async () => {
+  await withDatabase("import-gap", async (store) => {
+    await store.upsertFills([
+      reviewFill("old-open", new Date(BASE).toISOString(), 0, 0, "BUY"),
+      reviewFill("old-close", new Date(BASE + 60_000).toISOString(), 8, 1, "SELL"),
+    ]);
+    await store.replaceCampaigns(reconstructCampaigns((await store.readData()).fills));
+    const retained = [historicalFill("new-open", BASE + 86_400_000)];
+    const fillClient = buildWindowedFillClient(retained);
+    const imported = await syncTradeReviewHistory({
+      masterAddress: MASTER,
+      store,
+      client: { ...fillClient, getCandles: async () => [] } as never,
+    });
+    assert.equal(imported.fillSync.status, "STALE");
+    assert.ok(imported.fillSync.error);
+    assert.equal((await store.readData()).fills.length, 2);
+    assert.equal((await store.readData()).fills.some((fill) => fill.id === `${ACCOUNT}:new-open`), false);
+    assert.equal(calculateClosedCampaignPerformance((await store.readData()).campaigns).netRealized, 8);
+    assert.equal(calculateClosedCampaignPerformance(imported.campaigns).sampleSize, 1);
+  });
+});
+
+test("incremental fill sync refuses a disconnected newest and oldest union", async () => {
+  await withDatabase("disconnected-union", async (store) => {
+    const universe = Array.from({ length: 14_000 }, (_, index) => historicalFill(`span:${index}`, BASE + index));
+    const newestStored = newestFills(universe)[0];
+    await store.upsertFills([{
+      id: newestStored.id,
+      accountAddress: newestStored.accountAddress,
+      marketId: newestStored.marketId,
+      marketIdentityStatus: newestStored.marketIdentityStatus,
+      coin: newestStored.coin,
+      side: newestStored.side,
+      direction: newestStored.direction,
+      price: newestStored.price,
+      size: newestStored.size,
+      startPosition: newestStored.startPosition,
+      closedPnl: newestStored.closedPnl,
+      fee: newestStored.fee,
+      feeToken: newestStored.feeToken,
+      occurredAt: newestStored.timestamp!,
+      source: "HYPERLIQUID",
+    }]);
+    const sync = await syncTradeReviewFills({
+      masterAddress: MASTER,
+      store,
+      client: buildWindowedFillClient(universe),
+    });
+    assert.ok(sync.error);
+    assert.equal(sync.status, "STALE");
+    assert.equal((await store.readData()).fills.length, 1);
+    assert.equal((await store.readData()).fills[0]?.id, newestStored.id);
   });
 });
 
@@ -424,11 +466,7 @@ test("successful fill sync records lastSyncedAt even when no new fills arrived",
     const sync = await syncTradeReviewFills({
       masterAddress: MASTER,
       store,
-      client: {
-        getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
-        getHistoricalFills: async () => latest,
-        getHistoricalFillsByTime: async () => [],
-      },
+      client: buildWindowedFillClient(latest),
     });
     assert.equal(sync.error, null);
     assert.ok((await store.readData()).lastSyncedAt);
