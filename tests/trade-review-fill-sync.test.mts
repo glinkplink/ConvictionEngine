@@ -50,7 +50,7 @@ function buildFillClient(pages: HyperliquidHistoricalFill[][]): HyperliquidFillF
     async getHistoricalFills() {
       return pages[0] ?? [];
     },
-    async getHistoricalFillsByTime(_address, _startTime, _endTime) {
+    async getHistoricalFillsByTime() {
       const page = byTimePages[timePageIndex] ?? [];
       timePageIndex += 1;
       return page;
