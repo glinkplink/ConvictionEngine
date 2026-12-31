@@ -150,8 +150,14 @@ fill history on `GET /api/trade-review/performance` and `GET /api/trade-review`.
 A failed fill sync keeps the last stored campaigns and marks that history
 `STALE` rather than presenting it as a current complete record. `userFills`
 returns the newest 2,000 fills. `userFillsByTime` returns the oldest fills in
-range first, at most 2,000 per response; paging advances `startTime` to the last
-returned timestamp, inclusive, and dedupes fills that share that millisecond.
+range first, at most 2,000 per response, and Hyperliquid documents a retained
+window of roughly 10,000 fills per account (live windows can exceed that cap).
+Paging advances `startTime` to the last returned timestamp, inclusive, and
+dedupes fills that share that millisecond. Full import and incremental refresh
+both start from the newest `userFills` page before backfilling older retained
+rows. If paging hits the service safety cap or cannot advance past a same-
+millisecond full page without dropping interior rows, sync fails closed instead
+of upserting a truncated slice as current history.
 Paging continues from the exchange’s raw 2,000-row page size. Incremental sync
 still backfills older retained fills when only the newest page overlaps what is
 already stored. If stored fills no longer overlap the retained window, or

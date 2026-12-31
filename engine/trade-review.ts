@@ -83,7 +83,8 @@ export function reconstructCampaigns(fills: TradeReviewFill[]): TradeReviewCampa
     }
   }
   return campaigns.map((campaign) => {
-    const partial = campaign.startedBeforeCoverage || !campaign.allPositionsKnown;
+    const hasUnresolvedEvents = campaign.events.some((event) => event.kind === "UNRESOLVED");
+    const partial = campaign.startedBeforeCoverage || !campaign.allPositionsKnown || hasUnresolvedEvents;
     const realizedPnl = campaign.allPnlKnown ? campaign.realizedPnl : null;
     const fees = campaign.allFeesKnown ? campaign.fees : null;
     const reviewType: TradeReviewCampaign["reviewType"] = partial ? "PARTIAL_RECONSTRUCTED" : "RECONSTRUCTED";

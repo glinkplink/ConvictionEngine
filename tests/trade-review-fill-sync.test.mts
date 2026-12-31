@@ -131,22 +131,23 @@ test("fill paging keeps same-millisecond fills that did not fit on the previous 
 
 test("a raw full fill page continues paging even if one row fails normalization", async () => {
   const firstPage = Array.from({ length: 1999 }, (_, index) => historicalFill(`kept:${index}`, BASE + index));
-  const newer = [historicalFill("newer", BASE + 5000)];
+  const latestPage = Array.from({ length: 2000 }, (_, index) => historicalFill(`latest:${index}`, BASE + 5000 + index));
   let byTimeCalls = 0;
   const result = await fetchAccountReviewFills({
     address: ACCOUNT,
     client: {
       getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
-      getHistoricalFills: async () => newer,
-      getHistoricalFillsByTime: async () => newer,
-      getHistoricalFillPage: async () => ({ fills: newer, rawCount: newer.length }),
+      getHistoricalFills: async () => latestPage,
+      getHistoricalFillsByTime: async () => latestPage,
+      getHistoricalFillPage: async () => ({ fills: latestPage, rawCount: 2000 }),
       getHistoricalFillPageByTime: async () => {
         byTimeCalls += 1;
-        return byTimeCalls === 1 ? { fills: firstPage, rawCount: 2000 } : { fills: newer, rawCount: newer.length };
+        return byTimeCalls === 1 ? { fills: firstPage, rawCount: 2000 } : { fills: [], rawCount: 0 };
       },
     } as HyperliquidFillFetchClient,
   });
-  assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:newer`));
+  assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:latest:0`));
+  assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:kept:0`));
   assert.equal(result.coverage, "PARTIAL_AVAILABLE_WINDOW");
 });
 
@@ -189,14 +190,16 @@ test("incremental fill paging reports a full window after catching up to the new
 });
 
 test("fill paging stays partial when the page cap is reached on full pages", async () => {
-  const universe = Array.from({ length: 12_000 }, (_, index) => historicalFill(`cap:${index}`, BASE + index));
+  const universe = Array.from({ length: 50_000 }, (_, index) => historicalFill(`cap:${index}`, BASE + index));
   const result = await fetchAccountReviewFills({
     address: ACCOUNT,
     client: buildWindowedFillClient(universe),
   });
-  assert.equal(result.pagesFetched, 6);
+  assert.equal(result.pagesFetched, 16);
   assert.equal(result.coverage, "PARTIAL_AVAILABLE_WINDOW");
+  assert.equal(result.historyIncomplete, true);
   assert.ok(result.fills.length < universe.length);
+  assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:cap:49999`));
 });
 
 test("incremental overlap on a full newest page still backfills older retained fills", async () => {
@@ -218,31 +221,46 @@ test("incremental overlap on a full newest page still backfills older retained f
 });
 
 test("fill paging stays partial when more than 2000 fills share one millisecond", async () => {
-  const universe = [
-    ...Array.from({ length: 2001 }, (_, index) => historicalFill(`same:${index}`, BASE)),
-    historicalFill("later", BASE + 10),
-  ];
+  const universe = Array.from({ length: 4001 }, (_, index) => historicalFill(`same:${index}`, BASE));
   const result = await fetchAccountReviewFills({
     address: ACCOUNT,
     client: buildWindowedFillClient(universe),
   });
   assert.equal(result.coverage, "PARTIAL_AVAILABLE_WINDOW");
-  assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:later`));
+  assert.equal(result.historyIncomplete, true);
   assert.ok(result.fills.length < universe.length);
 });
 
-test("import history response includes partial fill sync coverage", async () => {
+test("import history fails closed when the retained window exceeds the page budget", async () => {
   await withDatabase("import-fill-sync", async (store) => {
-    const universe = Array.from({ length: 12_000 }, (_, index) => historicalFill(`import:${index}`, BASE + index));
+    const universe = Array.from({ length: 50_000 }, (_, index) => historicalFill(`import:${index}`, BASE + index));
     const fillClient = buildWindowedFillClient(universe);
     const imported = await syncTradeReviewHistory({
       masterAddress: MASTER,
       store,
       client: { ...fillClient, getCandles: async () => [] } as never,
     });
-    assert.equal(imported.fillSync.status, "LIVE");
-    assert.equal(imported.fillSync.coverage, "PARTIAL_AVAILABLE_WINDOW");
-    assert.ok(imported.fillSync.importedFillCount < universe.length);
+    assert.equal(imported.fillSync.status, "STALE");
+    assert.ok(imported.fillSync.error?.includes("page budget"));
+    assert.equal((await store.readData()).fills.length, 0);
+  });
+});
+
+test("first fill sync on an empty store includes the newest retained page", async () => {
+  await withDatabase("empty-store-newest", async (store) => {
+    const universe = Array.from({ length: 12_000 }, (_, index) => historicalFill(`bootstrap:${index}`, BASE + index));
+    const sync = await syncTradeReviewFills({
+      masterAddress: MASTER,
+      store,
+      client: buildWindowedFillClient(universe),
+    });
+    assert.equal(sync.error, null);
+    assert.equal(sync.status, "LIVE");
+    assert.equal(sync.coverage, "FULL_AVAILABLE_WINDOW");
+    const stored = (await store.readData()).fills;
+    assert.equal(stored.length, 12_000);
+    assert.ok(stored.some((fill) => fill.id === `${ACCOUNT}:bootstrap:11999`));
+    assert.ok(stored.some((fill) => fill.id === `${ACCOUNT}:bootstrap:0`));
   });
 });
 
@@ -419,7 +437,7 @@ test("import history refuses to splice a retained-window gap", async () => {
 
 test("incremental fill sync refuses a disconnected newest and oldest union", async () => {
   await withDatabase("disconnected-union", async (store) => {
-    const universe = Array.from({ length: 14_000 }, (_, index) => historicalFill(`span:${index}`, BASE + index));
+    const universe = Array.from({ length: 50_000 }, (_, index) => historicalFill(`span:${index}`, BASE + index));
     const newestStored = newestFills(universe)[0];
     await store.upsertFills([{
       id: newestStored.id,
@@ -445,9 +463,43 @@ test("incremental fill sync refuses a disconnected newest and oldest union", asy
     });
     assert.ok(sync.error);
     assert.equal(sync.status, "STALE");
+    assert.ok(sync.error.includes("page budget"));
     assert.equal((await store.readData()).fills.length, 1);
     assert.equal((await store.readData()).fills[0]?.id, newestStored.id);
   });
+});
+
+test("campaigns with unresolved fill events stay out of performance totals", async () => {
+  const complete = [
+    reviewFill("entry", new Date(BASE).toISOString(), 0, 0, "BUY"),
+    reviewFill("exit", new Date(BASE + 10).toISOString(), 10, 1, "SELL"),
+  ];
+  const holed = [
+    reviewFill("holed-entry", new Date(BASE + 20_000).toISOString(), 0, 0, "BUY"),
+    { ...reviewFill("holed-gap", new Date(BASE + 20_005).toISOString(), 0, 1, "SELL"), size: null as never },
+  ];
+  const campaigns = reconstructCampaigns([...complete, ...holed]);
+  const holedCampaign = campaigns.find((campaign) => campaign.fillIds.includes(`${ACCOUNT}:holed-entry`) && campaign.events.some((event) => event.kind === "UNRESOLVED"));
+  assert.equal(holedCampaign?.dataCompleteness, "PARTIAL_REVIEW");
+  const performance = calculateClosedCampaignPerformance(campaigns);
+  assert.equal(performance.sampleSize, 1);
+  assert.equal(performance.netRealized, 10);
+  assert.equal(performance.excludedIncomplete, 1);
+});
+
+test("fills without a timestamp are excluded from fill paging ingest", async () => {
+  const valid = historicalFill("valid", BASE);
+  const result = await fetchAccountReviewFills({
+    address: ACCOUNT,
+    client: {
+      getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
+      getHistoricalFills: async () => [valid, { ...valid, id: `${ACCOUNT}:bad`, timestamp: null }],
+      getHistoricalFillsByTime: async () => [],
+    } as HyperliquidFillFetchClient,
+  });
+  assert.equal(result.fills.length, 1);
+  assert.equal(result.coverage, "PARTIAL_AVAILABLE_WINDOW");
+  assert.equal(result.historyIncomplete, false);
 });
 
 test("successful fill sync records lastSyncedAt even when no new fills arrived", async () => {
