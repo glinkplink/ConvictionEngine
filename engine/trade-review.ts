@@ -44,6 +44,7 @@ export function reconstructCampaigns(fills: TradeReviewFill[]): TradeReviewCampa
   const ordered = fills.filter((fill) => fill.marketId && fill.marketIdentityStatus === "RESOLVED" && fill.occurredAt)
     .slice().sort((a, b) => `${a.occurredAt}:${a.id}`.localeCompare(`${b.occurredAt}:${b.id}`));
   const active = new Map<string, MutableCampaign>(); const campaigns: MutableCampaign[] = [];
+  const expectedAfter = new Map<string, number>();
   const begin = (fill: TradeReviewFill, side: ReviewSide, openedAt: string, preCoverage: boolean): MutableCampaign => {
     const item: MutableCampaign = {
       id: campaignId(fill.accountAddress, fill.marketId!, side, openedAt), accountAddress: fill.accountAddress,
@@ -65,25 +66,36 @@ export function reconstructCampaigns(fills: TradeReviewFill[]): TradeReviewCampa
     const after = before !== null && delta !== null ? before + delta : null;
     const beforeSide = before === null ? null : directionFor(before); const afterSide = after === null ? null : directionFor(after);
     const kind = eventKind(before, after); const timestamp = fill.occurredAt!;
+    const marketKey = `${fill.accountAddress}:${fill.marketId}`;
+    const expected = expectedAfter.get(marketKey);
+    const discontinuous = expected !== undefined && before !== null && Math.abs(before - expected) > 1e-9;
+    const touched: MutableCampaign[] = [];
     if (beforeSide) {
       const key = `${fill.accountAddress}:${fill.marketId}:${beforeSide}`;
       const campaign = active.get(key) ?? begin(fill, beforeSide, timestamp, true);
       append(campaign, fill, kind, before, after);
+      touched.push(campaign);
       if (!afterSide || afterSide !== beforeSide) { campaign.closedAt = timestamp; active.delete(key); }
     }
     if (afterSide && (!beforeSide || afterSide !== beforeSide)) {
       const key = `${fill.accountAddress}:${fill.marketId}:${afterSide}`;
       const campaign = active.get(key) ?? begin(fill, afterSide, timestamp, false);
       append(campaign, fill, "ENTRY", beforeSide ? 0 : before, after);
+      touched.push(campaign);
     }
     if ((before === null || after === null) && (beforeSide ?? afterSide)) {
       const side = (beforeSide ?? afterSide)!; const key = `${fill.accountAddress}:${fill.marketId}:${side}`;
       const campaign = active.get(key) ?? begin(fill, side, timestamp, true);
       append(campaign, fill, "UNRESOLVED", before, after);
+      touched.push(campaign);
     }
+    if (discontinuous) for (const campaign of touched) campaign.allPositionsKnown = false;
+    if (after !== null) expectedAfter.set(marketKey, after);
+    else expectedAfter.delete(marketKey);
   }
   return campaigns.map((campaign) => {
-    const partial = campaign.startedBeforeCoverage || !campaign.allPositionsKnown;
+    const hasUnresolvedEvents = campaign.events.some((event) => event.kind === "UNRESOLVED");
+    const partial = campaign.startedBeforeCoverage || !campaign.allPositionsKnown || hasUnresolvedEvents;
     const realizedPnl = campaign.allPnlKnown ? campaign.realizedPnl : null;
     const fees = campaign.allFeesKnown ? campaign.fees : null;
     const reviewType: TradeReviewCampaign["reviewType"] = partial ? "PARTIAL_RECONSTRUCTED" : "RECONSTRUCTED";

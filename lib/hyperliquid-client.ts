@@ -550,11 +550,18 @@ export class HyperliquidClient {
 
   /** At most the exchange's most recent 2,000 fills; suitable for a first page only. */
   async getHistoricalFills(address: string): Promise<HyperliquidHistoricalFill[]> {
+    return (await this.getHistoricalFillPage(address)).fills;
+  }
+
+  async getHistoricalFillPage(address: string): Promise<{ fills: HyperliquidHistoricalFill[]; rawCount: number }> {
     const normalizedAddress = normalizeHyperliquidAddress(address);
     const raw = asArray(await this.info({ type: "userFills", user: normalizedAddress, aggregateByTime: true }), "historical fills");
-    return raw.flatMap((fill) => {
-      try { const normalized = normalizeHistoricalFill(fill, normalizedAddress); return normalized ? [normalized] : []; } catch { return []; }
-    });
+    return {
+      rawCount: raw.length,
+      fills: raw.flatMap((fill) => {
+        try { const normalized = normalizeHistoricalFill(fill, normalizedAddress); return normalized ? [normalized] : []; } catch { return []; }
+      }),
+    };
   }
 
   /**
@@ -563,11 +570,18 @@ export class HyperliquidClient {
    * and stop rather than claim an account's all-time history.
    */
   async getHistoricalFillsByTime(address: string, startTime: number, endTime: number): Promise<HyperliquidHistoricalFill[]> {
+    return (await this.getHistoricalFillPageByTime(address, startTime, endTime)).fills;
+  }
+
+  async getHistoricalFillPageByTime(address: string, startTime: number, endTime: number): Promise<{ fills: HyperliquidHistoricalFill[]; rawCount: number }> {
     const normalizedAddress = normalizeHyperliquidAddress(address);
     const raw = asArray(await this.info({ type: "userFillsByTime", user: normalizedAddress, startTime, endTime, aggregateByTime: true }), "historical fills by time");
-    return raw.flatMap((fill) => {
-      try { const normalized = normalizeHistoricalFill(fill, normalizedAddress); return normalized ? [normalized] : []; } catch { return []; }
-    });
+    return {
+      rawCount: raw.length,
+      fills: raw.flatMap((fill) => {
+        try { const normalized = normalizeHistoricalFill(fill, normalizedAddress); return normalized ? [normalized] : []; } catch { return []; }
+      }),
+    };
   }
 
   async getPortfolioHistory(address: string): Promise<HyperliquidHistory> {

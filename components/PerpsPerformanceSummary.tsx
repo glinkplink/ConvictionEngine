@@ -7,6 +7,9 @@ import type { PerpPerformanceSummary } from "@/engine/perp-performance";
 type PerformancePayload = {
   performance: PerpPerformanceSummary;
   lastSyncedAt: string | null;
+  fillSyncStatus?: "LIVE" | "STALE" | "SKIPPED";
+  fillSyncError?: string | null;
+  fillCoverage?: "FULL_AVAILABLE_WINDOW" | "PARTIAL_AVAILABLE_WINDOW" | null;
   error?: string;
 };
 
@@ -26,7 +29,7 @@ function multiple(value: number | null): string {
 }
 
 function date(value: string | null): string {
-  if (!value) return "Not imported";
+  if (!value) return "Not synced yet";
   return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/New_York" }).format(new Date(value));
 }
 
@@ -51,7 +54,7 @@ export function PerpsPerformanceSummary({
   onOpenTradeReview: () => void;
 }) {
   const [payload, setPayload] = useState<PerformancePayload | null>(null);
-  const [historyState, setHistoryState] = useState<"LOADING" | "READY" | "ERROR">("LOADING");
+  const [historyState, setHistoryState] = useState<"LOADING" | "READY" | "STALE" | "ERROR">("LOADING");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -61,15 +64,16 @@ export function PerpsPerformanceSummary({
         const result = await response.json() as PerformancePayload;
         if (!response.ok) throw new Error(result.error ?? "Performance history unavailable.");
         setPayload(result);
-        setHistoryState("READY");
+        setHistoryState(result.fillSyncStatus === "STALE" ? "STALE" : "READY");
       } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") return;
+        setPayload(null);
         setHistoryState("ERROR");
       }
     };
     void load();
     return () => controller.abort();
-  }, []);
+  }, [snapshot.refreshedAt]);
 
   const performance = payload?.performance ?? null;
   const accountValue = snapshot.overview.accountValue;
@@ -81,13 +85,20 @@ export function PerpsPerformanceSummary({
   const histories = useMemo(() => Object.values(snapshot.histories), [snapshot.histories]);
   const dayPnl = sumKnown(histories.map((history) => history.perpDayPnl));
   const monthPnl = sumKnown(histories.map((history) => history.perpMonthPnl));
-  const performancePill = historyState === "LOADING" ? "Loading history" : historyState === "ERROR" ? "History unavailable" : performance?.sampleSize ? performance.sampleSize + " complete" : "No complete history";
-  const performancePillTone = historyState === "ERROR" ? "pill-red" : performance?.sampleSize ? "pill-cyan" : "pill-slate";
-  const coverageNote = performance?.sampleSize
-    ? "Complete closed campaigns in imported fill history; net of recorded fees. Scratches are excluded from win rate."
-    : historyState === "ERROR"
-      ? "Trade history could not be loaded. Live account facts remain available."
-      : "Import public fill history in Trade Review to calculate performance.";
+  const syncedComplete = payload?.fillSyncStatus === "LIVE" && payload?.fillCoverage !== "PARTIAL_AVAILABLE_WINDOW";
+  const performancePill = historyState === "LOADING" ? "Loading history" : historyState === "ERROR" ? "History unavailable" : historyState === "STALE" ? "History stale" : payload?.fillCoverage === "PARTIAL_AVAILABLE_WINDOW" ? "Partial fill window" : syncedComplete && performance?.sampleSize ? performance.sampleSize + " complete" : performance?.sampleSize ? performance.sampleSize + " stored" : "No complete history";
+  const performancePillTone = historyState === "ERROR" || historyState === "STALE" ? "pill-red" : payload?.fillCoverage === "PARTIAL_AVAILABLE_WINDOW" ? "pill-amber" : syncedComplete && performance?.sampleSize ? "pill-cyan" : "pill-slate";
+  const coverageNote = historyState === "STALE"
+    ? "Fill sync failed. Showing the last stored closed-campaign record, which may be stale. Live account facts remain available."
+    : payload?.fillCoverage === "PARTIAL_AVAILABLE_WINDOW"
+      ? "Closed campaigns from a partial Hyperliquid fill window; net of recorded fees. Scratches are excluded from win rate."
+      : syncedComplete && performance?.sampleSize
+        ? "Complete closed campaigns from synced Hyperliquid fills; net of recorded fees. Scratches are excluded from win rate."
+        : performance?.sampleSize
+          ? "Closed campaigns from stored Hyperliquid fills; net of recorded fees. Scratches are excluded from win rate."
+          : historyState === "ERROR"
+            ? "Trade history could not be loaded. Live account facts remain available."
+            : "Configure Hyperliquid and sync fills to calculate closed-campaign performance.";
 
   return <section className="perps-overview" aria-label="Perps account and performance overview">
     <div className="perps-overview-header">
@@ -118,7 +129,7 @@ export function PerpsPerformanceSummary({
       </article>
 
       <article className="perps-overview-card perps-performance-card">
-        <div className="perps-card-header"><div><span className="eyebrow">CLOSED-CAMPAIGN PERFORMANCE</span><h3>Imported trading record</h3></div><span className={"pill " + performancePillTone}>{performancePill}</span></div>
+        <div className="perps-card-header"><div><span className="eyebrow">CLOSED-CAMPAIGN PERFORMANCE</span><h3>Closed trading record</h3></div><span className={"pill " + performancePillTone}>{performancePill}</span></div>
         <div className="perps-performance-lead">
           <div><span>Win rate</span><strong>{percent(performance?.winRate === null || performance?.winRate === undefined ? null : performance.winRate * 100)}</strong><small>Wins divided by decisive campaigns</small></div>
           <div><span>Record</span><strong>{performance ? performance.wins + "W · " + performance.losses + "L" : "—"}</strong><small>{performance?.scratches ?? 0} scratches{performance?.excludedIncomplete ? " · " + performance.excludedIncomplete + " incomplete excluded" : ""}</small></div>
@@ -130,7 +141,7 @@ export function PerpsPerformanceSummary({
           <div><dt>Payoff ratio</dt><dd>{multiple(performance?.payoffRatio ?? null)}</dd></div>
         </dl>
         <p className="perps-performance-note">{coverageNote}</p>
-        <div className="perps-performance-footer"><small>Last history import: {date(payload?.lastSyncedAt ?? null)}</small><button type="button" className="text-button" onClick={onOpenTradeReview}>Open Trade Review →</button></div>
+        <div className="perps-performance-footer"><small>Fills updated: {date(payload?.lastSyncedAt ?? null)}</small><button type="button" className="text-button" onClick={onOpenTradeReview}>Open Trade Review →</button></div>
       </article>
     </div>
   </section>;
