@@ -13,64 +13,41 @@ function expectedExitSide(position: HyperliquidOrderPositionContext): Hyperliqui
   return position.side === "LONG" ? "SELL" : "BUY";
 }
 
-function expectedEntrySide(position: HyperliquidOrderPositionContext): HyperliquidOrder["side"] {
-  return position.side === "LONG" ? "BUY" : "SELL";
-}
-
 function orderPrice(order: HyperliquidOrder): number | null {
-  if (validNumber(order.triggerPrice) && order.triggerPrice > 0) return order.triggerPrice;
-  if (validNumber(order.limitPrice) && order.limitPrice > 0) return order.limitPrice;
-  return null;
+  const price = order.isTrigger ? order.triggerPrice : order.limitPrice;
+  return validNumber(price) && price > 0 ? price : null;
 }
 
 export function formatOrderChipPrice(order: HyperliquidOrder): number | null {
   return orderPrice(order);
 }
 
-function explicitOrderType(order: HyperliquidOrder): string {
-  return `${order.orderType ?? ""} ${order.triggerCondition ?? ""}`.toLowerCase();
+export function isWholePositionOrder(order: HyperliquidOrder): boolean {
+  return order.isPositionTpsl || order.size === 0;
 }
 
-function onProfitSide(position: HyperliquidOrderPositionContext, price: number): boolean {
-  if (!validNumber(position.entryPrice)) return false;
-  return position.side === "LONG" ? price > position.entryPrice : price < position.entryPrice;
+export function takeProfitExecutionType(order: HyperliquidOrder): "MAKER" | "TAKER" {
+  return order.isTrigger && (order.orderType ?? "").includes("Market") ? "TAKER" : "MAKER";
 }
 
-/**
- * Classifies open orders in the context of a live position. Hyperliquid's raw
- * payload often labels reduce-only take profits as REDUCE_ONLY or POSITION_TPSL
- * without an explicit take-profit order type string.
- */
+/** Classify only eligible closing orders using the live mark and execution price. */
 export function classifyOrderForPosition(
   order: HyperliquidOrder,
   position: HyperliquidOrderPositionContext,
 ): HyperliquidOrderKind {
-  if (order.kind === "TAKE_PROFIT" || order.kind === "STOP_LOSS") return order.kind;
-  if (order.marketId !== position.marketId) return order.kind;
-
-  const explicitType = explicitOrderType(order);
-  if (explicitType.includes("take profit")) return "TAKE_PROFIT";
-  if (explicitType.includes("stop loss") || explicitType.includes("stop market")) return "STOP_LOSS";
-
-  if (!order.reduceOnly) {
-    if (order.side === expectedEntrySide(position) && (order.kind === "LIMIT" || !order.isTrigger)) {
-      return order.kind;
-    }
-    return order.kind;
-  }
-
-  if (order.side !== expectedExitSide(position)) return order.kind;
-
+  const fallback: HyperliquidOrderKind = order.isTrigger ? "TRIGGER" : order.reduceOnly ? "REDUCE_ONLY" : "LIMIT";
+  if (order.marketId !== position.marketId || order.side !== expectedExitSide(position)
+    || (!order.reduceOnly && !order.isPositionTpsl)) return fallback;
   const price = orderPrice(order);
-  if (!validNumber(price) || price <= 0) return order.kind;
-
-  if (onProfitSide(position, price)) return "TAKE_PROFIT";
-
-  if (order.isTrigger || order.isPositionTpsl || order.kind === "POSITION_TPSL" || order.kind === "TRIGGER") {
-    return "STOP_LOSS";
-  }
-
-  return order.kind;
+  const type = (order.orderType ?? "").toLowerCase();
+  if (order.isTrigger && type.includes("take profit")) return "TAKE_PROFIT";
+  if (order.isTrigger && type.includes("stop")) return "STOP_LOSS";
+  if (!validNumber(price) || !validNumber(position.markPrice)) return fallback;
+  const profitSide = position.side === "LONG" ? price > position.markPrice : price < position.markPrice;
+  const protectiveSide = position.side === "LONG" ? price < position.markPrice : price > position.markPrice;
+  if (!order.isTrigger && order.reduceOnly && type === "limit" && profitSide) return "TAKE_PROFIT";
+  if (order.isTrigger && protectiveSide) return "STOP_LOSS";
+  return fallback;
 }
 
 export function classifyOrdersForPosition(
@@ -85,7 +62,7 @@ export function takeProfitOrders(position: HyperliquidPosition): HyperliquidOrde
     .map((order) => ({ ...order, kind: classifyOrderForPosition(order, position) }))
     .filter((order) =>
       order.kind === "TAKE_PROFIT"
-      && order.reduceOnly
+      && (order.reduceOnly || order.isPositionTpsl)
       && order.side === expectedExitSide(position)
       && order.marketId === position.marketId,
     );
@@ -93,9 +70,10 @@ export function takeProfitOrders(position: HyperliquidPosition): HyperliquidOrde
 
 export function sortTakeProfitOrders(position: HyperliquidPosition, orders: HyperliquidOrder[]): HyperliquidOrder[] {
   const priceOf = (order: HyperliquidOrder) => orderPrice(order) ?? 0;
-  return [...orders].sort((left, right) =>
-    position.side === "LONG" ? priceOf(left) - priceOf(right) : priceOf(right) - priceOf(left),
-  );
+  return [...orders].sort((left, right) => {
+    if (validNumber(position.markPrice)) return Math.abs(priceOf(left) - position.markPrice) - Math.abs(priceOf(right) - position.markPrice);
+    return position.side === "LONG" ? priceOf(left) - priceOf(right) : priceOf(right) - priceOf(left);
+  });
 }
 
 export function takeProfitSharePct(order: HyperliquidOrder, positionSize: number): number | null {
@@ -113,7 +91,7 @@ export function takeProfitCoverage(position: HyperliquidPosition, orders: Hyperl
   if (!(position.size > 0)) return { totalQuantity: 0, coveragePct: null, exceedsPosition: false };
   const totalQuantity = orders.reduce((total, order) => {
     const qty = order.size;
-    return total + (validNumber(qty) && qty > 0 ? qty : 0);
+    return total + (isWholePositionOrder(order) ? Math.max(0, position.size - total) : validNumber(qty) && qty > 0 ? qty : 0);
   }, 0);
   const coveragePct = (totalQuantity / position.size) * 100;
   const tolerance = Math.max(1e-9, position.size * 1e-8);

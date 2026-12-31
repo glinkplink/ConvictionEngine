@@ -198,7 +198,7 @@ function stopNodesFromSteps(steps: PerpStopPathDisplayStep[]): SkeletalNode[] {
 
 function tpNodesFromSteps(steps: PerpTpPathDisplayStep[]): SkeletalNode[] {
   return steps.map((step) => ({
-    label: step.label,
+    label: `${step.label} · ${step.executionType}`,
     campaignPnl: step.campaignPnl,
     price: step.price,
     sharePct: step.soldPct,

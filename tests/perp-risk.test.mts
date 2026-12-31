@@ -200,11 +200,10 @@ test("adverse-path simulation continues past zero exposure when deeper resting e
     ],
   }), 1_000);
 
-  assert.deepEqual(risk.stopLegs.map((leg) => [leg.orderId, leg.quantity]), [["close-position", 10], ["reopen-stop", 5]]);
-  assert.equal(risk.expectedStopPnl, -75);
-  assert.equal(risk.netPnlAtStops, -75);
-  assert.equal(risk.coveragePct, 100);
-  assert.equal(risk.givebackFromMark, -175);
+  assert.deepEqual(risk.stopLegs.map((leg) => [leg.orderId, leg.quantity]), [["close-position", 10]]);
+  assert.equal(risk.expectedStopPnl, -50);
+  assert.equal(risk.outcome, "UNAVAILABLE");
+  assert.equal(risk.givebackFromMark, null);
 });
 
 test("deeper bid and stop worsen campaign worst case versus close-position alone", () => {
@@ -222,9 +221,8 @@ test("deeper bid and stop worsen campaign worst case versus close-position alone
 
   assert.equal(withoutDeeperStop.outcome, "UNAVAILABLE");
   assert.equal(withoutDeeperStop.currentAndOrdersWorstCasePnl, null);
-  assert.equal(withDeeperStop.outcome, "DOWNSIDE");
-  assert.equal(withDeeperStop.currentAndOrdersWorstCasePnl, -75);
-  assert.ok(withDeeperStop.netPnlAtStops! < withoutDeeperStop.netPnlAtStops!);
+  assert.equal(withDeeperStop.outcome, "UNAVAILABLE");
+  assert.equal(withDeeperStop.currentAndOrdersWorstCasePnl, null);
 });
 
 test("deeper resting bid without remaining valid stop fails closed on terminal profit locked", () => {
@@ -296,10 +294,9 @@ test("LIT-like adverse path walks partials, resting bid, close-position, then de
     ["partial-1", 20],
     ["partial-2", 20],
     ["close-position", 49],
-    ["deeper-stop", 20],
   ]);
-  assert.ok(withDeeper.netPnlAtStops! < withoutDeeper.netPnlAtStops!);
-  assert.equal(withDeeper.currentAndOrdersWorstCasePnl, withDeeper.expectedStopPnl);
+  assert.equal(withDeeper.outcome, "UNAVAILABLE");
+  assert.equal(withDeeper.currentAndOrdersWorstCasePnl, null);
   assert.equal(withoutDeeper.coveragePct, 100);
 });
 
@@ -1531,4 +1528,37 @@ test("Perps open positions use a four-tier card layout and keep separated risk l
   assert.match(css, /\.perp-risk-assertive/);
   assert.match(css, /\.perp-risk-extreme/);
   assert.doesNotMatch(css, /\.hyperliquid-positions\{min-width:1880px\}/);
+});
+
+test("maker limits and native trigger TPs use a capped favorable waterfall", () => {
+  const maker = (id: string, price: number, size: number) => ({ ...entry(id, price, size, "SELL"), kind: "REDUCE_ONLY" as const, reduceOnly: true });
+  const item = position({ size: 10, orders: [maker("far", 130, 8), takeProfit("market", 125, 3), maker("near", 120, 4)] });
+  const path = buildTpPathDisplay(item);
+  assert.deepEqual(path.summary.steps.map((step) => [step.orderId, step.effectiveFillQuantity, step.executionType]), [["near", 4, "MAKER"], ["market", 3, "TAKER"], ["far", 3, "MAKER"]]);
+  assert.equal(path.runnerPct, 0);
+  assert.equal(path.summary.steps[2].estimatedRealizedPnlIfFilled, 90);
+});
+
+test("partial stop then zero-size invalidation closes only the remainder", () => {
+  const item = position({ size: 10, orders: [stop("floor", 90, 0), stop("partial", 105, 4)] });
+  const risk = calculatePerpPositionRisk(item, 1000);
+  assert.deepEqual(risk.stopLegs.map((leg) => [leg.orderId, leg.quantity]), [["partial", 4], ["floor", 6]]);
+  assert.equal(risk.expectedStopPnl, -40);
+  assert.equal(risk.netPnlAtStops, -40);
+  assert.equal(risk.givebackFromMark, -140);
+  assert.deepEqual(buildStopProtectionPathDisplay(item, risk).steps.map((step) => step.label), ["SL1", "FLOOR"]);
+});
+
+test("stacked stops never close more than current size and preceding filled adds", () => {
+  const item = position({ size: 10, orders: [stop("partial", 105, 7), entry("add", 100, 3), stop("partial2", 95, 50), stop("floor", 90, 0)] });
+  const risk = calculatePerpPositionRisk(item, 1000);
+  assert.deepEqual(risk.stopLegs.map((leg) => leg.quantity), [7, 6]);
+  assert.equal(risk.stopLegs.reduce((sum, leg) => sum + leg.quantity, 0), 13);
+});
+
+test("whole-position TP consumes remaining size even when its reported quantity is zero", () => {
+  const item = position({ size: 10, orders: [takeProfit("partial", 120, 4), { ...takeProfit("whole", 130, 0), isPositionTpsl: true }] });
+  const path = buildTpPathDisplay(item);
+  assert.deepEqual(path.summary.steps.map((step) => step.effectiveFillQuantity), [4, 6]);
+  assert.equal(path.runnerPct, 0);
 });

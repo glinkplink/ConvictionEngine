@@ -25,7 +25,7 @@ function tp(id: string, price: number, size: number) {
 function position(overrides: Partial<HyperliquidPosition> = {}): HyperliquidPosition {
   const item: HyperliquidPosition = {
     id: "ETH:master", accountId: "master", accountAddress: "0x1", accountName: null, dex: "", marketId: "ETH", coin: "ETH", displaySymbol: "ETH",
-    side: "LONG", size: 1, entryPrice: 2400, markPrice: 2558, positionValue: 2558, unrealizedPnl: 158, returnOnEquity: 0.1, leverage: 5,
+    side: "LONG", size: 1, entryPrice: 2400, markPrice: 2557, positionValue: 2558, unrealizedPnl: 158, returnOnEquity: 0.1, leverage: 5,
     marginMode: "cross", marginUsed: 500, liquidationPrice: 2000, fundingSinceOpen: null, fundingAllTime: null, funding: null, openInterest: null,
     previousDayPrice: null, dayNotionalVolume: null, distanceToLiquidationPct: null, notionalToAccountValuePct: null, unrealizedPnlToAccountValuePct: null,
     orders: [], recentFills: [],
@@ -110,11 +110,11 @@ test("projected campaign floor stays unavailable while a residual position has n
   assert.equal(path.steps[0].projectedCampaignFloorAfterFill, null);
 });
 
-test("position TP/SL metadata does not replace an active TP's actual order quantity", () => {
+test("position TP/SL consumes the remaining position", () => {
   const positionTakeProfit = { ...tp("tp-position", 2558, 0.25), isPositionTpsl: true };
   const path = buildTakeProfitPathAnalysis(position({ orders: [stop("core", 2300, 1, true), positionTakeProfit] }));
   assert.equal(path.steps[0].quantity, 0.25);
-  assert.equal(path.steps[0].percentOfOpenPosition, 25);
-  assert.equal(path.steps[0].residualPositionQuantityAfter, 0.75);
-  assert.equal(path.totalCoveragePct, 25);
+  assert.equal(path.steps[0].percentOfOpenPosition, 100);
+  assert.equal(path.steps[0].residualPositionQuantityAfter, 0);
+  assert.equal(path.totalCoveragePct, 100);
 });

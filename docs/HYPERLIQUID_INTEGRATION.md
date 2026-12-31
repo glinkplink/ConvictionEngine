@@ -79,13 +79,13 @@ volume, and fact-derived risk display metrics.
 
 Open order normalization preserves Hyperliquid's explicit `isTrigger`,
 `triggerCondition`, `isPositionTpsl`, order type, side, market, reduce-only flag,
-price, and quantity. Position-aware classification first honors an explicit TP
-or SL kind/type. A matching reduce-only exit on the profit side of entry may be
-classified as a take profit because Hyperliquid can label those orders only as
-reduce-only or position-TP/SL. A stop is never inferred from price direction
-alone: it still requires a trigger/position-TP/SL shape after market and exit
-side match. Orders that cannot be classified safely retain their normalized
-kind. Fill association fails closed when a non-namespaced symbol is ambiguous
+price, and quantity. Only matching closing-side reduce-only or position TP/SL
+orders are eligible for exit classification. Native TP and stop triggers retain
+their types; a reduce-only limit on the favorable side of the current mark is a
+maker TP, while an otherwise untyped trigger on the protective side is a stop.
+Trigger orders use trigger price; other orders use limit price. A zero-size or
+position TP/SL order closes the remaining exposure in the relevant waterfall.
+Fill association fails closed when a non-namespaced symbol is ambiguous
 across DEXes.
 
 The HTTP integration supplies account and market facts only; it is not a
@@ -106,6 +106,10 @@ snapshot without sending orders:
 - projected realized P/L and campaign floor after a TP fill are explicitly
   hypothetical scenarios.
 
+Stops consume exposure in adverse-price order, including pending adds encountered
+before each stop. A whole-position invalidation consumes the remaining exposure;
+subsequent stop orders are not modeled. A deeper pending add can reopen exposure,
+leaving the terminal outcome unavailable. Stop-limit execution is not guaranteed.
 Pending take profits do not alter the live campaign floor until a fill occurs.
 If TP quantities exceed the current open position, the UI exposes a data-quality
 warning rather than treating the overlapping or stale quantities as executable
