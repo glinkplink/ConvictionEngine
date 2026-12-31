@@ -188,3 +188,282 @@ export const tradeReviewEventLinks = sqliteTable("trade_review_event_links", {
   recommendationId: text("recommendation_id").notNull(),
   linkedAt: text("linked_at").notNull(),
 });
+
+export const lab1000xScopes = sqliteTable("lab1000x_scopes", {
+  id: text("id").primaryKey(),
+  mode: text("mode").notNull(),
+  network: text("network").notNull(),
+  accountAddress: text("account_address"),
+  policyId: text("policy_id").notNull(),
+  policyDigest: text("policy_digest").notNull(),
+  configDigest: text("config_digest").notNull(),
+  adoptionStatus: text("adoption_status").notNull(),
+  revision: integer("revision").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const lab1000xAccountState = sqliteTable("lab1000x_account_state", {
+  scopeId: text("scope_id").primaryKey(),
+  highWaterNav: real("high_water_nav"),
+  lockedMilestone: real("locked_milestone"),
+  dayLatchDay: text("day_latch_day"),
+  dayLatchFraction: real("day_latch_fraction"),
+  dayLatchDollarCeiling: real("day_latch_dollar_ceiling"),
+  weekId: text("week_id"),
+  weekOpenTradingEquity: real("week_open_trading_equity"),
+  weeklyLockUntil: text("weekly_lock_until"),
+  weeklyBreachWeek: text("weekly_breach_week"),
+  protectionAckMilestone: real("protection_ack_milestone"),
+  humanRecovery: integer("human_recovery").notNull(),
+  paperTradingEquity: real("paper_trading_equity").notNull(),
+  revision: integer("revision").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const lab1000xSnapshots = sqliteTable("lab1000x_snapshots", {
+  id: text("id").primaryKey(),
+  scopeId: text("scope_id").notNull(),
+  network: text("network").notNull(),
+  marketId: text("market_id").notNull(),
+  dex: text("dex").notNull(),
+  coin: text("coin").notNull(),
+  displaySymbol: text("display_symbol").notNull(),
+  asOf: text("as_of"),
+  accountAsOf: text("account_as_of"),
+  payloadJson: text("payload_json").notNull(),
+  coverageJson: text("coverage_json").notNull(),
+  digest: text("digest").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+export const lab1000xCampaigns = sqliteTable("lab1000x_campaigns", {
+  id: text("id").primaryKey(),
+  scopeId: text("scope_id").notNull(),
+  state: text("state").notNull(),
+  symbol: text("symbol").notNull(),
+  marketId: text("market_id").notNull(),
+  dex: text("dex").notNull(),
+  coin: text("coin").notNull(),
+  displaySymbol: text("display_symbol").notNull(),
+  side: text("side").notNull(),
+  setup: text("setup").notNull(),
+  thesisId: text("thesis_id").notNull(),
+  thesis: text("thesis").notNull(),
+  theme: text("theme").notNull(),
+  provider: text("provider"),
+  revision: integer("revision").notNull(),
+  createdAt: text("created_at").notNull(),
+  armedAt: text("armed_at"),
+  closedAt: text("closed_at"),
+  planId: text("plan_id"),
+  authorizedR0: real("authorized_r0"),
+  stopPrice: real("stop_price"),
+  quantity: real("quantity"),
+  exitReason: text("exit_reason"),
+  signalCandleMs: integer("signal_candle_ms"),
+  actualNetPnl: real("actual_net_pnl"),
+  appliedNetPnl: real("applied_net_pnl"),
+  reserved: integer("reserved").notNull(),
+  paper: integer("paper").notNull(),
+  operatorReportedStop: real("operator_reported_stop"),
+});
+
+export const lab1000xPlans = sqliteTable("lab1000x_plans", {
+  id: text("id").primaryKey(),
+  campaignId: text("campaign_id").notNull(),
+  scopeId: text("scope_id").notNull(),
+  revision: integer("revision").notNull(),
+  proposalJson: text("proposal_json").notNull(),
+  proposalHash: text("proposal_hash").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+export const lab1000xChecks = sqliteTable("lab1000x_checks", {
+  id: text("id").primaryKey(),
+  planId: text("plan_id").notNull(),
+  campaignId: text("campaign_id").notNull(),
+  scopeId: text("scope_id").notNull(),
+  snapshotId: text("snapshot_id").notNull(),
+  planRevision: integer("plan_revision").notNull(),
+  assessmentJson: text("assessment_json").notNull(),
+  ticketPreviewJson: text("ticket_preview_json").notNull(),
+  ticketDigest: text("ticket_digest").notNull(),
+  policyDigest: text("policy_digest").notNull(),
+  configDigest: text("config_digest").notNull(),
+  snapshotDigest: text("snapshot_digest").notNull(),
+  allowed: integer("allowed").notNull(),
+  persistedAccount: integer("persisted_account").notNull(),
+  valid: integer("valid").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+export const lab1000xArmReceipts = sqliteTable("lab1000x_arm_receipts", {
+  id: text("id").primaryKey(),
+  planId: text("plan_id").notNull(),
+  checkId: text("check_id").notNull(),
+  campaignId: text("campaign_id").notNull(),
+  scopeId: text("scope_id").notNull(),
+  snapshotId: text("snapshot_id").notNull(),
+  proposalHash: text("proposal_hash").notNull(),
+  receiptHash: text("receipt_hash").notNull(),
+  canonicalBytes: text("canonical_bytes").notNull(),
+  serializerVersion: text("serializer_version").notNull(),
+  ticketJson: text("ticket_json").notNull(),
+  ticketText: text("ticket_text").notNull(),
+  confirmation: text("confirmation").notNull(),
+  idempotencyKey: text("idempotency_key").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+export const lab1000xEvents = sqliteTable("lab1000x_events", {
+  id: text("id").primaryKey(),
+  scopeId: text("scope_id").notNull(),
+  campaignId: text("campaign_id"),
+  kind: text("kind").notNull(),
+  payloadJson: text("payload_json").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+export const lab1000xViolations = sqliteTable("lab1000x_violations", {
+  id: text("id").primaryKey(),
+  scopeId: text("scope_id").notNull(),
+  campaignId: text("campaign_id"),
+  rule: text("rule").notNull(),
+  command: text("command").notNull(),
+  detail: text("detail").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+export const lab1000xOperatorReports = sqliteTable("lab1000x_operator_reports", {
+  id: text("id").primaryKey(),
+  scopeId: text("scope_id").notNull(),
+  campaignId: text("campaign_id").notNull(),
+  reportId: text("report_id").notNull(),
+  termsHash: text("terms_hash").notNull(),
+  resultJson: text("result_json").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+export const lab1000xCashflows = sqliteTable("lab1000x_cashflows", {
+  id: text("id").primaryKey(),
+  scopeId: text("scope_id").notNull(),
+  kind: text("kind").notNull(),
+  amount: real("amount").notNull(),
+  note: text("note").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+export const lab1000xMilestones = sqliteTable("lab1000x_milestones", {
+  id: text("id").primaryKey(),
+  scopeId: text("scope_id").notNull(),
+  milestone: real("milestone").notNull(),
+  lockedAt: text("locked_at").notNull(),
+  protectedFloor: real("protected_floor").notNull(),
+  milestoneBasis: real("milestone_basis").notNull(),
+  campaignNav: real("campaign_nav").notNull(),
+});
+
+export const lab1000xJevCollections = sqliteTable("lab1000x_jev_collections", {
+  id: text("id").primaryKey(),
+  scopeId: text("scope_id").notNull(),
+  snapshotId: text("snapshot_id"),
+  network: text("network").notNull(),
+  marketId: text("market_id").notNull(),
+  dex: text("dex").notNull(),
+  coin: text("coin").notNull(),
+  status: text("status").notNull(),
+  requestHash: text("request_hash").notNull(),
+  requestJson: text("request_json").notNull(),
+  providerVersion: text("provider_version"),
+  responseJson: text("response_json"),
+  error: text("error"),
+  collectedAt: text("collected_at").notNull(),
+});
+
+export const lab1000xAssessments = sqliteTable("lab1000x_assessments", {
+  id: text("id").primaryKey(),
+  analysisId: text("analysis_id").notNull().unique(),
+  scopeId: text("scope_id").notNull(),
+  snapshotId: text("snapshot_id").notNull(),
+  network: text("network").notNull(),
+  marketId: text("market_id").notNull(),
+  dex: text("dex").notNull(),
+  coin: text("coin").notNull(),
+  analysisState: text("analysis_state").notNull(),
+  episodeBarOpen: text("episode_bar_open"),
+  marketEvidenceHash: text("market_evidence_hash").notNull(),
+  assessmentJson: text("assessment_json").notNull(),
+  policyId: text("policy_id").notNull(),
+  schemaVersion: text("schema_version").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+export const lab1000xJevObservations = sqliteTable("lab1000x_jev_observations", {
+  id: text("id").primaryKey(),
+  observationKey: text("observation_key").notNull().unique(),
+  assessmentId: text("assessment_id").notNull(),
+  analysisId: text("analysis_id").notNull(),
+  snapshotId: text("snapshot_id").notNull(),
+  scopeId: text("scope_id").notNull(),
+  network: text("network").notNull(),
+  marketId: text("market_id").notNull(),
+  dex: text("dex").notNull(),
+  coin: text("coin").notNull(),
+  episodeBarOpen: text("episode_bar_open"),
+  marketEvidenceHash: text("market_evidence_hash").notNull(),
+  requestHash: text("request_hash").notNull(),
+  snapshotDigest: text("snapshot_digest").notNull(),
+  policyId: text("policy_id").notNull(),
+  policyDigest: text("policy_digest").notNull(),
+  schemaVersion: text("schema_version").notNull(),
+  rubricVersion: text("rubric_version").notNull(),
+  requestedModel: text("requested_model").notNull(),
+  resolvedModel: text("resolved_model"),
+  analysisState: text("analysis_state").notNull(),
+  candidateSetup: text("candidate_setup"),
+  candidateSide: text("candidate_side"),
+  campaignId: text("campaign_id"),
+  outcomeJson: text("outcome_json"),
+  answersJson: text("answers_json").notNull(),
+  availabilityJson: text("availability_json").notNull(),
+  collectionStatus: text("collection_status").notNull(),
+  evidenceAsOf: text("evidence_as_of"),
+  collectedAt: text("collected_at").notNull(),
+  responseJson: text("response_json"),
+  error: text("error"),
+});
+
+export const lab1000xJevLinks = sqliteTable("lab1000x_jev_links", {
+  id: text("id").primaryKey(),
+  observationId: text("observation_id").notNull(),
+  observationKey: text("observation_key").notNull(),
+  scopeId: text("scope_id").notNull(),
+  snapshotId: text("snapshot_id").notNull(),
+  analysisId: text("analysis_id").notNull(),
+  assessmentId: text("assessment_id"),
+  campaignId: text("campaign_id"),
+  requestHash: text("request_hash"),
+  collectedAt: text("collected_at").notNull(),
+});
+
+export const lab1000xJevAttempts = sqliteTable("lab1000x_jev_attempts", {
+  id: text("id").primaryKey(),
+  scopeId: text("scope_id").notNull(),
+  snapshotId: text("snapshot_id"),
+  analysisId: text("analysis_id"),
+  status: text("status").notNull(),
+  requestHash: text("request_hash"),
+  error: text("error"),
+  collectedAt: text("collected_at").notNull(),
+});
+
+export const lab1000xOiSamples = sqliteTable("lab1000x_oi_samples", {
+  id: text("id").primaryKey(),
+  scopeId: text("scope_id").notNull(),
+  network: text("network").notNull(),
+  marketId: text("market_id").notNull(),
+  dex: text("dex").notNull(),
+  oi: real("oi").notNull(),
+  sampledAt: text("sampled_at").notNull(),
+});

@@ -7,9 +7,8 @@ import {
 } from "@/engine/perp-collateral-stress";
 import {
   CE_PERP_RISK_POLICY,
-  classifyPerpTheme,
   formatPerpRiskActionHeadline,
-  isRecognizedPerpTheme,
+  resolvePerpActionTheme,
   resolvePerpPosturePositionPct,
   resolvePerpPostureThemePct,
   type PerpPortfolioRisk,
@@ -168,8 +167,7 @@ export function PerpRiskConcentration({ risk, collateralStress }: { risk: PerpPo
     risk.posture.theme,
   );
   const bookTag = risk.accountRiskState === "CRITICAL" ? "BOOK ABOVE CRITICAL" : "BOOK BELOW CRITICAL";
-  const themeFromSymbol = risk.posture.symbol ? classifyPerpTheme(risk.posture.symbol) : "UNCLASSIFIED";
-  const actionTheme = risk.posture.theme ?? (isRecognizedPerpTheme(themeFromSymbol) ? themeFromSymbol : undefined);
+  const actionTheme = resolvePerpActionTheme(risk.posture);
   const positionPct = resolvePerpPosturePositionPct(risk.posture, risk.worstPositionRiskSymbol, risk.worstPositionRiskPctOfAccount);
   const themePct = resolvePerpPostureThemePct(actionTheme, risk.themes);
   const protectionEdge = protectedProfit !== null && downside !== null ? protectedProfit - downside : null;

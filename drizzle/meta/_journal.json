@@ -22,6 +22,41 @@
       "when": 1786587527531,
       "tag": "0002_application_state",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1790467974393,
+      "tag": "0008_lab1000x",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1790500000000,
+      "tag": "0009_lab_jev_research",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1790600000000,
+      "tag": "0010_lab_jev_links",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1790700000000,
+      "tag": "0011_lab_operator_reports",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1790800000000,
+      "tag": "0012_lab_history_indexes",
+      "breakpoints": true
     }
   ]
 }

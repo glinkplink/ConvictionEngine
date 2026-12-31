@@ -206,7 +206,7 @@ function tpNodesFromSteps(steps: PerpTpPathDisplayStep[]): SkeletalNode[] {
 }
 
 function PerpOpenPositionStrip({ position, risk, onSelect, onAnalyze }: { position: HyperliquidPosition; risk: PerpPositionRisk; onSelect: (position: HyperliquidPosition) => void; onAnalyze: (position: HyperliquidPosition) => void }) {
-  const theme = classifyPerpTheme(position.displaySymbol);
+  const theme = classifyPerpTheme(position.displaySymbol, position.dex);
   const positionRisk = risk.riskPctOfAccount === null ? null : classifyPerpPositionRisk(risk.riskPctOfAccount);
   const rowRiskClass = risk.protection === "UNPROTECTED" || risk.protection === "UNKNOWN"
     ? "perp-risk-critical"
