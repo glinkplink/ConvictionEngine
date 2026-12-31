@@ -93,7 +93,7 @@ export async function fetchAccountReviewFills({
   address: string;
   client: HyperliquidFillFetchClient;
   knownFillIds?: Set<string>;
-}): Promise<{ fills: TradeReviewFill[]; pagesFetched: number; coverage: AccountFillPageCoverage["coverage"]; connectedToNewest: boolean; historyIncomplete: boolean }> {
+}): Promise<{ fills: TradeReviewFill[]; pagesFetched: number; coverage: AccountFillPageCoverage["coverage"]; connectedToNewest: boolean; historyIncomplete: boolean; droppedRows: boolean }> {
   const collected = new Map<string, TradeReviewFill>();
   const ingest = (raw: Awaited<ReturnType<HyperliquidClient["getHistoricalFills"]>>) => {
     for (const fill of raw) {
@@ -121,17 +121,18 @@ export async function fetchAccountReviewFills({
   ingest(latest);
   if (latest.length < latestPage.rawCount) droppedRows = true;
   newestPageIds = new Set(latest.map((fill) => toReviewFill(fill).id));
-  connectedToNewest = true;
+  const newestPageComplete = latestPage.rawCount < FILL_PAGE_LIMIT;
+  connectedToNewest = newestPageComplete;
 
   if (incremental) {
-    if (latestPage.rawCount < FILL_PAGE_LIMIT && pageOverlapsKnownFills(latest, knownFillIds!)) {
+    if (newestPageComplete && pageOverlapsKnownFills(latest, knownFillIds!)) {
       coverage = droppedRows ? "PARTIAL_AVAILABLE_WINDOW" : "FULL_AVAILABLE_WINDOW";
-      return { fills: [...collected.values()], pagesFetched, coverage, connectedToNewest: true, historyIncomplete: false };
+      return { fills: [...collected.values()], pagesFetched, coverage, connectedToNewest: true, historyIncomplete: droppedRows, droppedRows };
     }
     coverage = "PARTIAL_AVAILABLE_WINDOW";
-  } else if (latestPage.rawCount < FILL_PAGE_LIMIT) {
+  } else if (newestPageComplete) {
     coverage = droppedRows ? "PARTIAL_AVAILABLE_WINDOW" : "FULL_AVAILABLE_WINDOW";
-    return { fills: [...collected.values()], pagesFetched, coverage, connectedToNewest: true, historyIncomplete: false };
+    return { fills: [...collected.values()], pagesFetched, coverage, connectedToNewest: true, historyIncomplete: droppedRows, droppedRows };
   } else {
     coverage = "PARTIAL_AVAILABLE_WINDOW";
   }
@@ -143,7 +144,12 @@ export async function fetchAccountReviewFills({
     const page = await readFillPageByTime(client, address, startTime, endTime);
     pagesFetched += 1;
     if (!page.rawCount) {
-      coverage = droppedRows || sameMillisecondPageStall ? "PARTIAL_AVAILABLE_WINDOW" : "FULL_AVAILABLE_WINDOW";
+      if (!connectedToNewest) {
+        coverage = "PARTIAL_AVAILABLE_WINDOW";
+        historyIncomplete = true;
+      } else {
+        coverage = droppedRows || sameMillisecondPageStall ? "PARTIAL_AVAILABLE_WINDOW" : "FULL_AVAILABLE_WINDOW";
+      }
       break;
     }
     if (page.fills.length < page.rawCount) droppedRows = true;
@@ -152,7 +158,8 @@ export async function fetchAccountReviewFills({
     const added = collected.size - before;
     if (newestPageIds && page.fills.some((fill) => newestPageIds.has(toReviewFill(fill).id))) connectedToNewest = true;
     if (page.rawCount < FILL_PAGE_LIMIT) {
-      coverage = droppedRows || sameMillisecondPageStall ? "PARTIAL_AVAILABLE_WINDOW" : "FULL_AVAILABLE_WINDOW";
+      coverage = !connectedToNewest || droppedRows || sameMillisecondPageStall ? "PARTIAL_AVAILABLE_WINDOW" : "FULL_AVAILABLE_WINDOW";
+      if (!connectedToNewest) historyIncomplete = true;
       break;
     }
     coverage = "PARTIAL_AVAILABLE_WINDOW";
@@ -179,14 +186,18 @@ export async function fetchAccountReviewFills({
     startTime = nextStartTime;
   }
 
-  if (droppedRows || sameMillisecondPageStall) coverage = "PARTIAL_AVAILABLE_WINDOW";
+  if (droppedRows || sameMillisecondPageStall || !connectedToNewest) coverage = "PARTIAL_AVAILABLE_WINDOW";
   if (pagesFetched >= MAX_FILL_PAGES_PER_ACCOUNT && coverage === "PARTIAL_AVAILABLE_WINDOW") historyIncomplete = true;
-  if (sameMillisecondPageStall) historyIncomplete = true;
+  if (sameMillisecondPageStall || droppedRows || !connectedToNewest) historyIncomplete = true;
   if (incremental && newestPageIds && newestPageIds.size === 0) connectedToNewest = true;
-  return { fills: [...collected.values()], pagesFetched, coverage, connectedToNewest, historyIncomplete };
+  return { fills: [...collected.values()], pagesFetched, coverage, connectedToNewest, historyIncomplete, droppedRows };
 }
 
-function assertCompleteFillHistory(paged: { connectedToNewest: boolean; historyIncomplete: boolean }): void {
+function assertCompleteFillHistory(paged: { connectedToNewest: boolean; historyIncomplete: boolean; droppedRows?: boolean; pagesFetched?: number }): void {
+  if (paged.droppedRows) throw new Error("Hyperliquid fill history dropped a fill with a missing or invalid timestamp.");
+  if (paged.historyIncomplete && (paged.pagesFetched ?? 0) >= MAX_FILL_PAGES_PER_ACCOUNT) {
+    throw new Error("Hyperliquid retained fill window is larger than the synced page budget.");
+  }
   if (!paged.connectedToNewest) throw new Error("Hyperliquid fill history did not connect to the newest retained page.");
   if (paged.historyIncomplete) throw new Error("Hyperliquid retained fill window is larger than the synced page budget.");
 }

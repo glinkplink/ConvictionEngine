@@ -161,9 +161,12 @@ of upserting a truncated slice as current history.
 Paging continues from the exchange’s raw 2,000-row page size. Incremental sync
 still backfills older retained fills when only the newest page overlaps what is
 already stored. If stored fills no longer overlap the retained window, or
-incremental paging collects the newest `userFills` page plus older
-`userFillsByTime` pages without those pages connecting, sync fails closed
-instead of splicing a gap.
+paging collects the newest `userFills` page plus older
+`userFillsByTime` pages without those pages sharing fill IDs, sync fails closed
+instead of splicing a gap. An empty first `userFillsByTime` page after a full
+newest `userFills` page is incomplete, not window exhaustion. A fill with a
+missing or unparseable timestamp also fails closed rather than dropping the
+row and treating the remaining history as complete.
 The **Import + replay history** action on Trade Review remains the heavier path:
 it pages through all retained fills when needed and fetches replay candles.
 Import uses the same fail-closed overlap rule as incremental GET: it does not

@@ -142,13 +142,16 @@ test("a raw full fill page continues paging even if one row fails normalization"
       getHistoricalFillPage: async () => ({ fills: latestPage, rawCount: 2000 }),
       getHistoricalFillPageByTime: async () => {
         byTimeCalls += 1;
-        return byTimeCalls === 1 ? { fills: firstPage, rawCount: 2000 } : { fills: [], rawCount: 0 };
+        if (byTimeCalls === 1) return { fills: firstPage, rawCount: 2000 };
+        if (byTimeCalls === 2) return { fills: latestPage, rawCount: 2000 };
+        return { fills: [], rawCount: 0 };
       },
     } as HyperliquidFillFetchClient,
   });
   assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:latest:0`));
   assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:kept:0`));
   assert.equal(result.coverage, "PARTIAL_AVAILABLE_WINDOW");
+  assert.equal(result.connectedToNewest, true);
 });
 
 test("fill paging reports a full window when a trailing empty page follows full pages", async () => {
@@ -437,35 +440,41 @@ test("import history refuses to splice a retained-window gap", async () => {
 
 test("incremental fill sync refuses a disconnected newest and oldest union", async () => {
   await withDatabase("disconnected-union", async (store) => {
-    const universe = Array.from({ length: 50_000 }, (_, index) => historicalFill(`span:${index}`, BASE + index));
-    const newestStored = newestFills(universe)[0];
-    await store.upsertFills([{
-      id: newestStored.id,
-      accountAddress: newestStored.accountAddress,
-      marketId: newestStored.marketId,
-      marketIdentityStatus: newestStored.marketIdentityStatus,
-      coin: newestStored.coin,
-      side: newestStored.side,
-      direction: newestStored.direction,
-      price: newestStored.price,
-      size: newestStored.size,
-      startPosition: newestStored.startPosition,
-      closedPnl: newestStored.closedPnl,
-      fee: newestStored.fee,
-      feeToken: newestStored.feeToken,
-      occurredAt: newestStored.timestamp!,
+    const newest = Array.from({ length: 2000 }, (_, index) => historicalFill(`new:${index}`, BASE + 10_000 + index));
+    const older = [historicalFill("old:0", BASE)];
+    await store.upsertFills(newest.map((fill) => ({
+      id: fill.id,
+      accountAddress: fill.accountAddress,
+      marketId: fill.marketId,
+      marketIdentityStatus: fill.marketIdentityStatus,
+      coin: fill.coin,
+      side: fill.side,
+      direction: fill.direction,
+      price: fill.price,
+      size: fill.size,
+      startPosition: fill.startPosition,
+      closedPnl: fill.closedPnl,
+      fee: fill.fee,
+      feeToken: fill.feeToken,
+      occurredAt: fill.timestamp!,
       source: "HYPERLIQUID",
-    }]);
+    })));
     const sync = await syncTradeReviewFills({
       masterAddress: MASTER,
       store,
-      client: buildWindowedFillClient(universe),
+      client: {
+        getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
+        getHistoricalFills: async () => newest,
+        getHistoricalFillsByTime: async () => older,
+        getHistoricalFillPage: async () => ({ fills: newest, rawCount: 2000 }),
+        getHistoricalFillPageByTime: async () => ({ fills: older, rawCount: older.length }),
+      } as HyperliquidFillFetchClient,
     });
     assert.ok(sync.error);
     assert.equal(sync.status, "STALE");
-    assert.ok(sync.error.includes("page budget"));
-    assert.equal((await store.readData()).fills.length, 1);
-    assert.equal((await store.readData()).fills[0]?.id, newestStored.id);
+    assert.ok(sync.error?.includes("did not connect"));
+    assert.equal((await store.readData()).fills.length, 2000);
+    assert.equal((await store.readData()).fills.some((fill) => fill.id === `${ACCOUNT}:old:0`), false);
   });
 });
 
@@ -487,7 +496,7 @@ test("campaigns with unresolved fill events stay out of performance totals", asy
   assert.equal(performance.excludedIncomplete, 1);
 });
 
-test("fills without a timestamp are excluded from fill paging ingest", async () => {
+test("fills without a timestamp make retained history incomplete", async () => {
   const valid = historicalFill("valid", BASE);
   const result = await fetchAccountReviewFills({
     address: ACCOUNT,
@@ -499,7 +508,103 @@ test("fills without a timestamp are excluded from fill paging ingest", async () 
   });
   assert.equal(result.fills.length, 1);
   assert.equal(result.coverage, "PARTIAL_AVAILABLE_WINDOW");
-  assert.equal(result.historyIncomplete, false);
+  assert.equal(result.historyIncomplete, true);
+});
+
+test("newest and older fill pages must share fill IDs before coverage is full", async () => {
+  const newest = Array.from({ length: 2000 }, (_, index) => historicalFill(`new:${index}`, BASE + 10_000 + index));
+  const older = [historicalFill("old:0", BASE), historicalFill("old:1", BASE + 1)];
+  const result = await fetchAccountReviewFills({
+    address: ACCOUNT,
+    client: {
+      getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
+      getHistoricalFills: async () => newest,
+      getHistoricalFillsByTime: async () => older,
+      getHistoricalFillPage: async () => ({ fills: newest, rawCount: 2000 }),
+      getHistoricalFillPageByTime: async () => ({ fills: older, rawCount: older.length }),
+    } as HyperliquidFillFetchClient,
+  });
+  assert.equal(result.connectedToNewest, false);
+  assert.notEqual(result.coverage, "FULL_AVAILABLE_WINDOW");
+});
+
+test("an empty first userFillsByTime page after 2000 newest fills is incomplete", async () => {
+  const newest = Array.from({ length: 2000 }, (_, index) => historicalFill(`n:${index}`, BASE + index));
+  const result = await fetchAccountReviewFills({
+    address: ACCOUNT,
+    client: {
+      getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
+      getHistoricalFills: async () => newest,
+      getHistoricalFillsByTime: async () => [],
+      getHistoricalFillPage: async () => ({ fills: newest, rawCount: 2000 }),
+      getHistoricalFillPageByTime: async () => ({ fills: [], rawCount: 0 }),
+    } as HyperliquidFillFetchClient,
+  });
+  assert.equal(result.fills.length, 2000);
+  assert.equal(result.connectedToNewest, false);
+  assert.equal(result.historyIncomplete, true);
+  assert.notEqual(result.coverage, "FULL_AVAILABLE_WINDOW");
+});
+
+test("fill sync fails closed when the first backfill page is empty after a full newest page", async () => {
+  await withDatabase("empty-bytime", async (store) => {
+    const newest = Array.from({ length: 2000 }, (_, index) => historicalFill(`n:${index}`, BASE + index));
+    const sync = await syncTradeReviewFills({
+      masterAddress: MASTER,
+      store,
+      client: {
+        getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
+        getHistoricalFills: async () => newest,
+        getHistoricalFillsByTime: async () => [],
+        getHistoricalFillPage: async () => ({ fills: newest, rawCount: 2000 }),
+        getHistoricalFillPageByTime: async () => ({ fills: [], rawCount: 0 }),
+      } as HyperliquidFillFetchClient,
+    });
+    assert.equal(sync.status, "STALE");
+    assert.ok(sync.error);
+    assert.equal((await store.readData()).fills.length, 0);
+  });
+});
+
+test("fill sync fails closed when a fill timestamp is missing", async () => {
+  await withDatabase("missing-ts-sync", async (store) => {
+    const entry = historicalFill("entry", BASE);
+    const add = { ...historicalFill("add", BASE + 10), startPosition: 1, timestamp: null };
+    const exit = { ...historicalFill("exit", BASE + 20), side: "SELL" as const, startPosition: 2, size: 2, closedPnl: 12 };
+    const sync = await syncTradeReviewFills({
+      masterAddress: MASTER,
+      store,
+      client: {
+        getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
+        getHistoricalFills: async () => [entry, add, exit],
+        getHistoricalFillsByTime: async () => [],
+        getHistoricalFillPage: async () => ({ fills: [entry, add, exit], rawCount: 3 }),
+        getHistoricalFillPageByTime: async () => ({ fills: [], rawCount: 0 }),
+      } as HyperliquidFillFetchClient,
+    });
+    assert.equal(sync.status, "STALE");
+    assert.ok(sync.error);
+    assert.equal((await store.readData()).fills.length, 0);
+    assert.equal(calculateClosedCampaignPerformance(reconstructCampaigns((await store.readData()).fills)).sampleSize, 0);
+  });
+});
+
+test("a dropped interior fill with intact later startPosition stays out of performance totals", () => {
+  const complete = [
+    reviewFill("entry", new Date(BASE).toISOString(), 0, 0, "BUY"),
+    reviewFill("exit", new Date(BASE + 10).toISOString(), 10, 1, "SELL"),
+  ];
+  const holed = [
+    reviewFill("hole-entry", new Date(BASE + 20_000).toISOString(), 0, 0, "BUY"),
+    { ...reviewFill("hole-exit", new Date(BASE + 20_020).toISOString(), 12, 2, "SELL"), size: 2 },
+  ];
+  const campaigns = reconstructCampaigns([...complete, ...holed]);
+  const holedCampaign = campaigns.find((campaign) => campaign.fillIds.includes(`${ACCOUNT}:hole-entry`));
+  assert.equal(holedCampaign?.dataCompleteness, "PARTIAL_REVIEW");
+  const performance = calculateClosedCampaignPerformance(campaigns);
+  assert.equal(performance.sampleSize, 1);
+  assert.equal(performance.netRealized, 10);
+  assert.equal(performance.excludedIncomplete, 1);
 });
 
 test("successful fill sync records lastSyncedAt even when no new fills arrived", async () => {
