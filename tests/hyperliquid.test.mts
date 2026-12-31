@@ -327,3 +327,45 @@ test("normalizes exchange margin tiers for position estimates", async () => {
   const snapshot = await new HyperliquidClient(fixtureFetch({ metaAndAssetCtxs: contexts })).getAccountSnapshot(fixture.master);
   assert.deepEqual(snapshot.positions.find((position) => position.marketId === "SOL")?.maintenanceTiers, [{ lowerBound: 0, maxLeverage: 20 }, { lowerBound: 10000, maxLeverage: 10 }]);
 });
+
+test("SOL fixture leaves maintenance unavailable when the unlisted low table ID disagrees with max leverage", async () => {
+  const client = new HyperliquidClient(fixtureFetch());
+  const market = await client.getMarketContexts();
+  assert.equal(market.get("SOL")?.maxLeverage, 20);
+  const snapshot = await client.getAccountSnapshot(fixture.master);
+  const sol = snapshot.positions.find((position) => position.marketId === "SOL");
+  assert.equal(sol?.maintenanceTiers, null);
+});
+
+test("an unlisted low table ID can supply a flat tier when confirmed by descriptor max leverage", async () => {
+  const contexts = structuredClone(fixture.contexts.standard);
+  contexts[0].universe[0].marginTableId = 20;
+  const market = await new HyperliquidClient(fixtureFetch({ metaAndAssetCtxs: contexts })).getMarketContexts();
+  assert.deepEqual(market.get("SOL")?.maintenanceTiers, [{ lowerBound: 0, maxLeverage: 20 }]);
+});
+
+test("invalid explicit tables do not fall back even when the low table ID matches descriptor max leverage", async (t) => {
+  const validTiers = [{ lowerBound: "0", maxLeverage: 20 }, { lowerBound: "100", maxLeverage: 10 }];
+  const cases: Record<string, unknown> = {
+    "missing table body": [[20]],
+    "missing tiers": [[20, {}]],
+    "empty tiers": [[20, { marginTiers: [] }]],
+    "blank lower bound": [[20, { marginTiers: [{ lowerBound: " ", maxLeverage: 20 }] }]],
+    "nonzero first bound": [[20, { marginTiers: [{ lowerBound: "1", maxLeverage: 20 }] }]],
+    "duplicate bound": [[20, { marginTiers: [...validTiers, { lowerBound: "100", maxLeverage: 5 }] }]],
+    "increasing leverage": [[20, { marginTiers: [...validTiers, { lowerBound: "200", maxLeverage: 15 }] }]],
+    "nonpositive leverage": [[20, { marginTiers: [{ lowerBound: "0", maxLeverage: 0 }] }]],
+    "duplicate table ID": [[20, { marginTiers: validTiers }], [20, { marginTiers: validTiers }]],
+    "duplicate table ID with invalid then valid table": [[20], [20, { marginTiers: validTiers }]],
+    "malformed table collection": {},
+  };
+  for (const [name, marginTables] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const contexts = structuredClone(fixture.contexts.standard);
+      contexts[0].universe[0].marginTableId = 20;
+      contexts[0].marginTables = marginTables;
+      const market = await new HyperliquidClient(fixtureFetch({ metaAndAssetCtxs: contexts })).getMarketContexts();
+      assert.equal(market.get("SOL")?.maintenanceTiers, null);
+    });
+  }
+});

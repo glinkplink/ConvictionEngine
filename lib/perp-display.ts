@@ -8,7 +8,7 @@ export const TAKER_FEE = 0.00045;
 export function formatPerpPrice(px: number | null | undefined): string {
   if (px == null || !Number.isFinite(px)) return "—";
   const absolute = Math.abs(px);
-  const digits = absolute >= 1000 ? [2, 2] : absolute >= 1 ? [2, 4] : absolute >= 0.01 ? [4, 4] : [6, 6];
+  const digits = absolute === 0 || absolute >= 1000 ? [2, 2] : absolute >= 1 ? [2, 4] : absolute >= 0.01 ? [4, 4] : [6, 6];
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: digits[0], maximumFractionDigits: digits[1] }).format(px);
 }
 
@@ -17,8 +17,10 @@ export function fundingProjection(position: Pick<HyperliquidPosition, "funding" 
   if (rate == null || !Number.isFinite(rate)) return { hourlyPct: null, dailyPnl: null, tone: "muted" as const };
   const hourlyPct = rate * 100;
   const notional = position.positionValue;
-  const dailyPnl = notional == null || !Number.isFinite(notional) || notional < 0 ? null : -rate * notional * 24 * (position.side === "LONG" ? 1 : -1);
-  return { hourlyPct, dailyPnl, tone: Math.abs(hourlyPct) >= 0.01 ? "red" as const : Math.abs(hourlyPct) >= 0.005 ? "amber" as const : "muted" as const };
+  const paymentRate = rate * (position.side === "LONG" ? 1 : -1);
+  const dailyPnl = notional == null || !Number.isFinite(notional) || notional < 0 ? null : -paymentRate * notional * 24;
+  const paymentPct = paymentRate * 100;
+  return { hourlyPct, dailyPnl, tone: paymentPct >= 0.01 ? "red" as const : paymentPct >= 0.005 ? "amber" as const : "muted" as const };
 }
 
 export function estimatedExitFee(price: number, quantity: number, execution: "MAKER" | "TAKER"): number {
@@ -29,7 +31,9 @@ export function netStopPath(position: HyperliquidPosition, risk: PerpPositionRis
   let fees = 0;
   const cumulativeFees = risk.stopLegs.map((leg) => {
     const order = position.orders.find((item) => item.id === leg.orderId);
-    fees += estimatedExitFee(leg.triggerPrice, leg.quantity, order?.isTrigger && (order.orderType ?? "").includes("Market") ? "TAKER" : "MAKER");
+    const isLimit = (order?.orderType ?? "").toLowerCase().includes("limit")
+      || (order?.triggerCondition ?? "").toLowerCase().includes("limit");
+    fees += estimatedExitFee(leg.triggerPrice, leg.quantity, isLimit ? "MAKER" : "TAKER");
     return fees;
   });
   return { cumulativeFees, floor: risk.maxPlannedRiskPnl === null || risk.netPnlAtStops === null ? null : risk.netPnlAtStops - fees, atStops: risk.maxPlannedRiskPnl === null ? null : risk.maxPlannedRiskPnl - fees };
@@ -53,15 +57,24 @@ export function maintenanceForNotional(notional: number, tiers: MarginTier[] | n
 }
 
 export function portfolioPerpSummary(snapshot: HyperliquidAccountSnapshot, risks: Map<string, PerpPositionRisk>) {
-  const floors = snapshot.positions.map((position) => { const risk = risks.get(position.id); return risk ? netStopPath(position, risk).floor : null; });
-  const complete = floors.every((floor) => floor !== null && Number.isFinite(floor));
-  const floor = complete ? floors.reduce<number>((sum, value) => sum + value!, 0) : null;
-  const lockedProfit = complete ? floors.reduce<number>((sum, value) => sum + Math.max(0, value!), 0) : null;
+  let floor: number | null = 0;
+  let lockedProfit = 0;
+  for (const position of snapshot.positions) {
+    const risk = risks.get(position.id);
+    const net = risk ? netStopPath(position, risk) : null;
+    if (floor !== null) {
+      floor = net?.floor != null && Number.isFinite(net.floor) ? floor + net.floor : null;
+    }
+    if (risk?.protection === "FULL" && net?.atStops != null && Number.isFinite(net.atStops)) {
+      lockedProfit += Math.max(0, net.atStops);
+    }
+  }
   const floorPct = floor !== null && snapshot.overview.accountValue > 0 ? floor / snapshot.overview.accountValue * 100 : null;
   // A single unified account is required: independent collateral pools cannot be summed into one ratio.
   const accounts = snapshot.accountSummaries;
   let currentRatio: number | null = null, postAddsRatio: number | null = null;
-  if (accounts?.length === 1 && usesSharedUnifiedCollateral(accounts[0].abstractionMode) && snapshot.positions.every((p) => p.accountId === accounts[0].accountId)) {
+  if (accounts?.length === 1 && usesSharedUnifiedCollateral(accounts[0].abstractionMode)
+    && snapshot.positions.every((p) => p.accountId === accounts[0].accountId && (p.marginMode === "cross" || p.marginMode === "isolated"))) {
     const isolated = snapshot.positions.filter((p) => p.marginMode === "isolated");
     const isolatedKnown = isolated.every((p) => p.marginUsed !== null && Number.isFinite(p.marginUsed));
     const collateral = accounts[0].usdcBalance - isolated.reduce((sum, p) => sum + (p.marginUsed ?? 0), 0);
@@ -72,7 +85,8 @@ export function portfolioPerpSummary(snapshot: HyperliquidAccountSnapshot, risks
       currentRatio = maintenance / collateral * 100;
       let increment = 0, supported = true;
       for (const position of snapshot.positions) {
-        const adds = position.orders.filter((o) => o.marketId === position.marketId && !o.reduceOnly && !o.isPositionTpsl && !o.isTrigger && o.orderType === "Limit" && o.side === (position.side === "LONG" ? "BUY" : "SELL"));
+        const adds = position.orders.filter((o) => o.marketId === position.marketId && !o.reduceOnly && !o.isPositionTpsl && !o.isTrigger
+          && o.orderType?.toLowerCase() === "limit" && o.side === (position.side === "LONG" ? "BUY" : "SELL"));
         if (!adds.length) continue;
         if (position.marginMode !== "cross" || position.markPrice == null || position.markPrice <= 0 || adds.some((o) => o.size == null || !Number.isFinite(o.size) || o.size <= 0 || o.limitPrice == null || !Number.isFinite(o.limitPrice) || o.limitPrice <= 0)) { supported = false; break; }
         const before = maintenanceForNotional(position.size * position.markPrice, position.maintenanceTiers);

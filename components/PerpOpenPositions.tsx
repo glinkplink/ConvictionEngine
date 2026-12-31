@@ -104,31 +104,31 @@ function SparkleIcon() {
   </svg>;
 }
 
-function AtStopsBandMetric({ risk, stopCount, netAtStops, fees, accountValue }: { risk: PerpPositionRisk; stopCount: number; netAtStops: number | null; fees: number; accountValue: number | null }) {
-  const maxPlanned = netAtStops;
-  const riskPct = maxPlanned !== null && accountValue !== null && accountValue > 0 ? Math.max(0, -maxPlanned) / accountValue * 100 : null;
+function AtStopsBandMetric({ risk, stopCount, netAtStops, fees }: { risk: PerpPositionRisk; stopCount: number; netAtStops: number | null; fees: number }) {
+  const riskPct = risk.riskPctOfAccount;
   const atStopsLabel = stopCount === 1 ? "At stop" : "At stops";
 
   if (risk.protection === "UNPROTECTED" || risk.protection === "UNKNOWN") {
     return <MetricCell label={atStopsLabel} value="unavailable" title={risk.simulationLimitation ?? risk.campaign.limitation ?? undefined} />;
   }
-  if (maxPlanned === null) {
+  if (netAtStops === null) {
+    const netDefinedPnl = risk.expectedStopPnl === null ? null : risk.expectedStopPnl - fees;
     return <MetricCell
       label="Defined P/L"
-      value={risk.expectedStopPnl === null ? "unavailable" : signedMoney(risk.expectedStopPnl - fees)}
+      value={netDefinedPnl === null ? "unavailable" : signedMoney(netDefinedPnl)}
       title={`${risk.simulationLimitation ?? ""} Net of estimated exit fees.`}
-      tone={signedTone(risk.expectedStopPnl)}
+      tone={signedTone(netDefinedPnl)}
     />;
   }
-  if (maxPlanned > 0) {
-    return <MetricCell label="Profit locked" value={signedMoney(maxPlanned)} title={`${RISK_TITLES.maxPlanned} Net of estimated exit fees.`} tone="text-green" />;
+  if (netAtStops > 0) {
+    return <MetricCell label="Profit locked" value={signedMoney(netAtStops)} title={`${RISK_TITLES.maxPlanned} Net of estimated exit fees.`} tone="text-green" />;
   }
   return <MetricCell
     label={atStopsLabel}
-    value={signedMoney(maxPlanned)}
-    sub={riskPct !== null ? `${riskPct.toFixed(2)}% AV` : undefined}
-    title={`${RISK_TITLES.maxPlanned} Net of estimated exit fees.`}
-    tone={signedTone(maxPlanned)}
+    value={signedMoney(netAtStops)}
+    sub={riskPct !== null ? `${riskPct.toFixed(2)}% AV (gross)` : undefined}
+    title={`${RISK_TITLES.maxPlanned} The dollar estimate deducts exit fees. The gross percentage determines the position risk tier.`}
+    tone={signedTone(netAtStops)}
   />;
 }
 
@@ -164,7 +164,7 @@ function SkeletalRail({
   return <div className="perp-skeletal-rail">
     <div className="perp-skeletal-rail-labels" style={{ gridTemplateColumns: gridCols }}>
       {nodes.map((node, index) => (
-        <div key={node.label} className="perp-skeletal-rail-node">
+        <div key={`${node.label}-${node.price}-${index}`} className="perp-skeletal-rail-node">
           <span>{node.label}</span>
           {(index < nodes.length - 1 || tailLabel) && <i aria-hidden />}
         </div>
@@ -172,25 +172,25 @@ function SkeletalRail({
       {tailLabel && <span className="perp-skeletal-rail-tail">→ {tailLabel}</span>}
     </div>
     <div className={`perp-skeletal-rail-pnl is-${variant}`} style={{ gridTemplateColumns: gridCols }}>
-      {nodes.map((node) => (
-        <div key={node.label}>
+      {nodes.map((node, index) => (
+        <div key={`${node.label}-${node.price}-${index}`}>
           {node.campaignPnl === null ? "—" : signedMoney(node.campaignPnl)}
           {node.isFloor && <em>FLOOR</em>}
         </div>
       ))}
     </div>
     <div className="perp-skeletal-rail-meta" style={{ gridTemplateColumns: gridCols }}>
-      {nodes.map((node) => (
-        <div key={node.label}>{formatPerpPrice(node.price)} · {node.shareLabel ?? fmtSharePct(node.sharePct)}</div>
+      {nodes.map((node, index) => (
+        <div key={`${node.label}-${node.price}-${index}`}>{formatPerpPrice(node.price)} · {node.shareLabel ?? fmtSharePct(node.sharePct)}</div>
       ))}
     </div>
   </div>;
 }
 
-function stopNodesFromSteps(steps: PerpStopPathDisplayStep[]): SkeletalNode[] {
-  return steps.map((step) => ({
+function stopNodesFromSteps(steps: PerpStopPathDisplayStep[], cumulativeFees: number[]): SkeletalNode[] {
+  return steps.map((step, index) => ({
     label: step.label,
-    campaignPnl: step.campaignPnl,
+    campaignPnl: step.campaignPnl === null ? null : step.campaignPnl - cumulativeFees[index],
     isFloor: step.isFloor,
     price: step.price,
     sharePct: step.stoppedPct,
@@ -198,10 +198,10 @@ function stopNodesFromSteps(steps: PerpStopPathDisplayStep[]): SkeletalNode[] {
   }));
 }
 
-function tpNodesFromSteps(steps: PerpTpPathDisplayStep[]): SkeletalNode[] {
-  return steps.map((step) => ({
+function tpNodesFromSteps(steps: PerpTpPathDisplayStep[], cumulativeFees: number[]): SkeletalNode[] {
+  return steps.map((step, index) => ({
     label: `${step.label} · ${step.executionType}`,
-    campaignPnl: step.campaignPnl,
+    campaignPnl: step.campaignPnl === null ? null : step.campaignPnl - cumulativeFees[index],
     price: step.price,
     sharePct: step.soldPct,
   }));
@@ -219,10 +219,8 @@ function PerpOpenPositionStrip({ position, risk, accountValue, onSelect, onAnaly
   const tpDisplay = buildTpPathDisplay(position);
   const netStops = netStopPath(position, risk);
   const tpFees = netTpCumulativeFees(tpDisplay.summary.steps);
-  stopDisplay.steps.forEach((step, index) => { if (step.campaignPnl !== null) step.campaignPnl -= netStops.cumulativeFees[index]; });
-  tpDisplay.steps.forEach((step, index) => { if (step.campaignPnl !== null) step.campaignPnl -= tpFees[index]; });
   const funding = fundingProjection(position);
-  const stopState = classifyPerpStopProtectionState({ ...risk, netPnlAtStops: netStops.floor }, risk.stopLegs.length);
+  const stopState = classifyPerpStopProtectionState(risk, risk.stopLegs.length);
   const tpState = classifyPerpTpPathState(position, tpDisplay.summary);
   const tpStyle = tpPanelStyle(tpState);
   const stopStyle = stopPanelStyle(stopState);
@@ -235,7 +233,7 @@ function PerpOpenPositionStrip({ position, risk, accountValue, onSelect, onAnaly
   const pending = risk.pendingIncrementalRiskPnl;
   const showPending = pending !== null && Math.abs(pending) > 1e-9;
   const unavailableTitle = risk.campaign.limitation ?? risk.simulationLimitation ?? undefined;
-  const tpNodes = tpNodesFromSteps(tpDisplay.steps);
+  const tpNodes = tpNodesFromSteps(tpDisplay.steps, tpFees);
 
   return <article
     className={`perp-position-strip ${rowRiskClass}`.trim()}
@@ -319,7 +317,7 @@ function PerpOpenPositionStrip({ position, risk, accountValue, onSelect, onAnaly
     </div>
 
     <div className="perp-strip-band">
-      <AtStopsBandMetric risk={risk} stopCount={stopDisplay.steps.length} netAtStops={netStops.atStops} fees={netStops.cumulativeFees.at(-1) ?? 0} accountValue={accountValue} />
+      <AtStopsBandMetric risk={risk} stopCount={stopDisplay.steps.length} netAtStops={netStops.atStops} fees={netStops.cumulativeFees.at(-1) ?? 0} />
       <MetricCell
         label="Realized"
         value={risk.campaign.realizedPnl === null ? "—" : signedMoney(risk.campaign.realizedPnl)}
@@ -372,7 +370,7 @@ function PerpOpenPositionStrip({ position, risk, accountValue, onSelect, onAnaly
             variant="favorable"
             nodes={tpNodes}
             tailLabel={tpDisplay.runnerPct === null ? undefined : `${fmtSharePct(tpDisplay.runnerPct)} runner`}
-            emptyMessage="No take-profit orders"
+            emptyMessage={tpState === "UNAVAILABLE" ? "Take-profit classification unavailable" : "No take-profit orders"}
           />
         </div>
         {tpDisplay.summary.coverageDataQualityWarning ? <small className="perp-path-warning">{tpDisplay.summary.coverageDataQualityWarning}</small> : null}
@@ -385,7 +383,7 @@ function PerpOpenPositionStrip({ position, risk, accountValue, onSelect, onAnaly
       >
         <PlanPanelHeader title="Stop Plan" stateLabel={stopState} badgeClass={stopStyle.badgeClass} />
         <div className="perp-plan-panel-body">
-          <SkeletalRail variant="adverse" nodes={stopNodesFromSteps(stopDisplay.steps)} />
+          <SkeletalRail variant="adverse" nodes={stopNodesFromSteps(stopDisplay.steps, netStops.cumulativeFees)} />
         </div>
       </section>
     </div>

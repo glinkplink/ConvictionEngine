@@ -23,11 +23,11 @@ export function formatOrderChipPrice(order: HyperliquidOrder): number | null {
 }
 
 export function isWholePositionOrder(order: HyperliquidOrder): boolean {
-  return order.isPositionTpsl || order.size === 0;
+  return order.isTrigger && (order.size === 0 || order.isPositionTpsl);
 }
 
 export function takeProfitExecutionType(order: HyperliquidOrder): "MAKER" | "TAKER" {
-  return order.isTrigger && (order.orderType ?? "").includes("Market") ? "TAKER" : "MAKER";
+  return order.isTrigger && (order.orderType ?? "").toLowerCase().includes("market") ? "TAKER" : "MAKER";
 }
 
 /** Classify only eligible closing orders using the live mark and execution price. */
@@ -42,7 +42,7 @@ export function classifyOrderForPosition(
   const type = (order.orderType ?? "").toLowerCase();
   if (order.isTrigger && type.includes("take profit")) return "TAKE_PROFIT";
   if (order.isTrigger && type.includes("stop")) return "STOP_LOSS";
-  if (!validNumber(price) || !validNumber(position.markPrice)) return fallback;
+  if (!validNumber(price) || !validNumber(position.markPrice) || position.markPrice <= 0) return fallback;
   const profitSide = position.side === "LONG" ? price > position.markPrice : price < position.markPrice;
   const protectiveSide = position.side === "LONG" ? price < position.markPrice : price > position.markPrice;
   if (!order.isTrigger && order.reduceOnly && type === "limit" && profitSide) return "TAKE_PROFIT";
@@ -68,11 +68,21 @@ export function takeProfitOrders(position: HyperliquidPosition): HyperliquidOrde
     );
 }
 
+export function hasUnclassifiedTakeProfitLimits(position: HyperliquidPosition): boolean {
+  if (validNumber(position.markPrice) && position.markPrice > 0) return false;
+  return position.orders.some((order) =>
+    order.marketId === position.marketId && order.side === expectedExitSide(position)
+    && order.reduceOnly && !order.isTrigger && (order.orderType ?? "").toLowerCase() === "limit",
+  );
+}
+
 export function sortTakeProfitOrders(position: HyperliquidPosition, orders: HyperliquidOrder[]): HyperliquidOrder[] {
-  const priceOf = (order: HyperliquidOrder) => orderPrice(order) ?? 0;
   return [...orders].sort((left, right) => {
-    if (validNumber(position.markPrice)) return Math.abs(priceOf(left) - position.markPrice) - Math.abs(priceOf(right) - position.markPrice);
-    return position.side === "LONG" ? priceOf(left) - priceOf(right) : priceOf(right) - priceOf(left);
+    const leftPrice = orderPrice(left);
+    const rightPrice = orderPrice(right);
+    if (leftPrice === null) return rightPrice === null ? 0 : 1;
+    if (rightPrice === null) return -1;
+    return position.side === "LONG" ? leftPrice - rightPrice : rightPrice - leftPrice;
   });
 }
 

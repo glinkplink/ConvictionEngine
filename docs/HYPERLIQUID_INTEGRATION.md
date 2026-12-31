@@ -83,8 +83,9 @@ price, and quantity. Only matching closing-side reduce-only or position TP/SL
 orders are eligible for exit classification. Native TP and stop triggers retain
 their types; a reduce-only limit on the favorable side of the current mark is a
 maker TP, while an otherwise untyped trigger on the protective side is a stop.
-Trigger orders use trigger price; other orders use limit price. A zero-size or
-position TP/SL order closes the remaining exposure in the relevant waterfall.
+Trigger orders use trigger price. A trigger with zero size or position TP/SL
+metadata closes the remaining exposure in the relevant waterfall. Resting
+limit orders use their limit price and explicit quantity.
 Fill association fails closed when a non-namespaced symbol is ambiguous
 across DEXes.
 
@@ -107,9 +108,10 @@ snapshot without sending orders:
   hypothetical scenarios.
 
 Stops consume exposure in adverse-price order, including pending adds encountered
-before each stop. A whole-position invalidation consumes the remaining exposure;
-subsequent stop orders are not modeled. A deeper pending add can reopen exposure,
-leaving the terminal outcome unavailable. Stop-limit execution is not guaranteed.
+before each stop. When either a whole-position or fixed-size stop flattens
+exposure, later reduce-only stops cannot cover a deeper pending add. If such an
+add reopens exposure, the terminal outcome is unavailable. Stop-limit execution
+is not guaranteed.
 Pending take profits do not alter the live campaign floor until a fill occurs.
 If TP quantities exceed the current open position, the UI exposes a data-quality
 warning rather than treating the overlapping or stale quantities as executable
@@ -193,12 +195,32 @@ Position-card TP, stop, and campaign-floor displays deduct estimated exit fees
 these are assumptions, not confirmed fees. Historical fill fees and future
 funding are not included. Existing decision and portfolio-risk engine outputs
 remain gross of execution fees. Funding projection assumes the current hourly
-rate and current notional persist for 24 hours.
+rate and current notional persist for 24 hours. Elevated payment rates get a
+warning tone based on the position side. Funding receipts use a neutral tone.
+
+The position risk percentage and stop-protection state use gross engine
+results. The compact portfolio's open profit locked sums positive fee-adjusted
+stop-path P&L for fully covered open exposure. The combined campaign floor
+also includes realized P&L and requires a terminal floor for every position.
+Modeled trigger stops use the taker fee assumption. Explicit stop limits
+remain unsupported for terminal stop-path P&L.
+
+Resting closing-side reduce-only limits require a current mark to classify as
+take-profit orders. When the mark is missing and those limits are present,
+the cumulative TP path and aggregate coverage are unavailable. Explicit TP
+triggers remain identifiable in the order facts.
+
+Stop rail quantity labels attribute reductions to the original exposure first
+(FIFO), then to projected adds. Both percentages use the original open quantity
+as the denominator. P&L uses the weighted-average entry basis.
 
 The compact cross-maintenance display uses a single unified account's USDC
 collateral less isolated margin, and exchange margin tiers from market metadata.
 Post-adds assumes all same-direction resting limit adds attached to current
 positions fill, while mark and collateral remain fixed. It is unavailable for
 multiple independent accounts, unsupported account modes, isolated adds, or
-missing tier data. Other pending orders, price movement and add fees are not
-modeled; the result is not a liquidation forecast.
+missing tier data. An unknown position margin mode makes both ratios
+unavailable. An explicit malformed margin table is unusable. For an absent
+table, CE only uses the exchange's implicit flat tier when its ID is below
+50 and matches the descriptor's maximum leverage. Other pending orders, price
+movement and add fees are outside the estimate.

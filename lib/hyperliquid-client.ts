@@ -217,6 +217,32 @@ function normalizeState(raw: unknown): RawState {
   };
 }
 
+type MaintenanceTiers = NonNullable<HyperliquidMarketContext["maintenanceTiers"]>;
+
+function normalizeMaintenanceTiers(raw: unknown): MaintenanceTiers | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rawTiers = (raw as RecordValue).marginTiers;
+  if (!Array.isArray(rawTiers) || rawTiers.length === 0) return null;
+
+  const tiers: MaintenanceTiers = [];
+  for (const tier of rawTiers) {
+    if (!tier || typeof tier !== "object" || Array.isArray(tier)) return null;
+    const row = tier as RecordValue;
+    if (typeof row.lowerBound === "string" && !row.lowerBound.trim()) return null;
+    const lowerBound = numberOrNull(row.lowerBound);
+    const maxLeverage = integerOrNull(row.maxLeverage);
+    if (lowerBound === null || maxLeverage === null || maxLeverage <= 0) return null;
+    const previous = tiers.at(-1);
+    if (previous) {
+      if (lowerBound <= previous.lowerBound || maxLeverage > previous.maxLeverage) return null;
+    } else if (lowerBound !== 0) {
+      return null;
+    }
+    tiers.push({ lowerBound, maxLeverage });
+  }
+  return tiers;
+}
+
 function normalizeContexts(raw: unknown, dex: string): Map<string, HyperliquidMarketContext> {
   const response = asArray(raw, "market contexts");
   if (response.length !== 2) throw new HyperliquidApiError("Malformed Hyperliquid market contexts.");
@@ -224,19 +250,14 @@ function normalizeContexts(raw: unknown, dex: string): Map<string, HyperliquidMa
   const universe = asArray(meta.universe, "market universe");
   const contexts = asArray(response[1], "market context entries");
   const normalized = new Map<string, HyperliquidMarketContext>();
-  const marginTables = new Map<number, Array<{ lowerBound: number; maxLeverage: number }>>();
-  if (Array.isArray(meta.marginTables)) for (const item of meta.marginTables) {
-    if (!Array.isArray(item) || item.length < 2 || !item[1] || typeof item[1] !== "object") continue;
-    const id = numberOrNull(item[0]);
-    const rawTiers = (item[1] as RecordValue).marginTiers;
-    if (id === null || !Array.isArray(rawTiers)) continue;
-    const tiers = rawTiers.map((tier: unknown) => {
-      if (!tier || typeof tier !== "object" || Array.isArray(tier)) return null;
-      const row = tier as RecordValue;
-      const lowerBound = numberOrNull(row.lowerBound), maxLeverage = numberOrNull(row.maxLeverage);
-      return lowerBound === null || maxLeverage === null ? null : { lowerBound, maxLeverage };
-    });
-    if (tiers.every((tier): tier is { lowerBound: number; maxLeverage: number } => tier !== null)) marginTables.set(id, tiers);
+  const rawMarginTables = Array.isArray(meta.marginTables) ? meta.marginTables : null;
+  const marginTables = new Map<number, MaintenanceTiers | null>();
+  for (const item of rawMarginTables ?? []) {
+    if (!Array.isArray(item)) continue;
+    const id = integerOrNull(item[0]);
+    if (id === null || id <= 0) continue;
+    // Keep invalid and duplicate IDs present so an explicit table cannot fall back to an implicit tier.
+    marginTables.set(id, marginTables.has(id) ? null : normalizeMaintenanceTiers(item[1]));
   }
   universe.forEach((asset, index) => {
     const descriptor = asRecord(asset, "market descriptor");
@@ -244,20 +265,20 @@ function normalizeContexts(raw: unknown, dex: string): Map<string, HyperliquidMa
     const context = contexts[index] ? asRecord(contexts[index], "market context") : null;
     if (!coin || !context) return;
     const id = marketId(dex, coin);
+    const maxLeverage = integerOrNull(descriptor.maxLeverage);
     normalized.set(id, {
       marketId: id, coin, dex, markPrice: numberOrNull(context.markPx), midPrice: numberOrNull(context.midPx),
       funding: numberOrNull(context.funding), openInterest: numberOrNull(context.openInterest),
       previousDayPrice: numberOrNull(context.prevDayPx), dayNotionalVolume: numberOrNull(context.dayNtlVlm),
       szDecimals: integerOrNull(descriptor.szDecimals),
       maintenanceTiers: (() => {
-        const id = integerOrNull(descriptor.marginTableId);
-        if (id === null) return null;
-        return marginTables.get(id) ?? (id > 0 && id < 50 ? [{ lowerBound: 0, maxLeverage: id }] : null);
+        const tableId = integerOrNull(descriptor.marginTableId);
+        if (!rawMarginTables || tableId === null || tableId <= 0) return null;
+        const explicitTiers = marginTables.get(tableId);
+        if (explicitTiers !== undefined) return explicitTiers;
+        return tableId < 50 && tableId === maxLeverage ? [{ lowerBound: 0, maxLeverage: tableId }] : null;
       })(),
-      maxLeverage: (() => {
-        const leverage = integerOrNull(descriptor.maxLeverage);
-        return leverage !== null && leverage > 0 ? leverage : null;
-      })(),
+      maxLeverage: maxLeverage !== null && maxLeverage > 0 ? maxLeverage : null,
     });
   });
   return normalized;
