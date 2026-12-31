@@ -1,20 +1,18 @@
-# Deferred: Latent Entry Risk (Hyper Core)
+# Latent Entry Risk (Hyper Core)
 
-**Status:** Not implemented — follow-up issue.
+**Status:** Implemented in the Hyperliquid snapshot and Perps UI (`latentEntryOrders`, **LATENT ENTRY RISK** panel).
 
 ## Problem
 
-Non-reduce-only entry orders on markets with no currently open position can remain live after a position is closed. CE currently attaches open orders only to markets with non-zero positions, so these resting bids are fetched and then dropped.
+Non-reduce-only entry orders on native perp markets with no currently open position can remain live after a position is closed. Without a separate surface, resting bids on flat accounts were fetched for position association but never shown.
 
-Example: FARTCOIN resting bids after the position was closed.
+## Shipped behavior
 
-## Scope for future fix
+- One native (`dex: ""`) `frontendOpenOrders` read per discovered account, including flat accounts; HIP-3 order reads remain active-position-only.
+- Eligible orders: explicit non-reduce-only, non-position-TP/SL, native perp universe membership, no non-zero native position on the **same account**.
+- Surfaced as **LATENT ENTRY RISK** above Open Positions; excluded from `positions`, stop-path risk, campaign accounting, UAR/post-adds stress, and CE posture.
+- Failed native order reads or required native metadata for verification abort a fresh snapshot (`STALE` / `ERROR` per cache rules). Older snapshots without `latentEntryOrders` show unavailable coverage, not confirmed empty.
 
-- Detect non-reduce-only entry orders on **Hyper Core / native DEX only** (not every HIP-3 DEX).
-- Surface as **LATENT ENTRY RISK** — separate from stop-path risk and collateral stress.
-- Do not include in exact current stop-path risk when no deterministic prospective stop exists for the future position.
-- Do not pretend the order is protected.
+## Out of scope
 
-## Out of scope for collateral stress PR
-
-This issue is independent of Unified Account Ratio / collateral stress modeling.
+Unified USDC / cross unrealized P&L collateral baseline (see Hyperliquid SDK issue #346) remains a separate stress follow-up.

@@ -163,3 +163,28 @@ test("skeletal rail rows preserve input steps and use keys scoped by label, pric
   const key = 'key={`${node.label}-${node.price}-${index}`}';
   assert.equal(stripSource.split(key).length - 1, 3);
 });
+
+const latentUrl = new URL("../components/PerpsLatentEntryRisk.tsx", import.meta.url);
+const { PerpsLatentEntryRisk } = await import(latentUrl.href) as typeof import("../components/PerpsLatentEntryRisk.tsx");
+
+test("PerpsLatentEntryRisk renders populated, empty, and unavailable coverage states", () => {
+  const accounts = [{ id: "a", address: "0x1", kind: "MASTER" as const, name: "Master" }];
+  const populated = renderToStaticMarkup(createElement(PerpsLatentEntryRisk, {
+    orders: [{ accountId: "a", orderId: "1", marketId: "FARTCOIN", side: "BUY", orderType: "Limit", limitPrice: 0.4, triggerPrice: null, remainingSize: 10, limitNotionalUsd: 4, isTrigger: false }],
+    accounts, snapshotStatus: "LIVE", refreshedAt: "2026-01-01T00:00:00Z",
+  }));
+  assert.match(populated, /LATENT ENTRY RISK/);
+  assert.match(populated, /FARTCOIN/);
+  const empty = renderToStaticMarkup(createElement(PerpsLatentEntryRisk, { orders: [], accounts, snapshotStatus: "LIVE", refreshedAt: "2026-01-01T00:00:00Z" }));
+  assert.match(empty, /NO LATENT NATIVE ENTRIES/);
+  const unavailable = renderToStaticMarkup(createElement(PerpsLatentEntryRisk, { orders: undefined, accounts, snapshotStatus: "STALE", refreshedAt: "2026-01-01T00:00:00Z" }));
+  assert.match(unavailable, /COVERAGE UNAVAILABLE/);
+});
+
+test("latent entry orders do not inflate portfolio perp summary risk totals", () => {
+  const p = position();
+  const risks = new Map([[p.id, calculatePerpPositionRisk(p, 100)]]);
+  const withLatent = snapshot([p]);
+  withLatent.latentEntryOrders = [{ accountId: "a", orderId: "99", marketId: "FARTCOIN", side: "BUY", orderType: "Limit", limitPrice: 1, triggerPrice: null, remainingSize: 1_000_000, limitNotionalUsd: 1_000_000, isTrigger: false }];
+  assert.deepEqual(portfolioPerpSummary(withLatent, risks), portfolioPerpSummary(snapshot([p]), risks));
+});

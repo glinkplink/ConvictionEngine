@@ -38,7 +38,7 @@ Role-specific Grokbot contracts under `docs/agents/grokbots/` are **not** standa
 - `docs/TRADE_REVIEW_ENGINE.md`
 - `docs/HISTORICAL_PERP_REPLAY.md`
 - `docs/PERP_DECISION_JOURNAL.md`
-- `docs/issues/PERPS_LATENT_ENTRY_RISK.md` — deferred issue, not current behavior
+- `docs/issues/PERPS_LATENT_ENTRY_RISK.md` — native resting entry exposure when flat; UI and snapshot contract
 
 **Read when** touching perp positions, risk, campaigns, Hyperliquid data, pending orders, TP/payoff paths, LLM analysis packets, position sizing, risk classification, trade review, or replay.
 

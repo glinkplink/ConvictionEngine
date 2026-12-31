@@ -77,6 +77,14 @@ entry, mark, value, unrealized P/L, return on equity, leverage/margin mode,
 liquidation price, funding, open interest, previous-day price, daily notional
 volume, and fact-derived risk display metrics.
 
+Optional `latentEntryOrders` on every successful fresh snapshot lists
+native perp resting entries on flat markets for that account: account ID,
+order ID, market ID, side, order type, limit and trigger prices, remaining
+size, limit notional (non-trigger limits only), and trigger flag. Trigger
+orders retain unknown fill economics; limit notional is `limitPx × sz` at the
+resting bound. Cached snapshots without the field leave UI coverage
+unavailable rather than confirmed empty.
+
 Open order normalization preserves Hyperliquid's explicit `isTrigger`,
 `triggerCondition`, `isPositionTpsl`, order type, side, market, reduce-only flag,
 price, and quantity. Only matching closing-side reduce-only or position TP/SL
@@ -163,9 +171,12 @@ append-only collector can retain their history without changing
   uses portfolio-day equity minus staking-account HYPE rather than summed HIP-3 DEX
   clearinghouse states or USDC-plus-reconstructed-P/L. Available Balance uses
   `tokenToAvailableAfterMaintenance`, not `withdrawable`.
-- The current page queries open orders for DEX/account pairs with non-zero
-  positions, because the page is an open-position risk surface rather than an
-  order-entry blotter.
+- Every refresh issues one native (`dex: ""`) open-order request per
+  discovered account so flat resting native entries are not dropped. HIP-3
+  open-order requests remain limited to DEX/account pairs with non-zero
+  positions. Eligible native entry orders on markets with no open native
+  position are normalized into `latentEntryOrders` and shown in **LATENT ENTRY
+  RISK**; they are not merged into `positions` or CE stop-path risk.
 - Recent fills support bounded campaign reconstruction and Trade Review, but do
   not provide complete lifetime history or a tax-lot accounting engine.
 - No trade recommendation, position sizing, or CE action state is generated

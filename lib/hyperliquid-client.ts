@@ -11,6 +11,7 @@ import {
   type HyperliquidHistory,
   type HyperliquidHistoricalFill,
   type HyperliquidL2Book,
+  type HyperliquidLatentEntryOrder,
   type HyperliquidMarketContext,
   type HyperliquidMarketTrade,
   type HyperliquidOrder,
@@ -302,6 +303,75 @@ function traderPnlFromCumFunding(apiValue: number | null): number | null {
   return apiValue === null ? null : -apiValue;
 }
 
+function latentLimitNotionalUsd(order: HyperliquidOrder): number | null {
+  if (order.isTrigger) return null;
+  const { limitPrice, size } = order;
+  if (limitPrice === null || size === null || !Number.isFinite(limitPrice) || !Number.isFinite(size) || limitPrice <= 0 || size <= 0) return null;
+  return limitPrice * size;
+}
+
+function nativeOpenMarketIds(successfulStates: Array<{ account: HyperliquidAccount; dex: HyperliquidDex; state: RawState }>): Map<string, Set<string>> {
+  const byAccount = new Map<string, Set<string>>();
+  for (const { account, dex, state } of successfulStates) {
+    if (dex.id !== "") continue;
+    const markets = byAccount.get(account.id) ?? new Set<string>();
+    for (const { position } of state.positions) {
+      const coin = stringOrNull(position.coin);
+      const size = numberOrNull(position.szi);
+      if (coin && size !== null && size !== 0) markets.add(marketId("", coin));
+    }
+    byAccount.set(account.id, markets);
+  }
+  return byAccount;
+}
+
+export function buildLatentEntryOrders({
+  accounts,
+  nativeOrdersByAccount,
+  openNativeMarketsByAccount,
+  nativePerpMarketIds,
+}: {
+  accounts: HyperliquidAccount[];
+  nativeOrdersByAccount: Map<string, HyperliquidOrder[]>;
+  openNativeMarketsByAccount: Map<string, Set<string>>;
+  nativePerpMarketIds: Set<string>;
+}): HyperliquidLatentEntryOrder[] {
+  const rows: HyperliquidLatentEntryOrder[] = [];
+  for (const account of accounts) {
+    const openMarkets = openNativeMarketsByAccount.get(account.id) ?? new Set<string>();
+    for (const order of nativeOrdersByAccount.get(account.id) ?? []) {
+      if (order.reduceOnly || order.isPositionTpsl) continue;
+      if (openMarkets.has(order.marketId)) continue;
+      if (!nativePerpMarketIds.has(order.marketId)) continue;
+      rows.push({
+        accountId: account.id,
+        orderId: order.id,
+        marketId: order.marketId,
+        side: order.side,
+        orderType: order.orderType,
+        limitPrice: order.limitPrice,
+        triggerPrice: order.isTrigger && order.triggerPrice !== null && order.triggerPrice > 0 ? order.triggerPrice : null,
+        remainingSize: order.size,
+        limitNotionalUsd: latentLimitNotionalUsd(order),
+        isTrigger: order.isTrigger,
+      });
+    }
+  }
+  return rows;
+}
+
+function latentEntryNeedsNativeMeta(accounts: HyperliquidAccount[], nativeOrdersByAccount: Map<string, HyperliquidOrder[]>, openNativeMarketsByAccount: Map<string, Set<string>>): boolean {
+  for (const account of accounts) {
+    const openMarkets = openNativeMarketsByAccount.get(account.id) ?? new Set<string>();
+    for (const order of nativeOrdersByAccount.get(account.id) ?? []) {
+      if (order.reduceOnly || order.isPositionTpsl) continue;
+      if (openMarkets.has(order.marketId)) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
 function normalizePosition({ raw, account, dex, accountValue, context, orders, fills }: {
   raw: RecordValue; account: HyperliquidAccount; dex: string; accountValue: number | null; context: HyperliquidMarketContext | undefined; orders: HyperliquidOrder[]; fills: HyperliquidFill[];
 }): HyperliquidPosition | null {
@@ -555,9 +625,20 @@ export class HyperliquidClient {
       const id = marketId(dex.id, coin); const keys = new Set([id, coin, displaySymbol(coin)]);
       keys.forEach((key) => knownMarkets.set(key, [...(knownMarkets.get(key) ?? []), id]));
     }));
-    const ordersSettled = await Promise.allSettled(successfulStates.filter(({ account, dex }) => activeStateKeys.has(`${account.id}:${dex.id}`)).map(async ({ account, dex }) => [`${account.id}:${dex.id}`, await this.getOpenOrders(account.address, dex.id)] as const));
+    const nativeOrdersByAccount = new Map<string, HyperliquidOrder[]>();
+    const nativeOrderResults = await Promise.allSettled(accounts.map(async (account) => {
+      const coverage = await this.getOpenOrdersCoverage(account.address, "");
+      if (coverage.error) throw new HyperliquidApiError(coverage.error);
+      return [account.id, coverage.orders] as const;
+    }));
+    for (const result of nativeOrderResults) {
+      if (result.status === "rejected") throw result.reason instanceof HyperliquidApiError ? result.reason : new HyperliquidApiError("Native open-order read failed.");
+      nativeOrdersByAccount.set(result.value[0], result.value[1]);
+    }
     const ordersByState = new Map<string, HyperliquidOrder[]>();
-    ordersSettled.forEach((result) => {
+    for (const account of accounts) ordersByState.set(`${account.id}:`, nativeOrdersByAccount.get(account.id) ?? []);
+    const hip3OrdersSettled = await Promise.allSettled(successfulStates.filter(({ account, dex }) => dex.id !== "" && activeStateKeys.has(`${account.id}:${dex.id}`)).map(async ({ account, dex }) => [`${account.id}:${dex.id}`, await this.getOpenOrders(account.address, dex.id)] as const));
+    hip3OrdersSettled.forEach((result) => {
       if (result.status === "fulfilled") ordersByState.set(result.value[0], result.value[1]);
       else skippedRequests.push(result.reason instanceof Error ? result.reason.message : "Open-orders request failed");
     });
@@ -617,10 +698,20 @@ export class HyperliquidClient {
         openPositions: accountPositions.length,
       });
     });
+    const openNativeMarketsByAccount = nativeOpenMarketIds(successfulStates);
+    let nativePerpMarketIds = new Set<string>();
+    if (latentEntryNeedsNativeMeta(accounts, nativeOrdersByAccount, openNativeMarketsByAccount)) {
+      try {
+        nativePerpMarketIds = new Set([...(await this.getMarketContexts("")).keys()]);
+      } catch (error) {
+        throw new HyperliquidApiError(error instanceof Error ? error.message : "Native perp metadata read failed.");
+      }
+    }
+    const latentEntryOrders = buildLatentEntryOrders({ accounts, nativeOrdersByAccount, openNativeMarketsByAccount, nativePerpMarketIds });
     const masterMode = abstractionByAccount.get(accounts[0]?.id ?? "") ?? null;
     return {
       version: "hyperliquid-account-snapshot/1", source: "HYPERLIQUID", masterAddress: normalizeHyperliquidAddress(masterAddress), refreshedAt: new Date().toISOString(),
-      accounts, dexes, accountStates, accountSummaries, spotUsdc, positions, histories,
+      accounts, dexes, accountStates, accountSummaries, spotUsdc, positions, latentEntryOrders, histories,
       overview: {
         accountValue: sum(accountSummaries.map((item) => item.accountValue)),
         usdcBalance: sum(accountSummaries.map((item) => item.usdcBalance)),
