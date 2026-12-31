@@ -76,9 +76,9 @@ function decimalOrNull(value: unknown): number | null {
   return numberOrNull(value);
 }
 
-function positiveDecimalOrNull(value: unknown): number | null {
+function nonnegativeDecimalOrNull(value: unknown): number | null {
   const parsed = decimalOrNull(value);
-  return parsed !== null && parsed > 0 ? parsed : null;
+  return parsed !== null && parsed >= 0 ? parsed : null;
 }
 
 function integerOrNull(value: unknown): number | null {
@@ -360,7 +360,7 @@ export function buildLatentEntryOrders({
         marketId: order.marketId,
         side: order.side,
         orderType: order.orderType,
-        limitPrice: order.limitPrice,
+        limitPrice: order.limitPrice !== null && order.limitPrice > 0 ? order.limitPrice : null,
         triggerPrice: order.isTrigger && order.triggerPrice !== null && order.triggerPrice > 0 ? order.triggerPrice : null,
         remainingSize: order.size,
         limitNotionalUsd: latentLimitNotionalUsd(order),
@@ -503,24 +503,30 @@ export class HyperliquidClient {
       return { dex, orders: [], malformedCount: 0, complete: false, error: error instanceof Error ? error.message : "open-order read failed" };
     }
     const orders: HyperliquidOrder[] = [];
+    const seenIds = new Set<string>();
     let malformedCount = 0;
     for (const order of raw) {
       try {
         const record = asRecord(order, "open order");
-        if (strictNativeFields && [record.reduceOnly, record.isPositionTpsl, record.isTrigger].some((flag) => typeof flag !== "boolean")) {
-          malformedCount += 1;
-          continue;
-        }
         const normalized = normalizeOrder(record, dex);
-        if (!normalized || (strictNativeFields && (!normalized.id || normalized.id.trim() !== normalized.id || normalized.coin.trim() !== normalized.coin))) {
+        if (!normalized) {
           malformedCount += 1;
           continue;
         }
         if (strictNativeFields) {
-          normalized.limitPrice = positiveDecimalOrNull(record.limitPx);
-          normalized.triggerPrice = positiveDecimalOrNull(record.triggerPx);
-          normalized.size = positiveDecimalOrNull(record.sz);
-          normalized.originalSize = positiveDecimalOrNull(record.origSz);
+          const flags = [record.reduceOnly, record.isPositionTpsl, record.isTrigger];
+          if (flags.some((flag) => typeof flag !== "boolean") || !normalized.id || seenIds.has(normalized.id)
+            || normalized.id.trim() !== normalized.id || normalized.coin.trim() !== normalized.coin) {
+            malformedCount += 1;
+            continue;
+          }
+          seenIds.add(normalized.id);
+          normalized.limitPrice = nonnegativeDecimalOrNull(record.limitPx);
+          const trigger = nonnegativeDecimalOrNull(record.triggerPx);
+          normalized.triggerPrice = trigger === 0 ? null : trigger;
+          // A zero-sized trigger can close the whole position.
+          normalized.size = nonnegativeDecimalOrNull(record.sz);
+          normalized.originalSize = nonnegativeDecimalOrNull(record.origSz);
         }
         orders.push(normalized);
       } catch {

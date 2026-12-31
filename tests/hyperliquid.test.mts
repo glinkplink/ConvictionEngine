@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { buildLatentEntryOrders, HyperliquidApiError, HyperliquidClient } from "../lib/hyperliquid-client.ts";
+import { calculatePerpPositionRisk } from "../engine/perp-risk.ts";
+import { isWholePositionOrder } from "../lib/hyperliquid-order-classify.ts";
 import { refreshHyperliquidAccount } from "../lib/hyperliquid-service.ts";
 
 const fixture = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "fixtures/hyperliquid-account-sanitized.json"), "utf8"));
@@ -434,6 +436,30 @@ test("detects latent native entries on flat accounts and excludes position, redu
   assert.equal(hip3OrderCalls, 0);
 });
 
+test("native snapshot preserves the whole-position sentinel on zero-size reduce-only triggers", async () => {
+  const client = new HyperliquidClient(async (input, init) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.type === "frontendOpenOrders" && body.user === fixture.master && body.dex === "") {
+      return new Response(JSON.stringify([{
+        coin: "SOL", oid: 700, side: "A", orderType: "Stop Market", isTrigger: true, reduceOnly: true,
+        isPositionTpsl: false, triggerPx: "90", limitPx: "0", sz: "0.0", origSz: "0.0",
+      }]));
+    }
+    return fixtureFetch()(input, init);
+  });
+  const snapshot = await client.getAccountSnapshot(fixture.master);
+  const position = snapshot.positions.find(({ marketId }) => marketId === "SOL");
+  assert.ok(position);
+  const stop = position.orders.find(({ id }) => id === "700");
+  assert.ok(stop);
+  assert.equal(stop.size, 0);
+  assert.equal(isWholePositionOrder(stop), true);
+  const risk = calculatePerpPositionRisk(position, snapshot.overview.accountValue);
+  assert.equal(risk.protection, "FULL");
+  assert.equal(risk.maxPlannedRiskPnl, -20);
+  assert.equal(snapshot.latentEntryOrders?.length, 0);
+});
+
 test("retains latent rows with invalid price or size as unavailable notional", () => {
   const accounts = [{ id: "master:x", address: "0x1", kind: "MASTER" as const, name: null }];
   const order = (id: string, overrides: Record<string, unknown>) => ({
@@ -520,12 +546,12 @@ test("incomplete native observations preserve a populated latent cache and fail 
     isPositionTpsl: false, limitPx: "95", sz: "1",
   };
   const makeClient = ({
-    order = entry, positionSize, universe,
-  }: { order?: Record<string, unknown>; positionSize?: string; universe?: unknown[] } = {}) =>
+    order = entry, positionSize, universe, duplicateOrder,
+  }: { order?: Record<string, unknown>; positionSize?: string; universe?: unknown[]; duplicateOrder?: boolean } = {}) =>
     new HyperliquidClient(async (input, init) => {
       const body = JSON.parse(String(init?.body ?? "{}"));
       if (body.type === "frontendOpenOrders" && body.user === fixture.subaccount && body.dex === "") {
-        return new Response(JSON.stringify([order]));
+        return new Response(JSON.stringify(duplicateOrder ? [order, order] : [order]));
       }
       if (body.type === "clearinghouseState" && body.user === fixture.subaccount && body.dex === "" && positionSize !== undefined) {
         return new Response(JSON.stringify({
@@ -543,6 +569,7 @@ test("incomplete native observations preserve a populated latent cache and fail 
   const cases = [
     { label: "missing order ID", order: { ...entry, oid: undefined } },
     { label: "blank order ID", order: { ...entry, oid: " " } },
+    { label: "duplicate order ID", duplicateOrder: true },
     { label: "unresolved padded symbol", order: { ...entry, coin: "SOL " } },
     { label: "missing reduce-only flag", order: { ...entry, reduceOnly: undefined } },
     { label: "invalid position TP/SL flag", order: { ...entry, isPositionTpsl: "false" } },
