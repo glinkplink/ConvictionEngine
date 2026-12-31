@@ -210,12 +210,6 @@ export function resolveConfiguredHyperliquidAddress(stored: { masterAddress: str
     || null;
 }
 
-function campaignsCoverFills(fills: TradeReviewFill[], campaigns: TradeReviewCampaign[]): boolean {
-  const covered = new Set(campaigns.flatMap((campaign) => campaign.fillIds));
-  return fills
-    .filter((fill) => fill.marketId && fill.marketIdentityStatus === "RESOLVED" && fill.occurredAt)
-    .every((fill) => covered.has(fill.id));
-}
 function toReplayCandle(candle: Awaited<ReturnType<HyperliquidClient["getCandles"]>>[number]): ReplayCandle {
   return { marketId: candle.marketId, interval: candle.interval as ReplayInterval, startedAt: candle.startedAt, closedAt: candle.closedAt,
     open: candle.open, high: candle.high, low: candle.low, close: candle.close, volume: candle.volume, trades: candle.trades };
@@ -347,8 +341,7 @@ export async function syncTradeReviewFills({ masterAddress, store, client = new 
     const unique = [...new Map(fetched.map((fill) => [fill.id, fill])).values()];
     const novel = unique.filter((fill) => !knownIds.has(fill.id));
     if (unique.length) await destination.upsertFills(unique);
-    const stored = await destination.readData();
-    if (novel.length || !campaignsCoverFills(stored.fills, stored.campaigns)) await writeDerivedState(destination);
+    await writeDerivedState(destination);
     const coverage = accountCoverage.some((account) => account.coverage === "PARTIAL_AVAILABLE_WINDOW")
       ? "PARTIAL_AVAILABLE_WINDOW"
       : "FULL_AVAILABLE_WINDOW";

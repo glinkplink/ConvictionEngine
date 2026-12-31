@@ -5,13 +5,15 @@ import path from "node:path";
 import test from "node:test";
 import type { HyperliquidHistoricalFill } from "../data/hyperliquid.ts";
 import type { TradeReviewFill } from "../data/trade-review.ts";
+import { TRADE_REVIEW_ENGINE_VERSION } from "../data/trade-review.ts";
 import { calculateClosedCampaignPerformance } from "../engine/perp-performance.ts";
-import { reconstructCampaigns } from "../engine/trade-review.ts";
+import { reconstructCampaigns, reviewCampaign } from "../engine/trade-review.ts";
 import { createSqliteTradeReviewStore, resetTradeReviewStore } from "../db/trade-review-store.ts";
 import { closeSqliteConnection } from "../db/sqlite-connection.ts";
 import {
   fetchAccountReviewFills,
   loadTradeReviewDashboardWithFillSync,
+  readTradeReviewDashboard,
   resolveConfiguredHyperliquidAddress,
   syncTradeReviewFills,
   syncTradeReviewHistory,
@@ -586,6 +588,209 @@ test("fill sync fails closed when a fill timestamp is missing", async () => {
     assert.ok(sync.error);
     assert.equal((await store.readData()).fills.length, 0);
     assert.equal(calculateClosedCampaignPerformance(reconstructCampaigns((await store.readData()).fills)).sampleSize, 0);
+  });
+});
+
+function holeFillUniverse(): HyperliquidHistoricalFill[] {
+  return [
+    historicalFill("hole-entry", BASE + 20_000),
+    {
+      ...historicalFill("hole-exit", BASE + 20_020),
+      side: "SELL",
+      startPosition: 2,
+      size: 2,
+      closedPnl: 12,
+    },
+  ];
+}
+
+async function seedStoredFullReviewHole(
+  store: ReturnType<typeof createSqliteTradeReviewStore>,
+  reviewEngineVersion: string = TRADE_REVIEW_ENGINE_VERSION,
+) {
+  const entryAt = new Date(BASE + 20_000).toISOString();
+  const exitAt = new Date(BASE + 20_020).toISOString();
+  const fills = [
+    reviewFill("hole-entry", entryAt, 0, 0, "BUY"),
+    { ...reviewFill("hole-exit", exitAt, 12, 2, "SELL"), size: 2 },
+  ];
+  await store.upsertFills(fills);
+  const holeId = `${ACCOUNT}:hole-entry`;
+  const campaigns = reconstructCampaigns(fills).map((campaign) => (campaign.fillIds.includes(holeId)
+    ? { ...campaign, dataCompleteness: "FULL_REVIEW" as const, reviewType: "RECONSTRUCTED" as const }
+    : campaign));
+  await store.replaceCampaigns(campaigns);
+  const reviewedAt = new Date().toISOString();
+  const reviews = campaigns.map((campaign) => ({
+    ...reviewCampaign(campaign, [], { candles: [], reviewedAt, historicalCampaigns: campaigns }),
+    reviewEngineVersion,
+  }));
+  await store.insertReviews(reviews);
+  assert.equal(campaigns.find((campaign) => campaign.fillIds.includes(holeId))?.dataCompleteness, "FULL_REVIEW");
+  assert.ok(reviews.every((review) => review.behavioral && review.reviewEngineVersion === reviewEngineVersion));
+  return { fills, holeId };
+}
+
+test("stored FULL_REVIEW hole heals on successful fill sync and dashboard load", async () => {
+  await withDatabase("stored-hole-sync", async (store) => {
+    const universe = holeFillUniverse();
+    await seedStoredFullReviewHole(store);
+    const sync = await syncTradeReviewFills({
+      masterAddress: MASTER,
+      store,
+      client: buildWindowedFillClient(universe),
+    });
+    assert.equal(sync.error, null);
+    assert.equal(sync.status, "LIVE");
+    assert.equal(sync.importedFillCount, 0);
+    const storedHole = (await store.readData()).campaigns.find((campaign) => campaign.fillIds.includes(`${ACCOUNT}:hole-entry`));
+    assert.equal(storedHole?.dataCompleteness, "PARTIAL_REVIEW");
+    const dashboard = await loadTradeReviewDashboardWithFillSync(store, MASTER, buildWindowedFillClient(universe));
+    assert.equal(dashboard.fillSync.status, "LIVE");
+    const hole = dashboard.campaigns.find((campaign) => campaign.fillIds.includes(`${ACCOUNT}:hole-entry`));
+    assert.equal(hole?.dataCompleteness, "PARTIAL_REVIEW");
+    const performance = calculateClosedCampaignPerformance(dashboard.campaigns);
+    assert.equal(performance.sampleSize, 0);
+    assert.equal(performance.excludedIncomplete, 1);
+    assert.notEqual(performance.netRealized, 12);
+  });
+});
+
+test("stored FULL_REVIEW hole is excluded after SKIPPED fill sync dashboard load", async () => {
+  await withDatabase("stored-hole-skipped", async (store) => {
+    await seedStoredFullReviewHole(store, "trade-review-v2.1.0");
+    const dashboard = await loadTradeReviewDashboardWithFillSync(store, null);
+    assert.equal(dashboard.fillSync.status, "SKIPPED");
+    const hole = dashboard.campaigns.find((campaign) => campaign.fillIds.includes(`${ACCOUNT}:hole-entry`));
+    assert.equal(hole?.dataCompleteness, "PARTIAL_REVIEW");
+    const performance = calculateClosedCampaignPerformance(dashboard.campaigns);
+    assert.equal(performance.sampleSize, 0);
+    assert.equal(performance.excludedIncomplete, 1);
+  });
+});
+
+test("readTradeReviewDashboard rebuilds stored FULL_REVIEW holes without fill sync", async () => {
+  await withDatabase("stored-hole-read", async (store) => {
+    await seedStoredFullReviewHole(store, "trade-review-v2.1.0");
+    const dashboard = await readTradeReviewDashboard(store);
+    const hole = dashboard.campaigns.find((campaign) => campaign.fillIds.includes(`${ACCOUNT}:hole-entry`));
+    assert.equal(hole?.dataCompleteness, "PARTIAL_REVIEW");
+    assert.equal(calculateClosedCampaignPerformance(dashboard.campaigns).sampleSize, 0);
+  });
+});
+
+test("complete stored campaign stays performance-eligible after no-new-fill sync", async () => {
+  await withDatabase("stored-complete-sync", async (store) => {
+    const openAt = new Date(BASE).toISOString();
+    const closeAt = new Date(BASE + 60_000).toISOString();
+    const fills = [
+      reviewFill("open", openAt, 0, 0, "BUY"),
+      reviewFill("close", closeAt, 8, 1, "SELL"),
+    ];
+    await store.upsertFills(fills);
+    const campaigns = reconstructCampaigns(fills);
+    await store.replaceCampaigns(campaigns);
+    const reviewedAt = new Date().toISOString();
+    await store.insertReviews(campaigns.map((campaign) => reviewCampaign(campaign, [], {
+      candles: [], reviewedAt, historicalCampaigns: campaigns,
+    })));
+    const latest = [
+      historicalFill("open", Date.parse(openAt)),
+      { ...historicalFill("close", Date.parse(closeAt)), side: "SELL", startPosition: 1, closedPnl: 8 },
+    ];
+    const sync = await syncTradeReviewFills({
+      masterAddress: MASTER,
+      store,
+      client: buildWindowedFillClient(latest),
+    });
+    assert.equal(sync.status, "LIVE");
+    assert.equal(sync.importedFillCount, 0);
+    const dashboard = await loadTradeReviewDashboardWithFillSync(store, MASTER, buildWindowedFillClient(latest));
+    const performance = calculateClosedCampaignPerformance(dashboard.campaigns);
+    assert.equal(performance.sampleSize, 1);
+    assert.equal(performance.netRealized, 8);
+  });
+});
+
+test("failed fill sync keeps last-known-good performance totals", async () => {
+  await withDatabase("failed-sync-performance", async (store) => {
+    const fills = [
+      reviewFill("open", new Date(BASE).toISOString(), 0, 0, "BUY"),
+      reviewFill("close", new Date(BASE + 60_000).toISOString(), 8, 1, "SELL"),
+    ];
+    await store.upsertFills(fills);
+    const campaigns = reconstructCampaigns(fills);
+    await store.replaceCampaigns(campaigns);
+    const before = calculateClosedCampaignPerformance(campaigns);
+    assert.equal(before.sampleSize, 1);
+    const failing = await syncTradeReviewFills({
+      masterAddress: MASTER,
+      store,
+      client: {
+        getAccounts: async () => { throw new Error("Hyperliquid unavailable"); },
+        getHistoricalFills: async () => [],
+        getHistoricalFillsByTime: async () => [],
+      },
+    });
+    assert.equal(failing.status, "STALE");
+    assert.equal(reconstructCampaigns((await store.readData()).fills).length, 1);
+    assert.equal((await store.readData()).campaigns.length, 1);
+    assert.equal((await store.readData()).campaigns[0]?.dataCompleteness, "FULL_REVIEW");
+    const dashboard = await loadTradeReviewDashboardWithFillSync(store, MASTER, {
+      getAccounts: async () => { throw new Error("Hyperliquid unavailable"); },
+      getHistoricalFills: async () => [],
+      getHistoricalFillsByTime: async () => [],
+    });
+    assert.equal(dashboard.fillSync.status, "STALE");
+    assert.equal(calculateClosedCampaignPerformance(dashboard.campaigns).sampleSize, 1);
+    assert.equal(calculateClosedCampaignPerformance(dashboard.campaigns).netRealized, 8);
+  });
+});
+
+test("incremental fill sync fails closed on page-cap overflow and keeps last-known-good fills", async () => {
+  await withDatabase("incremental-page-cap", async (store) => {
+    const universe = Array.from({ length: 50_000 }, (_, index) => historicalFill(`cap:${index}`, BASE + index));
+    const anchor = newestFills(universe)[0]!;
+    await store.upsertFills([{
+      id: anchor.id,
+      accountAddress: anchor.accountAddress,
+      marketId: anchor.marketId,
+      marketIdentityStatus: anchor.marketIdentityStatus,
+      coin: anchor.coin,
+      side: anchor.side,
+      direction: anchor.direction,
+      price: anchor.price,
+      size: anchor.size,
+      startPosition: anchor.startPosition,
+      closedPnl: anchor.closedPnl,
+      fee: anchor.fee,
+      feeToken: anchor.feeToken,
+      occurredAt: anchor.timestamp!,
+      source: "HYPERLIQUID",
+    }]);
+    const sync = await syncTradeReviewFills({
+      masterAddress: MASTER,
+      store,
+      client: buildWindowedFillClient(universe),
+    });
+    assert.equal(sync.status, "STALE");
+    assert.ok(sync.error?.includes("page budget"));
+    assert.equal((await store.readData()).fills.length, 1);
+    assert.equal((await store.readData()).fills[0]?.id, anchor.id);
+  });
+});
+
+test("fill sync fails closed on same-millisecond page stall", async () => {
+  await withDatabase("same-ms-sync", async (store) => {
+    const universe = Array.from({ length: 4001 }, (_, index) => historicalFill(`same:${index}`, BASE));
+    const sync = await syncTradeReviewFills({
+      masterAddress: MASTER,
+      store,
+      client: buildWindowedFillClient(universe),
+    });
+    assert.equal(sync.status, "STALE");
+    assert.ok(sync.error);
+    assert.equal((await store.readData()).fills.length, 0);
   });
 });
 

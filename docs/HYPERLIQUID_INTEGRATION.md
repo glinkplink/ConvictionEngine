@@ -147,8 +147,10 @@ that refresh.
 
 Perps closed-campaign performance and the Trade Review campaign list sync public
 fill history on `GET /api/trade-review/performance` and `GET /api/trade-review`.
-A failed fill sync keeps the last stored campaigns and marks that history
-`STALE` rather than presenting it as a current complete record. `userFills`
+Every successful fill sync re-derives stored campaigns from the full stored fill
+set before those rows can affect performance or Trade Review. A failed fill sync
+keeps the last stored campaigns and marks that history `STALE` rather than
+presenting it as a current complete record. `userFills`
 returns the newest 2,000 fills. `userFillsByTime` returns the oldest fills in
 range first, at most 2,000 per response, and Hyperliquid documents a retained
 window of roughly 10,000 fills per account (live windows can exceed that cap).

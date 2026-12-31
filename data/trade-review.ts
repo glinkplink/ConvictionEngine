@@ -2,7 +2,7 @@
 
 export const PERP_STRATEGY_VERSION = "ce-perps-v1" as const;
 export const PERP_STRATEGY_CONFIG_VERSION = "ce-perps-v1-open-policy" as const;
-export const TRADE_REVIEW_ENGINE_VERSION = "trade-review-v2.1.0" as const;
+export const TRADE_REVIEW_ENGINE_VERSION = "trade-review-v2.2.0" as const;
 export const BEHAVIORAL_REVIEW_VERSION = "behavioral-review-v1.0.0" as const;
 
 export type ReviewSide = "LONG" | "SHORT";
