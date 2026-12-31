@@ -84,7 +84,9 @@ size, limit notional (non-trigger limits only), and trigger flag. Trigger
 orders retain unknown fill economics; limit notional is `limitPx × sz` at the
 resting bound. Native membership comes from the `meta` universe independently
 of price-context availability. Incomplete native order coverage, unknown
-eligibility flags, or invalid native position sizes abort the fresh snapshot.
+eligibility flags, invalid native position sizes, or a candidate missing from
+the native universe abort the fresh snapshot. Spot, outcome, and namespaced
+markets are excluded from candidate verification.
 Cached snapshots without the field leave UI coverage
 unavailable rather than confirmed empty.
 

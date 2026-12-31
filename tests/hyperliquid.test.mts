@@ -403,6 +403,9 @@ test("detects latent native entries on flat accounts and excludes position, redu
     { coin: "FARTCOIN", isPositionTpsl: true, isTrigger: false, limitPx: "0.50", oid: 55, orderType: "Limit", origSz: "10", reduceOnly: false, side: "A", sz: "10", timestamp: 1735689600000, triggerCondition: "N/A", triggerPx: "0" },
     { coin: "@142", isPositionTpsl: false, isTrigger: false, limitPx: "1", oid: 56, orderType: "Limit", origSz: "1", reduceOnly: false, side: "B", sz: "1", timestamp: 1735689600000, triggerCondition: "N/A", triggerPx: "0" },
     { coin: "xyz:XYZ100", isPositionTpsl: false, isTrigger: false, limitPx: "90", oid: 57, orderType: "Limit", origSz: "1", reduceOnly: false, side: "B", sz: "1", timestamp: 1735689600000, triggerCondition: "N/A", triggerPx: "0" },
+    ...["PURR/USDC", "#10"].map((coin, index) => ({
+      coin, oid: 58 + index, isPositionTpsl: false, isTrigger: false, reduceOnly: false, side: "B", orderType: "Limit", limitPx: "1", sz: "10",
+    })),
   ];
   orders["subaccount:standard"] = [{
     coin: "ETH", isPositionTpsl: false, isTrigger: false, limitPx: "2500", oid: 60, orderType: "Limit", origSz: "0.2", reduceOnly: false, side: "B", sz: "0.2", timestamp: 1735689600000, triggerCondition: "N/A", triggerPx: "0",
@@ -427,7 +430,7 @@ test("detects latent native entries on flat accounts and excludes position, redu
   assert.equal(latent.some((row) => row.orderId === "53" && row.triggerPrice === 0.32), true);
   assert.equal(latent.some((row) => row.orderId === "60"), true);
   assert.equal(latent.some((row) => row.orderId === "51"), false);
-  assert.equal(latent.some((row) => row.orderId === "54" || row.orderId === "55" || row.orderId === "56" || row.orderId === "57"), false);
+  assert.deepEqual(latent.map(({ orderId }) => orderId).sort(), ["50", "52", "53", "60"]);
   assert.equal(hip3OrderCalls, 0);
 });
 
@@ -539,12 +542,15 @@ test("incomplete native observations preserve a populated latent cache and fail 
   assert.deepEqual(cached.latentEntryOrders?.map(({ orderId }) => orderId), ["901"]);
   const cases = [
     { label: "missing order ID", order: { ...entry, oid: undefined } },
+    { label: "blank order ID", order: { ...entry, oid: " " } },
+    { label: "unresolved padded symbol", order: { ...entry, coin: "SOL " } },
     { label: "missing reduce-only flag", order: { ...entry, reduceOnly: undefined } },
     { label: "invalid position TP/SL flag", order: { ...entry, isPositionTpsl: "false" } },
     { label: "missing trigger flag", order: { ...entry, orderType: "Stop Limit", isTrigger: undefined, triggerPx: "100" } },
     { label: "invalid position size", positionSize: "invalid" },
     { label: "blank position size", positionSize: " " },
     { label: "empty universe", universe: [] },
+    { label: "nonempty universe missing an entry market", universe: [{ name: "BTC" }] },
     { label: "malformed universe descriptor", universe: [{ name: "" }] },
   ];
   for (const { label, ...failure } of cases) {
@@ -562,4 +568,16 @@ test("incomplete native observations preserve a populated latent cache and fail 
       }
     });
   }
+  await t.test("malformed optional prices and sizes stay unavailable", async () => {
+    for (const order of [
+      { ...entry, limitPx: "0x50", sz: "0x2" },
+      { ...entry, limitPx: " ", sz: "-2" },
+    ]) {
+      const snapshot = await makeClient({ order }).getAccountSnapshot(fixture.master);
+      const row = snapshot.latentEntryOrders?.[0];
+      assert.equal(row?.limitPrice, null);
+      assert.equal(row?.remainingSize, null);
+      assert.equal(row?.limitNotionalUsd, null);
+    }
+  });
 });

@@ -1,9 +1,9 @@
 "use client";
 
 import type { HyperliquidAccount, HyperliquidLatentEntryOrder, HyperliquidSnapshotStatus } from "@/data/hyperliquid";
-import { formatPerpPrice } from "@/lib/perp-display";
 
-const quantity = (value: number | null | undefined) => value === null || value === undefined || !Number.isFinite(value) ? "unavailable" : new Intl.NumberFormat("en-US", { maximumFractionDigits: 5 }).format(value);
+const price = (value: number | null) => value === null || !Number.isFinite(value) ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 }).format(value);
+const quantity = (value: number | null | undefined) => value === null || value === undefined || !Number.isFinite(value) ? "unavailable" : new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 }).format(value);
 const moneyPrecise = (value: number | null | undefined) => value === null || value === undefined || !Number.isFinite(value) ? "unavailable" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(value);
 const fmtTime = (value: string | undefined) => value ? new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—";
 
@@ -75,8 +75,8 @@ export function PerpsLatentEntryRisk({
                   <td>{order.marketId}</td>
                   <td>{sideLabel(order.side)}</td>
                   <td>{order.orderType ?? "unavailable"}</td>
-                  <td>{!order.isTrigger || order.orderType?.toLowerCase().endsWith("limit") ? formatPerpPrice(order.limitPrice) : "—"}</td>
-                  <td>{order.isTrigger ? formatPerpPrice(order.triggerPrice) : "—"}</td>
+                  <td>{!order.isTrigger || order.orderType?.toLowerCase().endsWith("limit") ? price(order.limitPrice) : "—"}</td>
+                  <td>{order.isTrigger ? price(order.triggerPrice) : "—"}</td>
                   <td>{quantity(order.remainingSize)}</td>
                   <td>{order.isTrigger ? "unavailable" : moneyPrecise(order.limitNotionalUsd)}</td>
                 </tr>
