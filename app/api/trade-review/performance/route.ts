@@ -11,6 +11,9 @@ export async function GET() {
     return Response.json({
       performance: calculateClosedCampaignPerformance(dashboard.campaigns),
       lastSyncedAt: dashboard.lastSyncedAt,
+      fillSyncStatus: dashboard.fillSync.status,
+      fillSyncError: dashboard.fillSync.error,
+      fillCoverage: dashboard.fillSync.coverage,
     }, { headers: { "cache-control": "no-store" } });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "Failed to load Perps performance." }, { status: 500 });

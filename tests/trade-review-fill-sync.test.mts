@@ -12,6 +12,7 @@ import { closeSqliteConnection } from "../db/sqlite-connection.ts";
 import {
   fetchAccountReviewFills,
   loadTradeReviewDashboardWithFillSync,
+  resolveConfiguredHyperliquidAddress,
   syncTradeReviewFills,
   type HyperliquidFillFetchClient,
 } from "../lib/trade-review-service.ts";
@@ -40,20 +41,40 @@ function historicalFill(id: string, timeMs: number): HyperliquidHistoricalFill {
   };
 }
 
+function fillTimeMs(fill: HyperliquidHistoricalFill): number {
+  return Date.parse(fill.timestamp ?? "");
+}
+
+function newestFills(fills: HyperliquidHistoricalFill[], limit = 2000): HyperliquidHistoricalFill[] {
+  return fills.slice().sort((left, right) => fillTimeMs(right) - fillTimeMs(left) || right.id.localeCompare(left.id)).slice(0, limit);
+}
+
+function oldestFills(fills: HyperliquidHistoricalFill[], limit = 2000): HyperliquidHistoricalFill[] {
+  return fills.slice().sort((left, right) => fillTimeMs(left) - fillTimeMs(right) || left.id.localeCompare(right.id)).slice(0, limit);
+}
+
 function buildFillClient(pages: HyperliquidHistoricalFill[][]): HyperliquidFillFetchClient {
-  const byTimePages = pages.slice(1);
-  let timePageIndex = 0;
+  const universe = pages.flat();
+  return buildWindowedFillClient(universe);
+}
+
+function buildWindowedFillClient(universe: HyperliquidHistoricalFill[]): HyperliquidFillFetchClient & { requestedStartTimes: number[] } {
+  const requestedStartTimes: number[] = [];
   return {
+    requestedStartTimes,
     async getAccounts() {
       return [{ id: `master:${MASTER}`, address: ACCOUNT, kind: "MASTER", name: "Master account" }];
     },
     async getHistoricalFills() {
-      return pages[0] ?? [];
+      return newestFills(universe);
     },
-    async getHistoricalFillsByTime() {
-      const page = byTimePages[timePageIndex] ?? [];
-      timePageIndex += 1;
-      return page;
+    async getHistoricalFillsByTime(address: string, startTime: number, endTime: number) {
+      if (address !== ACCOUNT) return [];
+      requestedStartTimes.push(startTime);
+      return oldestFills(universe.filter((fill) => {
+        const time = fillTimeMs(fill);
+        return time >= startTime && time <= endTime;
+      }));
     },
   };
 }
@@ -79,23 +100,114 @@ function reviewFill(id: string, occurredAt: string, closedPnl: number, startPosi
 }
 
 test("fill paging continues past two full pages until a short page", async () => {
-  const pageOne = Array.from({ length: 2000 }, (_, index) => historicalFill(`p1:${index}`, BASE + index));
-  const pageTwo = Array.from({ length: 2000 }, (_, index) => historicalFill(`p2:${index}`, BASE - index - 1));
-  const pageThree = [historicalFill("p3:0", BASE - 5000)];
+  const universe = [
+    ...Array.from({ length: 2000 }, (_, index) => historicalFill(`p1:${index}`, BASE + index)),
+    ...Array.from({ length: 2000 }, (_, index) => historicalFill(`p2:${index}`, BASE + 2000 + index)),
+    historicalFill("p3:0", BASE + 4000),
+  ];
   const result = await fetchAccountReviewFills({
     address: ACCOUNT,
-    client: buildFillClient([pageOne, pageTwo, pageThree]),
+    client: buildWindowedFillClient(universe),
   });
-  assert.equal(result.pagesFetched, 3);
   assert.equal(result.fills.length, 4001);
+  assert.equal(result.coverage, "FULL_AVAILABLE_WINDOW");
+  assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:p1:0`));
+  assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:p2:0`));
+  assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:p3:0`));
+});
+
+test("fill paging keeps same-millisecond fills that did not fit on the previous page", async () => {
+  const boundary = BASE + 1999;
+  const universe = [
+    ...Array.from({ length: 1999 }, (_, index) => historicalFill(`old:${index}`, BASE + index)),
+    historicalFill("same-ms-a", boundary),
+    historicalFill("same-ms-b", boundary),
+    historicalFill("newer", boundary + 10),
+  ];
+  const client = buildWindowedFillClient(universe);
+  const result = await fetchAccountReviewFills({ address: ACCOUNT, client });
+  assert.equal(result.fills.length, universe.length);
+  assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:same-ms-a`));
+  assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:same-ms-b`));
+  assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:newer`));
+  assert.ok(client.requestedStartTimes.some((startTime) => startTime === boundary));
+});
+
+test("a raw full fill page continues paging even if one row fails normalization", async () => {
+  const firstPage = Array.from({ length: 1999 }, (_, index) => historicalFill(`kept:${index}`, BASE + index));
+  const newer = [historicalFill("newer", BASE + 5000)];
+  let byTimeCalls = 0;
+  const result = await fetchAccountReviewFills({
+    address: ACCOUNT,
+    client: {
+      getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
+      getHistoricalFills: async () => newer,
+      getHistoricalFillsByTime: async () => newer,
+      getHistoricalFillPage: async () => ({ fills: newer, rawCount: newer.length }),
+      getHistoricalFillPageByTime: async () => {
+        byTimeCalls += 1;
+        return byTimeCalls === 1 ? { fills: firstPage, rawCount: 2000 } : { fills: newer, rawCount: newer.length };
+      },
+    } as HyperliquidFillFetchClient,
+  });
+  assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:newer`));
+  assert.equal(result.coverage, "PARTIAL_AVAILABLE_WINDOW");
+});
+
+test("fill paging reports a full window when a trailing empty page follows full pages", async () => {
+  const firstPage = Array.from({ length: 2000 }, (_, index) => historicalFill(`p1:${index}`, BASE + index));
+  const secondPage = Array.from({ length: 2000 }, (_, index) => historicalFill(`p2:${index}`, BASE + 2000 + index));
+  let byTimeCalls = 0;
+  const result = await fetchAccountReviewFills({
+    address: ACCOUNT,
+    client: {
+      getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
+      getHistoricalFills: async () => newestFills([...firstPage, ...secondPage]),
+      getHistoricalFillsByTime: async () => [],
+      getHistoricalFillPageByTime: async () => {
+        byTimeCalls += 1;
+        if (byTimeCalls === 1) return { fills: firstPage, rawCount: 2000 };
+        if (byTimeCalls === 2) return { fills: secondPage, rawCount: 2000 };
+        return { fills: [], rawCount: 0 };
+      },
+    } as HyperliquidFillFetchClient,
+  });
+  assert.equal(result.fills.length, 4000);
   assert.equal(result.coverage, "FULL_AVAILABLE_WINDOW");
 });
 
-test("incremental fill paging stops when a page overlaps stored ids", async () => {
+test("incremental fill paging reports a full window after catching up to the newest page", async () => {
+  const universe = [
+    ...Array.from({ length: 2000 }, (_, index) => historicalFill(`old:${index}`, BASE + index)),
+    ...Array.from({ length: 2000 }, (_, index) => historicalFill(`new:${index}`, BASE + 2000 + index)),
+  ];
+  const result = await fetchAccountReviewFills({
+    address: ACCOUNT,
+    client: buildWindowedFillClient(universe),
+    knownFillIds: new Set([`${ACCOUNT}:old:0`]),
+  });
+  assert.equal(result.fills.length, 4000);
+  assert.equal(result.coverage, "FULL_AVAILABLE_WINDOW");
+  assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:old:0`));
+  assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:new:1999`));
+});
+
+test("fill paging stays partial when the page cap is reached on full pages", async () => {
+  const universe = Array.from({ length: 12_000 }, (_, index) => historicalFill(`cap:${index}`, BASE + index));
+  const result = await fetchAccountReviewFills({
+    address: ACCOUNT,
+    client: buildWindowedFillClient(universe),
+  });
+  assert.equal(result.pagesFetched, 6);
+  assert.equal(result.coverage, "PARTIAL_AVAILABLE_WINDOW");
+  assert.ok(result.fills.length < universe.length);
+});
+
+test("incremental fill paging stops when a full newest page overlaps stored ids", async () => {
   const knownId = `${ACCOUNT}:stored`;
   const latest = [
-    historicalFill("new", BASE + 10),
-    historicalFill("stored", BASE),
+    historicalFill("stored", BASE + 2000),
+    ...Array.from({ length: 1999 }, (_, index) => historicalFill(`new:${index}`, BASE + index + 1)),
   ];
   const older = Array.from({ length: 2000 }, (_, index) => historicalFill(`old:${index}`, BASE - index - 1));
   const result = await fetchAccountReviewFills({
@@ -104,7 +216,8 @@ test("incremental fill paging stops when a page overlaps stored ids", async () =
     knownFillIds: new Set([knownId]),
   });
   assert.equal(result.pagesFetched, 1);
-  assert.equal(result.fills.length, 2);
+  assert.equal(result.fills.length, 2000);
+  assert.equal(result.coverage, "FULL_AVAILABLE_WINDOW");
   assert.ok(result.fills.some((fill) => fill.id === knownId));
 });
 
@@ -141,7 +254,12 @@ test("syncTradeReviewFills imports new fills and updates closed-campaign perform
     assert.equal(sync.error, null);
     assert.equal(sync.importedFillCount, 2);
 
-    const dashboard = await loadTradeReviewDashboardWithFillSync(store);
+    const dashboard = await loadTradeReviewDashboardWithFillSync(store, MASTER, {
+      getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
+      getHistoricalFills: async () => latest,
+      getHistoricalFillsByTime: async () => [],
+    });
+    assert.equal(dashboard.fillSync.status, "LIVE");
     const after = calculateClosedCampaignPerformance(dashboard.campaigns);
     assert.equal(after.sampleSize, 2);
     assert.equal(after.netRealized, 13);
@@ -163,7 +281,125 @@ test("fill sync failure leaves previously stored campaigns intact", async () => 
     });
     assert.ok(failing.error);
     assert.equal((await store.readData()).fills.length, 1);
+    assert.equal((await store.readData()).campaigns.length, 1);
   });
+});
+
+test("dashboard fill sync surfaces a failed refresh instead of treating stored history as current", async () => {
+  await withDatabase("stale-load", async (store) => {
+    await store.upsertFills([
+      reviewFill("open", new Date(BASE).toISOString(), 0, 0, "BUY"),
+      reviewFill("close", new Date(BASE + 60_000).toISOString(), 8, 1, "SELL"),
+    ]);
+    await store.replaceCampaigns(reconstructCampaigns((await store.readData()).fills));
+    const loaded = await loadTradeReviewDashboardWithFillSync(store, MASTER, {
+      getAccounts: async () => { throw new Error("Hyperliquid unavailable"); },
+      getHistoricalFills: async () => [],
+      getHistoricalFillsByTime: async () => [],
+    });
+    assert.equal(loaded.fillSync.error, "Hyperliquid unavailable");
+    assert.equal(loaded.fillSync.status, "STALE");
+    assert.equal(calculateClosedCampaignPerformance(loaded.campaigns).sampleSize, 1);
+  });
+});
+
+test("successful fill sync rebuilds campaigns when stored fills were left without a rebuild", async () => {
+  await withDatabase("rebuild-heal", async (store) => {
+    await store.upsertFills([
+      reviewFill("open", new Date(BASE).toISOString(), 0, 0, "BUY"),
+      reviewFill("close", new Date(BASE + 60_000).toISOString(), 8, 1, "SELL"),
+    ]);
+    assert.equal((await store.readData()).campaigns.length, 0);
+    const latest = [
+      historicalFill("open", BASE),
+      historicalFill("close", BASE + 60_000),
+    ];
+    latest[1] = { ...latest[1], side: "SELL", startPosition: 1, closedPnl: 8 };
+    const sync = await syncTradeReviewFills({
+      masterAddress: MASTER,
+      store,
+      client: {
+        getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
+        getHistoricalFills: async () => latest,
+        getHistoricalFillsByTime: async () => [],
+      },
+    });
+    assert.equal(sync.error, null);
+    assert.equal((await store.readData()).campaigns.length, 1);
+  });
+});
+
+test("incremental fill sync refuses to splice a retained-window gap", async () => {
+  await withDatabase("gap", async (store) => {
+    await store.upsertFills([
+      reviewFill("old-open", new Date(BASE).toISOString(), 0, 0, "BUY"),
+      reviewFill("old-close", new Date(BASE + 60_000).toISOString(), 8, 1, "SELL"),
+    ]);
+    await store.replaceCampaigns(reconstructCampaigns((await store.readData()).fills));
+    const sync = await syncTradeReviewFills({
+      masterAddress: MASTER,
+      store,
+      client: {
+        getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
+        getHistoricalFills: async () => [historicalFill("new-open", BASE + 86_400_000)],
+        getHistoricalFillsByTime: async () => [],
+      },
+    });
+    assert.ok(sync.error);
+    assert.equal((await store.readData()).fills.length, 2);
+    assert.equal(calculateClosedCampaignPerformance((await store.readData()).campaigns).netRealized, 8);
+  });
+});
+
+test("successful fill sync records lastSyncedAt even when no new fills arrived", async () => {
+  await withDatabase("noop-sync", async (store) => {
+    const latest = [
+      historicalFill("open", BASE),
+      historicalFill("close", BASE + 60_000),
+    ];
+    latest[1] = { ...latest[1], side: "SELL", startPosition: 1, closedPnl: 8 };
+    await store.upsertFills([
+      reviewFill("open", new Date(BASE).toISOString(), 0, 0, "BUY"),
+      reviewFill("close", new Date(BASE + 60_000).toISOString(), 8, 1, "SELL"),
+    ]);
+    await store.replaceCampaigns(reconstructCampaigns((await store.readData()).fills));
+    assert.equal((await store.readData()).lastSyncedAt, null);
+    const sync = await syncTradeReviewFills({
+      masterAddress: MASTER,
+      store,
+      client: {
+        getAccounts: async () => [{ id: "master", address: ACCOUNT, kind: "MASTER", name: "Master account" }],
+        getHistoricalFills: async () => latest,
+        getHistoricalFillsByTime: async () => [],
+      },
+    });
+    assert.equal(sync.error, null);
+    assert.ok((await store.readData()).lastSyncedAt);
+  });
+});
+
+test("fill sync address resolution matches the live Hyperliquid saved-or-env account", () => {
+  const original = {
+    HL_MASTER_ADDRESS: process.env.HL_MASTER_ADDRESS,
+    HYPERLIQUID_MASTER_ADDRESS: process.env.HYPERLIQUID_MASTER_ADDRESS,
+    HYPERLIQUID_WALLET_ADDRESS: process.env.HYPERLIQUID_WALLET_ADDRESS,
+  };
+  try {
+    process.env.HL_MASTER_ADDRESS = MASTER;
+    delete process.env.HYPERLIQUID_MASTER_ADDRESS;
+    delete process.env.HYPERLIQUID_WALLET_ADDRESS;
+    assert.equal(resolveConfiguredHyperliquidAddress({
+      masterAddress: "",
+      lastGoodSnapshot: { masterAddress: ACCOUNT },
+    }), MASTER);
+  } finally {
+    if (original.HL_MASTER_ADDRESS === undefined) delete process.env.HL_MASTER_ADDRESS;
+    else process.env.HL_MASTER_ADDRESS = original.HL_MASTER_ADDRESS;
+    if (original.HYPERLIQUID_MASTER_ADDRESS === undefined) delete process.env.HYPERLIQUID_MASTER_ADDRESS;
+    else process.env.HYPERLIQUID_MASTER_ADDRESS = original.HYPERLIQUID_MASTER_ADDRESS;
+    if (original.HYPERLIQUID_WALLET_ADDRESS === undefined) delete process.env.HYPERLIQUID_WALLET_ADDRESS;
+    else process.env.HYPERLIQUID_WALLET_ADDRESS = original.HYPERLIQUID_WALLET_ADDRESS;
+  }
 });
 
 async function withDatabase(name: string, run: (store: ReturnType<typeof createSqliteTradeReviewStore>) => Promise<void>) {

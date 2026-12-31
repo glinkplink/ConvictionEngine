@@ -147,6 +147,14 @@ that refresh.
 
 Perps closed-campaign performance and the Trade Review campaign list sync public
 fill history on `GET /api/trade-review/performance` and `GET /api/trade-review`.
+A failed fill sync keeps the last stored campaigns and marks that history
+`STALE` rather than presenting it as a current complete record. `userFills`
+returns the newest 2,000 fills. `userFillsByTime` returns the oldest fills in
+range first, at most 2,000 per response; paging advances `startTime` to the last
+returned timestamp, inclusive, and dedupes fills that share that millisecond.
+Paging continues from the exchange’s raw 2,000-row page size. If stored fills
+no longer overlap the retained window, sync fails closed instead of splicing a
+gap.
 The **Import + replay history** action on Trade Review remains the heavier path:
 it pages through all retained fills when needed and fetches replay candles.
 
@@ -191,9 +199,9 @@ append-only collector can retain their history without changing
   position are normalized into `latentEntryOrders` and shown in **LATENT ENTRY
   RISK**; they are not merged into `positions` or CE stop-path risk.
 - Recent fills support bounded campaign reconstruction and Trade Review. Incremental
-  fill sync pages backward until it overlaps stored fills or reaches Hyperliquid’s
-  retained window; it does not provide complete lifetime history or a tax-lot
-  accounting engine.
+  fill sync reads the newest `userFills` page and, when needed, pages
+  `userFillsByTime` forward through Hyperliquid’s retained window; it does not
+  provide complete lifetime history or a tax-lot accounting engine.
 - No trade recommendation, position sizing, or CE action state is generated
   from this integration. Unified-account collateral stress (UAR) is computed
   separately for display; see below.

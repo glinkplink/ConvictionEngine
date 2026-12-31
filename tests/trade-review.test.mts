@@ -285,6 +285,7 @@ async function withDatabase(name: string, run: (store: ReturnType<typeof createS
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `ce-trade-review-${name}-`)); const dbPath = path.join(dir, "review.sqlite");
   try {
     process.env.CE_PERSISTENCE = "sqlite"; process.env.CE_DB_PATH = dbPath; closeSqliteConnection(); resetTradeReviewStore();
+    delete process.env.HL_MASTER_ADDRESS; delete process.env.HYPERLIQUID_MASTER_ADDRESS; delete process.env.HYPERLIQUID_WALLET_ADDRESS;
     await run(createSqliteTradeReviewStore(), dbPath);
   } finally {
     closeSqliteConnection(); resetTradeReviewStore(); fs.rmSync(dir, { recursive: true, force: true });

@@ -7,6 +7,9 @@ import type { PerpPerformanceSummary } from "@/engine/perp-performance";
 type PerformancePayload = {
   performance: PerpPerformanceSummary;
   lastSyncedAt: string | null;
+  fillSyncStatus?: "LIVE" | "STALE" | "SKIPPED";
+  fillSyncError?: string | null;
+  fillCoverage?: "FULL_AVAILABLE_WINDOW" | "PARTIAL_AVAILABLE_WINDOW" | null;
   error?: string;
 };
 
@@ -51,7 +54,7 @@ export function PerpsPerformanceSummary({
   onOpenTradeReview: () => void;
 }) {
   const [payload, setPayload] = useState<PerformancePayload | null>(null);
-  const [historyState, setHistoryState] = useState<"LOADING" | "READY" | "ERROR">("LOADING");
+  const [historyState, setHistoryState] = useState<"LOADING" | "READY" | "STALE" | "ERROR">("LOADING");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -61,9 +64,10 @@ export function PerpsPerformanceSummary({
         const result = await response.json() as PerformancePayload;
         if (!response.ok) throw new Error(result.error ?? "Performance history unavailable.");
         setPayload(result);
-        setHistoryState("READY");
+        setHistoryState(result.fillSyncStatus === "STALE" ? "STALE" : "READY");
       } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") return;
+        setPayload(null);
         setHistoryState("ERROR");
       }
     };
@@ -81,13 +85,17 @@ export function PerpsPerformanceSummary({
   const histories = useMemo(() => Object.values(snapshot.histories), [snapshot.histories]);
   const dayPnl = sumKnown(histories.map((history) => history.perpDayPnl));
   const monthPnl = sumKnown(histories.map((history) => history.perpMonthPnl));
-  const performancePill = historyState === "LOADING" ? "Loading history" : historyState === "ERROR" ? "History unavailable" : performance?.sampleSize ? performance.sampleSize + " complete" : "No complete history";
-  const performancePillTone = historyState === "ERROR" ? "pill-red" : performance?.sampleSize ? "pill-cyan" : "pill-slate";
-  const coverageNote = performance?.sampleSize
-    ? "Complete closed campaigns from synced Hyperliquid fills; net of recorded fees. Scratches are excluded from win rate."
-    : historyState === "ERROR"
-      ? "Trade history could not be loaded. Live account facts remain available."
-      : "Configure Hyperliquid and sync fills to calculate closed-campaign performance.";
+  const performancePill = historyState === "LOADING" ? "Loading history" : historyState === "ERROR" ? "History unavailable" : historyState === "STALE" ? "History stale" : payload?.fillCoverage === "PARTIAL_AVAILABLE_WINDOW" ? "Partial fill window" : performance?.sampleSize ? performance.sampleSize + " complete" : "No complete history";
+  const performancePillTone = historyState === "ERROR" || historyState === "STALE" ? "pill-red" : payload?.fillCoverage === "PARTIAL_AVAILABLE_WINDOW" ? "pill-amber" : performance?.sampleSize ? "pill-cyan" : "pill-slate";
+  const coverageNote = historyState === "STALE"
+    ? "Fill sync failed. Showing the last stored closed-campaign record, which may be stale. Live account facts remain available."
+    : payload?.fillCoverage === "PARTIAL_AVAILABLE_WINDOW"
+      ? "Closed campaigns from a partial Hyperliquid fill window; net of recorded fees. Scratches are excluded from win rate."
+      : performance?.sampleSize
+        ? "Complete closed campaigns from synced Hyperliquid fills; net of recorded fees. Scratches are excluded from win rate."
+        : historyState === "ERROR"
+          ? "Trade history could not be loaded. Live account facts remain available."
+          : "Configure Hyperliquid and sync fills to calculate closed-campaign performance.";
 
   return <section className="perps-overview" aria-label="Perps account and performance overview">
     <div className="perps-overview-header">
