@@ -14,6 +14,7 @@ import {
   loadTradeReviewDashboardWithFillSync,
   resolveConfiguredHyperliquidAddress,
   syncTradeReviewFills,
+  syncTradeReviewHistory,
   type HyperliquidFillFetchClient,
 } from "../lib/trade-review-service.ts";
 
@@ -51,11 +52,6 @@ function newestFills(fills: HyperliquidHistoricalFill[], limit = 2000): Hyperliq
 
 function oldestFills(fills: HyperliquidHistoricalFill[], limit = 2000): HyperliquidHistoricalFill[] {
   return fills.slice().sort((left, right) => fillTimeMs(left) - fillTimeMs(right) || left.id.localeCompare(right.id)).slice(0, limit);
-}
-
-function buildFillClient(pages: HyperliquidHistoricalFill[][]): HyperliquidFillFetchClient {
-  const universe = pages.flat();
-  return buildWindowedFillClient(universe);
 }
 
 function buildWindowedFillClient(universe: HyperliquidHistoricalFill[]): HyperliquidFillFetchClient & { requestedStartTimes: number[] } {
@@ -203,22 +199,83 @@ test("fill paging stays partial when the page cap is reached on full pages", asy
   assert.ok(result.fills.length < universe.length);
 });
 
-test("incremental fill paging stops when a full newest page overlaps stored ids", async () => {
-  const knownId = `${ACCOUNT}:stored`;
-  const latest = [
-    historicalFill("stored", BASE + 2000),
-    ...Array.from({ length: 1999 }, (_, index) => historicalFill(`new:${index}`, BASE + index + 1)),
+test("incremental overlap on a full newest page still backfills older retained fills", async () => {
+  const knownId = `${ACCOUNT}:new:0`;
+  const universe = [
+    ...Array.from({ length: 2000 }, (_, index) => historicalFill(`old:${index}`, BASE + index)),
+    ...Array.from({ length: 2000 }, (_, index) => historicalFill(`new:${index}`, BASE + 2000 + index)),
   ];
-  const older = Array.from({ length: 2000 }, (_, index) => historicalFill(`old:${index}`, BASE - index - 1));
   const result = await fetchAccountReviewFills({
     address: ACCOUNT,
-    client: buildFillClient([latest, older]),
+    client: buildWindowedFillClient(universe),
     knownFillIds: new Set([knownId]),
   });
-  assert.equal(result.pagesFetched, 1);
-  assert.equal(result.fills.length, 2000);
+  assert.ok(result.pagesFetched > 1);
+  assert.equal(result.fills.length, 4000);
   assert.equal(result.coverage, "FULL_AVAILABLE_WINDOW");
   assert.ok(result.fills.some((fill) => fill.id === knownId));
+  assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:old:0`));
+});
+
+test("fill paging stays partial when more than 2000 fills share one millisecond", async () => {
+  const universe = [
+    ...Array.from({ length: 2001 }, (_, index) => historicalFill(`same:${index}`, BASE)),
+    historicalFill("later", BASE + 10),
+  ];
+  const result = await fetchAccountReviewFills({
+    address: ACCOUNT,
+    client: buildWindowedFillClient(universe),
+  });
+  assert.equal(result.coverage, "PARTIAL_AVAILABLE_WINDOW");
+  assert.ok(result.fills.some((fill) => fill.id === `${ACCOUNT}:later`));
+  assert.ok(result.fills.length < universe.length);
+});
+
+test("import history response includes partial fill sync coverage", async () => {
+  await withDatabase("import-fill-sync", async (store) => {
+    const universe = Array.from({ length: 12_000 }, (_, index) => historicalFill(`import:${index}`, BASE + index));
+    const fillClient = buildWindowedFillClient(universe);
+    const imported = await syncTradeReviewHistory({
+      masterAddress: MASTER,
+      store,
+      client: { ...fillClient, getCandles: async () => [] } as never,
+    });
+    assert.equal(imported.fillSync.status, "LIVE");
+    assert.equal(imported.fillSync.coverage, "PARTIAL_AVAILABLE_WINDOW");
+    assert.ok(imported.fillSync.importedFillCount < universe.length);
+  });
+});
+
+test("incremental fill sync backfills when the store only had the newest retained page", async () => {
+  await withDatabase("newest-only-store", async (store) => {
+    const universe = Array.from({ length: 4000 }, (_, index) => historicalFill(`all:${index}`, BASE + index));
+    await store.upsertFills(newestFills(universe).map((fill) => ({
+      id: fill.id,
+      accountAddress: fill.accountAddress,
+      marketId: fill.marketId,
+      marketIdentityStatus: fill.marketIdentityStatus,
+      coin: fill.coin,
+      side: fill.side,
+      direction: fill.direction,
+      price: fill.price,
+      size: fill.size,
+      startPosition: fill.startPosition,
+      closedPnl: fill.closedPnl,
+      fee: fill.fee,
+      feeToken: fill.feeToken,
+      occurredAt: fill.timestamp!,
+      source: "HYPERLIQUID",
+    })));
+    const sync = await syncTradeReviewFills({
+      masterAddress: MASTER,
+      store,
+      client: buildWindowedFillClient(universe),
+    });
+    assert.equal(sync.error, null);
+    assert.equal(sync.status, "LIVE");
+    assert.equal(sync.coverage, "FULL_AVAILABLE_WINDOW");
+    assert.equal((await store.readData()).fills.length, 4000);
+  });
 });
 
 test("syncTradeReviewFills imports new fills and updates closed-campaign performance", async () => {

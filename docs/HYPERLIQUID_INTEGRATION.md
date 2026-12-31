@@ -152,9 +152,10 @@ A failed fill sync keeps the last stored campaigns and marks that history
 returns the newest 2,000 fills. `userFillsByTime` returns the oldest fills in
 range first, at most 2,000 per response; paging advances `startTime` to the last
 returned timestamp, inclusive, and dedupes fills that share that millisecond.
-Paging continues from the exchange’s raw 2,000-row page size. If stored fills
-no longer overlap the retained window, sync fails closed instead of splicing a
-gap.
+Paging continues from the exchange’s raw 2,000-row page size. Incremental sync
+still backfills older retained fills when only the newest page overlaps what is
+already stored. If stored fills no longer overlap the retained window, sync
+fails closed instead of splicing a gap.
 The **Import + replay history** action on Trade Review remains the heavier path:
 it pages through all retained fills when needed and fetches replay candles.
 
