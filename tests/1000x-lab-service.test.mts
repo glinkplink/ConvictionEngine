@@ -59,9 +59,9 @@ function proposal() {
   };
 }
 
-function serviceFor(db: Database.Database, now = NOW) {
+function serviceFor(db: Database.Database, now = NOW, reader: () => Promise<LabMarketFacts> = async () => facts()) {
   const store = openSqliteLabStore(db);
-  return { store, service: createLabService(store, { now: () => now, reader: async () => facts() }) };
+  return { store, service: createLabService(store, { now: () => now, reader }) };
 }
 
 function patternedFourHour(lastOpen: number): LabCandle[] {
@@ -156,18 +156,47 @@ test("paper check, ARM, replay, instruction, and completion stay local", async (
   db.close();
 });
 
-test("v3 ticker planning saves a measured preview but blocks ARM without top-of-book evidence", async () => {
+test("v3 refuses a legacy 4H/daily-only snapshot instead of fabricating a resting order", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-v3-"));
   const db = new Database(path.join(dir, "lab.sqlite"));
   const { service } = serviceFor(db);
   const scope = service.createScope({ mode: "paper", network: "testnet", policyId: LAB_POLICY_V3_ID });
   assert.equal(scope.scope.policyId, LAB_POLICY_V3_ID);
   const snap = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
-  const analyzed = await service.analyze({ scopeId: scope.scope.id, snapshotId: snap.snapshotId, coin: "ETH" }) as { planning?: { placement?: string; candidate?: { entry?: number } }; campaignId?: string; check?: { checkId?: string; ticketDigest?: string } };
-  assert.equal(analyzed.planning?.placement, "RECHECK_TOP_OF_BOOK");
-  assert.equal(analyzed.planning?.candidate?.entry, 100);
-  assert.ok(analyzed.campaignId);
-  await assert.rejects(() => service.arm(analyzed.campaignId!, { checkId: analyzed.check?.checkId, confirmation: analyzed.check?.ticketDigest, acknowledged: true, idempotencyKey: "v3" }), /Top-of-book evidence/);
+  const analyzed = await service.analyze({ scopeId: scope.scope.id, snapshotId: snap.snapshotId, coin: "ETH" }) as { planning?: { placement?: string; placementReason?: string; snapshotMark?: number | null; snapshotAsOf?: string | null; candidate?: { entry?: number } }; campaignId?: string; check?: { checkId?: string; ticketDigest?: string } };
+  assert.equal(analyzed.planning?.placement, "BLOCKED");
+  assert.equal(analyzed.planning?.candidate, null);
+  assert.equal(analyzed.planning?.snapshotMark, 104);
+  assert.equal(analyzed.planning?.snapshotAsOf, snap.asOf);
+  assert.match(analyzed.planning?.placementReason ?? "", /1W candle window is incomplete/);
+  assert.equal(analyzed.campaignId, undefined);
+});
+
+test("v3 does not turn incomplete higher-timeframe evidence into a conditional breakout", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ce-lab-v3-conditional-"));
+  const db = new Database(path.join(dir, "lab.sqlite"));
+  const conditionalReader = async (): Promise<LabMarketFacts> => {
+    const result = facts();
+    const last = result.candles4h.length - 1;
+    result.mark = 99;
+    result.candles4h[last] = { ...result.candles4h[last], close: 99, high: 100 };
+    return result;
+  };
+  const { store, service } = serviceFor(db, NOW, conditionalReader);
+  const scope = service.createScope({ mode: "paper", network: "testnet", policyId: LAB_POLICY_V3_ID });
+  const snap = await service.takeSnapshot({ scopeId: scope.scope.id, marketId: "ETH", dex: "", coin: "ETH" });
+  const analyzed = await service.analyze({ scopeId: scope.scope.id, snapshotId: snap.snapshotId, coin: "ETH" }) as {
+    planning?: { tradeIdea?: string; placement?: string; candidate?: { proposal?: unknown } };
+    proposal?: unknown;
+    campaignId?: string;
+  };
+  assert.equal(analyzed.planning?.tradeIdea, "NONE");
+  assert.equal(analyzed.planning?.placement, "BLOCKED");
+  assert.equal(analyzed.planning?.candidate, null);
+  assert.equal(analyzed.proposal, undefined);
+  assert.equal(analyzed.campaignId, undefined);
+  assert.equal(store.listCampaigns(scope.scope.id).length, 0);
+  db.close();
 });
 
 test("a missing sealed snapshot is a service error", async () => {
@@ -251,7 +280,7 @@ test("network reader stays on the official Info allowlist", async () => {
   const facts = await readLabMarket({ network: "testnet", mode: "paper", accountAddress: null, marketId: "BTC", dex: "", coin: "BTC", now: NOW }, fetcher);
   assert.ok(calls.every((call) => call.startsWith(INFO_ENDPOINTS.testnet)));
   assert.ok(calls.every((call) => ALLOWED_INFO_TYPES.has(call.split(" ")[1])));
-  assert.equal(calls.filter((call) => call.endsWith("candleSnapshot")).length, 2);
+  assert.equal(calls.filter((call) => call.endsWith("candleSnapshot")).length, 3);
   assert.equal(facts.szDecimals, 0);
   const client = new HyperliquidClient(async () => Response.json([{ universe: [{ name: "BTC", szDecimals: 0, maxLeverage: 40 }] }, [{ markPx: "1", midPx: "1", funding: "0", openInterest: "1", prevDayPx: "1", dayNtlVlm: "1" }]]));
   const context = (await client.getMarketContexts("")).get("BTC");

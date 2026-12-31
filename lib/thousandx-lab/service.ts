@@ -178,6 +178,9 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
     if (snapshot.scopeId !== scope.id || snapshot.network !== scope.network || payload.network !== scope.network || payload.marketId !== snapshot.marketId) {
       throw new LabServiceError("snapshot identity does not match the scope and market", 409, "identity");
     }
+    const mtf = scope.policyId === LAB_POLICY_V3_ID
+      ? buildTickerPlan(payload, assessLabMarket(payload, evidenceTime(snapshot), assessmentEvidence(scope, snapshot), { scopeId: scope.id, snapshotId: snapshot.id }), evidenceTime(snapshot), snapshot.asOf).candidate
+      : null;
     const measured = measurePlanGeometry({
       policyId: scope.policyId,
       snapshotId: snapshot.id,
@@ -187,6 +190,8 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       candles: payload.candles4h,
       proposal,
       predicateIds: predicatesFor(proposal.setup).map((item) => item.id),
+      measuredSwing: mtf?.obstacle ?? undefined,
+      structuralRoomR: mtf?.obstacleR ?? undefined,
     });
     if ("predicate" in measured) throw new LabServiceError(measured.predicate);
     return measured;
@@ -264,7 +269,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       return geometryFor(scope, proposal, snapshot);
     }
     const assessed = assessLabMarket(payload, evidenceTime(snapshot), assessmentEvidence(scope, snapshot), { scopeId: scope.id, snapshotId: snapshot.id });
-    const expected = buildTickerPlan(payload, assessed, evidenceTime(snapshot)).candidate?.proposal ?? null;
+    const expected = buildTickerPlan(payload, assessed, evidenceTime(snapshot), snapshot.asOf).candidate?.proposal ?? null;
     if (!expected) throw new LabServiceError("no placement-ready deterministic candidate exists");
     const conflict = executionConflict(proposal, expected);
     if (conflict) throw new LabServiceError(`proposal does not match the versioned planning skeleton (${conflict})`);
@@ -858,7 +863,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
       });
       const assessment = assessLabMarket(payload, current, { network: scope.network, marketId, dex, coin, displaySymbol: labDisplaySymbol(coin), evidenceAsOf: row.asOf }, { scopeId: scope.id, snapshotId: row.id });
       const levels = scope.policyId === LAB_POLICY_V2_ID ? buildOperatorSkeleton(payload, current)
-        : scope.policyId === LAB_POLICY_V3_ID ? buildTickerPlan(payload, assessment, current) : readLabLevels(payload, current);
+        : scope.policyId === LAB_POLICY_V3_ID ? buildTickerPlan(payload, assessment, current, row.asOf) : readLabLevels(payload, current);
       const remembered = rememberAssessment(scope, row, payload, assessment);
       return { snapshotId: row.id, asOf: row.asOf, accountAsOf: row.accountAsOf, digest: row.digest, readErrors: payload.readErrors, oiStalled: payload.oiStalled, regime: payload.regime, equitySource: payload.equitySource, network: scope.network, paper: scope.mode === "paper", requests: facts.requests, levels, assessment, researchPersistence: remembered.error ? "unavailable" as const : "stored" as const, researchReason: remembered.error };
     },
@@ -1395,7 +1400,7 @@ export function createLabService(store: LabStore, deps: { now?: () => Date; read
         throw new LabServiceError("operator analysis requires 1000x-lab-operator-v2");
       }
       if (scope.policyId === LAB_POLICY_V3_ID) {
-        const planning = buildTickerPlan(payload, assessed, evidenceTime(snapshot));
+        const planning = buildTickerPlan(payload, assessed, evidenceTime(snapshot), snapshot.asOf);
         if (planning.candidate?.proposal) {
           const binding = analysisBinding(scope.id, snapshot.marketId);
           const persisted = store.transaction(() => {
@@ -1589,7 +1594,7 @@ function measuredStructureReasons(policyId: string, proposal: PlannerProposal, p
   if (policyId === LAB_POLICY_V3_ID) {
     if (!scope || !snapshot) return ["planning snapshot is missing"];
     const assessment = assessLabMarket(payload, at, { network: scope.network, marketId: snapshot.marketId, dex: snapshot.dex, coin: snapshot.coin, displaySymbol: snapshot.displaySymbol, evidenceAsOf: snapshot.asOf }, { scopeId: scope.id, snapshotId: snapshot.id });
-    const planned = buildTickerPlan(payload, assessment, at).candidate?.proposal;
+    const planned = buildTickerPlan(payload, assessment, at, snapshot.asOf).candidate?.proposal;
     if (!planned) return ["no placement-ready deterministic candidate exists"];
     const conflict = executionConflict(proposal, planned);
     return conflict ? [`proposal does not match the measured setup (${conflict})`] : [];

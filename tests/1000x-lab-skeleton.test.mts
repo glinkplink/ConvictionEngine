@@ -9,6 +9,7 @@ import { buildOperatorSkeleton } from "../engine/thousandx-lab/skeleton.ts";
 import { assessLabMarket } from "../engine/thousandx-lab/assessment.ts";
 import { buildTickerPlan } from "../engine/thousandx-lab/planning.ts";
 import { parseProposal } from "../engine/thousandx-lab/validation.ts";
+import { tradeIdeaPresentation } from "../components/thousandx-lab/trade-idea-presentation.ts";
 
 const START = Date.parse("2026-01-01T00:00:00.000Z");
 
@@ -160,25 +161,39 @@ test("policy digests stay paired to one id", () => {
   assert.equal(policyDigestFor("1000x-lab-day0-v1-with-v2-digest"), null);
 });
 
-test("v3 exposes a structural retest plan but requires a top-of-book recheck", () => {
+test("v3 refuses to reduce a 4H/daily-only snapshot to a breakout plan", () => {
   const { candles, now } = breakout(160);
   const snapshot = facts(candles);
-  const planning = buildTickerPlan(snapshot, assessLabMarket(snapshot, now), now);
-  assert.equal(planning.tradeIdea, "VALID");
-  assert.equal(planning.placement, "RECHECK_TOP_OF_BOOK");
-  assert.equal(planning.candidate?.entry, 100);
-  assert.equal(planning.candidate?.stop, 89.5);
-  assert.equal(planning.candidate?.proposal?.targets[0]?.r_multiple, 3);
-  assert.match(planning.placementReason, /Mark alone cannot prove/);
+  const planning = buildTickerPlan(snapshot, assessLabMarket(snapshot, now), now, "2026-01-05T00:01:00.000Z");
+  assert.equal(planning.tradeIdea, "NONE");
+  assert.equal(planning.placement, "BLOCKED");
+  assert.equal(planning.candidate, null);
+  assert.match(planning.placementReason, /1W candle window is incomplete/);
+  assert.equal(planning.snapshotMark, 104);
+  assert.equal(planning.snapshotAsOf, "2026-01-05T00:01:00.000Z");
+  const presentation = tradeIdeaPresentation(planning);
+  assert.equal(presentation.headline, "No qualifying trade idea");
 });
 
-test("v3 keeps a developing structure conditional rather than calling it a resting order", () => {
+test("v3 preserves missing higher-timeframe evidence as no plan", () => {
   const { candles, now } = breakout(160);
   candles[candles.length - 1] = { ...candles[candles.length - 1], close: 99, high: 100 };
   const snapshot = facts(candles, { mark: 99 });
-  const planning = buildTickerPlan(snapshot, assessLabMarket(snapshot, now), now);
-  assert.equal(planning.tradeIdea, "CONDITIONAL");
-  assert.equal(planning.placement, "CONFIRMATION_REQUIRED");
-  assert.equal(planning.candidate?.proposal, null);
-  assert.match(planning.placementReason, /4H close/);
+  const assessment = assessLabMarket(snapshot, now);
+  const planning = buildTickerPlan(snapshot, assessment, now, "2026-01-05T00:01:00.000Z");
+  assert.equal(planning.tradeIdea, "NONE");
+  assert.equal(planning.placement, "BLOCKED");
+  assert.equal(planning.candidate, null);
+  assert.match(planning.placementReason, /1W candle window is incomplete/);
+  assert.equal(planning.snapshotMark, 99);
+  assert.equal(planning.snapshotAsOf, "2026-01-05T00:01:00.000Z");
+  const presentation = tradeIdeaPresentation(planning);
+  assert.equal(presentation.headline, "No qualifying trade idea");
+  assert.ok(presentation.nextAction.length > 0);
+  assert.match(presentation.caution, /No order may be placed or armed/);
+  assert.equal(presentation.showAuthorizationMetrics, false);
+  assert.doesNotMatch(presentation.headline, /LONG|SHORT|Resting bid/);
+
+  const fallback = buildTickerPlan(snapshot, { ...assessment, setupA: { ...assessment.setupA, missing: [] } }, now);
+  assert.match(fallback.placementReason, /1W candle window is incomplete/);
 });

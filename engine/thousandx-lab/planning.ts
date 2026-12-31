@@ -1,41 +1,17 @@
-import type { LabAssessment, SetupReport } from "./assessment";
-import { opposingTarget, swingsOf, type LabLevelSnapshot, type Side } from "./levels";
-import { FOUR_H_MS, validateCandleWindow } from "./indicators";
-import type { LabCandle } from "./indicators";
+import type { LabAssessment } from "./assessment";
+import { DAY_MS, FOUR_H_MS, TWELVE_H_MS, WEEK_MS, WEEK_START_OFFSET_MS, emaBarsAgo, emaLast, regime, validateCandleWindow, wilderAtr, type LabCandle } from "./indicators";
+import { direction, opposingTarget, swingsOf, type LabLevelSnapshot, type Side } from "./levels";
 import { parseProposal, type PlannerProposal } from "./validation";
 
 export type EvidenceQuality = "CURRENT" | "MISSING" | "STALE" | "INVALID";
-export type TradeIdeaState = "VALID" | "CONDITIONAL" | "NONE";
-export type PlacementReadiness = "RECHECK_TOP_OF_BOOK" | "CONFIRMATION_REQUIRED" | "BLOCKED" | "CANNOT_EVALUATE";
-
-export type PlanningCandidate = {
-  id: "A" | "B";
-  side: Side;
-  state: "VALID" | "CONDITIONAL";
-  entry: number;
-  entryReason: string;
-  reference: number;
-  zone: { low: number; high: number };
-  invalidation: number;
-  stop: number;
-  obstacle: number | null;
-  obstacleR: number | null;
-  confirmations: string[];
-  cancellation: string[];
-  expiry: string | null;
-  proposal: PlannerProposal | null;
-};
-
-export type PlanningResult = {
-  evidenceQuality: EvidenceQuality;
-  tradeIdea: TradeIdeaState;
-  placement: PlacementReadiness;
-  placementReason: string;
-  candidate: PlanningCandidate | null;
-  alternatives: PlanningCandidate[];
-  rejected: string[];
-  candles: LabCandle[];
-};
+export type TradeIdeaState = "VALID" | "NONE";
+export type PlacementReadiness = "RESTING_ORDER_READY" | "BLOCKED" | "CANNOT_EVALUATE";
+export const CONFIRMATION_REQUIRED_FALLBACK = "No resting order is available until every higher-timeframe predicate is current.";
+export type EntryDistance = { amount: number; direction: "above" | "below" | "at" };
+export type TimeframeState = { timeframe: "1W" | "1D" | "12H" | "4H"; state: "BULL" | "BEAR" | "MIXED" | "UNKNOWN"; detail: string };
+export type PlanningCandidate = { id: "MTF"; side: Side; state: "VALID"; entry: number; entryReason: string; reference: number; zone: { low: number; high: number }; invalidation: number; stop: number; obstacle: number | null; obstacleR: number | null; confirmations: string[]; cancellation: string[]; expiry: string | null; proposal: PlannerProposal | null; entryDistance: EntryDistance | null };
+export type PlanningResult = { evidenceQuality: EvidenceQuality; snapshotMark: number | null; snapshotAsOf: string | null; tradeIdea: TradeIdeaState; placement: PlacementReadiness; placementReason: string; timeframes: TimeframeState[]; candidate: PlanningCandidate | null; alternatives: PlanningCandidate[]; rejected: string[]; candles: LabCandle[] };
+type TickerPlanSnapshot = LabLevelSnapshot & { candles1w?: LabCandle[]; candles1d?: LabCandle[]; candles12h?: LabCandle[] };
 
 function quality(assessment: LabAssessment): EvidenceQuality {
   const required = new Set(["dailyRegime", "btcRegime", "relReturn7d", "relReturn20d", "atr4h", "mark"]);
@@ -46,73 +22,50 @@ function quality(assessment: LabAssessment): EvidenceQuality {
   return "CURRENT";
 }
 
-function entryFor(report: SetupReport, side: Side): { entry: number; why: string } | null {
-  if (!report.zone || report.reference === null) return null;
-  // A retests the confirmed breakout edge. B retests the reclaimed edge of its measured swing bar.
-  if (report.setup === "A") return { entry: report.reference, why: "The confirmed breakout reference is used as the retest limit; it is not interpolated for reward/risk." };
-  return side === "LONG"
-    ? { entry: report.zone.high, why: "The upper edge of the confirmed swing-low bar is the reclaimed-support retest limit." }
-    : { entry: report.zone.low, why: "The lower edge of the confirmed swing-high bar is the reclaimed-resistance retest limit." };
+function trend(timeframe: TimeframeState["timeframe"], candles: LabCandle[], interval: number, now: Date, offset = 0): TimeframeState {
+  const window = validateCandleWindow(candles, interval, now.getTime(), 55, offset);
+  if (window.error) return { timeframe, state: "UNKNOWN", detail: `${timeframe} ${window.error}.` };
+  const closes = window.candles.map((bar) => bar.close);
+  const value = regime(closes.at(-1) ?? null, emaLast(closes, 20), emaLast(closes, 50), emaBarsAgo(closes, 50, 5));
+  return value === "bull" ? { timeframe, state: "BULL", detail: `${timeframe} close, EMA20, and rising EMA50 are aligned higher.` }
+    : value === "bear" ? { timeframe, state: "BEAR", detail: `${timeframe} close, EMA20, and falling EMA50 are aligned lower.` }
+      : value === "mixed" ? { timeframe, state: "MIXED", detail: `${timeframe} trend is mixed.` } : { timeframe, state: "UNKNOWN", detail: `${timeframe} trend is unavailable.` };
 }
 
-function proposalFor(input: { snapshot: LabLevelSnapshot; assessment: LabAssessment; report: SetupReport; side: Side; entry: number; stop: number; expiry: string }): PlannerProposal | null {
-  const risk = Math.abs(input.entry - input.stop);
-  if (!(risk > 0)) return null;
-  const sign = input.side === "LONG" ? 1 : -1;
-  const first = input.entry + sign * 3 * risk;
-  const second = input.entry + sign * 5 * risk;
-  if (!(first > 0 && second > 0 && input.report.zone && input.report.reference !== null)) return null;
-  return parseProposal({
-    provider: "1000x-lab-ticker-plan-v3", model_if_known: null, timestamp: new Date().toISOString(), symbol: input.snapshot.displaySymbol,
-    side: input.side, setup: input.report.setup, decision: "ENTER",
-    thesis: input.side === "LONG"
-      ? `This follows a confirmed ${input.report.setup === "A" ? "breakout" : "support reclaim"} while coin, Bitcoin, and relative strength remain aligned; the entry waits at measured support rather than chasing.`
-      : `This follows a confirmed ${input.report.setup === "A" ? "breakdown" : "resistance rejection"} while coin, Bitcoin, and relative strength remain aligned; the entry waits at measured resistance rather than chasing.`,
-    strongest_bear_case: "The measured structure can fail before the retest fills, and unavailable funding or open interest remains unknown.",
-    factual_invalidation: `A completed 4H close through the measured zone invalidates this idea; the protective stop is ${input.stop}.`,
-    benchmark: "BTC", correlated_theme: "", reference_level: input.report.reference, support_zone: input.report.zone,
-    entry_rungs: [{ price: input.entry, risk_weight: 1 }], structural_stop: input.stop,
-    targets: [{ type: "PRICE", fraction: 0.25, price: first, r_multiple: 3 }, { type: "PRICE", fraction: 0.25, price: second, r_multiple: 5 }],
-    runner_fraction: 0.5, expiry: input.expiry, positioning_assessment: input.snapshot.openInterest === null || input.snapshot.funding === null ? "Funding or open interest is unknown." : "Funding and open interest are measured but do not choose this trade.",
-    evidence_for: input.report.satisfied, evidence_against: input.report.missing, unknowns: input.assessment.narrative.unknowns,
-    consolidation_bars: input.report.setup === "A" ? input.report.predicates.find((item) => item.id === "base_length")?.result === "PASS" ? 6 : null : null,
-    pullback_bars: input.report.setup === "B" ? input.report.predicates.find((item) => item.id === "pullback_window")?.result === "PASS" ? 2 : null : null,
-    fresh_4h_signal: true,
-  });
+function noPlan(captured: Pick<PlanningResult, "snapshotMark" | "snapshotAsOf" | "evidenceQuality" | "candles">, timeframes: TimeframeState[], reason: string, rejected: string[] = []): PlanningResult {
+  return { ...captured, tradeIdea: "NONE", placement: captured.evidenceQuality === "CURRENT" ? "BLOCKED" : "CANNOT_EVALUATE", placementReason: reason, timeframes, candidate: null, alternatives: [], rejected };
 }
 
-function candidate(snapshot: LabLevelSnapshot, assessment: LabAssessment, report: SetupReport, now: Date): PlanningCandidate | null {
-  const side = assessment.side;
-  const chosen = side ? entryFor(report, side) : null;
-  if (!side || !chosen || !report.zone || report.stop === null || report.reference === null) return null;
-  const window = validateCandleWindow(snapshot.candles4h, FOUR_H_MS, now.getTime(), 1);
-  if (window.error || !window.candles.length) return null;
-  const swings = swingsOf(window.candles);
-  const target = opposingTarget(side, chosen.entry, report.stop, swings);
-  const obstacle = "predicate" in target ? null : target.price;
-  const obstacleR = obstacle === null ? null : Math.abs(obstacle - chosen.entry) / Math.abs(chosen.entry - report.stop);
-  const state = report.status === "actionable" ? "VALID" as const : "CONDITIONAL" as const;
-  const expiry = new Date(window.candles.at(-1)!.timeMs + 7 * FOUR_H_MS).toISOString();
-  const confirmations = report.status === "actionable" ? [] : [...report.missing];
-  return {
-    id: report.setup, side, state, entry: chosen.entry, entryReason: chosen.why, reference: report.reference, zone: report.zone,
-    invalidation: side === "LONG" ? report.zone.low : report.zone.high, stop: report.stop, obstacle, obstacleR, confirmations,
-    cancellation: ["Mark breaches structural stop before fill", "Completed 4H close through the measured zone before fill", "Unfilled at the stated expiry"],
-    expiry, proposal: state === "VALID" && obstacleR !== null && obstacleR >= 3 ? proposalFor({ snapshot, assessment, report, side, entry: chosen.entry, stop: report.stop, expiry }) : null,
-  };
+function proposalFor(input: { snapshot: TickerPlanSnapshot; side: Side; entry: number; stop: number; reference: number; zone: { low: number; high: number }; expiry: string; now: Date }): PlannerProposal | null {
+  const risk = Math.abs(input.entry - input.stop); const sign = input.side === "LONG" ? 1 : -1;
+  const first = input.entry + sign * 3 * risk; const second = input.entry + sign * 5 * risk;
+  if (!(risk > 0 && first > 0 && second > 0)) return null;
+  return parseProposal({ provider: "1000x-lab-ticker-plan-v3-mtf", model_if_known: null, timestamp: input.now.toISOString(), symbol: input.snapshot.displaySymbol, side: input.side, setup: "B", decision: "ENTER", thesis: `${input.side === "LONG" ? "Weekly, daily, and 12H trend align higher" : "Weekly, daily, and 12H trend align lower"}; the 4H swing supplies the resting ${input.side === "LONG" ? "bid" : "ask"} inside the 12H location.`, strongest_bear_case: "The higher-timeframe location can fail before the resting order fills.", factual_invalidation: `The structural stop is ${input.stop}, beyond the 12H location.`, benchmark: "BTC", correlated_theme: "", reference_level: input.reference, support_zone: input.zone, entry_rungs: [{ price: input.entry, risk_weight: 1 }], structural_stop: input.stop, targets: [{ type: "PRICE", fraction: 0.25, price: first, r_multiple: 3 }, { type: "PRICE", fraction: 0.25, price: second, r_multiple: 5 }], runner_fraction: 0.5, expiry: input.expiry, cancellation_conditions: ["Mark breaches structural stop before fill", "4H closes beyond the 12H location before fill", "Unfilled after 6 4H bars"], next_review: null, event_blackout: false, positioning_assessment: input.snapshot.openInterest === null || input.snapshot.funding === null ? "Funding or open interest is unknown." : "Funding and open interest are measured but do not choose this trade.", evidence_for: ["1W trend aligned", "1D trend aligned", "12H trend and location aligned", "4H resting entry measured"], evidence_against: [], unknowns: [], consolidation_bars: null, pullback_bars: null, fresh_4h_signal: true });
 }
 
-/** Builds measured candidates only; it never says a post-only order is placeable without bid/ask evidence. */
-export function buildTickerPlan(snapshot: LabLevelSnapshot, assessment: LabAssessment, now: Date): PlanningResult {
-  const evidenceQuality = quality(assessment);
-  const candles = snapshot.candles4h.slice(-24);
-  if (evidenceQuality !== "CURRENT") return { evidenceQuality, tradeIdea: "NONE", placement: "CANNOT_EVALUATE", placementReason: "Current sufficient market evidence is required before a trade idea or resting order can be evaluated.", candidate: null, alternatives: [], rejected: [assessment.dataFailure ?? "market evidence is incomplete"], candles };
-  const reports = [assessment.setupA, assessment.setupB];
-  const candidates = reports.map((report) => candidate(snapshot, assessment, report, now)).filter((item): item is PlanningCandidate => item !== null);
-  const usable = candidates.filter((item) => item.proposal !== null || item.state === "CONDITIONAL");
-  if (assessment.closestTie || !usable.length) return { evidenceQuality, tradeIdea: "NONE", placement: "BLOCKED", placementReason: assessment.closestTie ? "The setup families are tied, so deterministic policy does not choose one." : "No measured candidate has the required structural room.", candidate: null, alternatives: candidates, rejected: reports.flatMap((report) => report.failed), candles };
-  const sorted = [...usable].sort((a, b) => (b.state === "VALID" ? 1 : 0) - (a.state === "VALID" ? 1 : 0) || (b.obstacleR ?? -1) - (a.obstacleR ?? -1) || a.id.localeCompare(b.id));
-  const selected = sorted[0];
-  if (selected.state === "CONDITIONAL") return { evidenceQuality, tradeIdea: "CONDITIONAL", placement: "CONFIRMATION_REQUIRED", placementReason: selected.confirmations.join("; ") || "A later completed 4H confirmation is required before placing.", candidate: selected, alternatives: sorted.slice(1), rejected: [], candles };
-  return { evidenceQuality, tradeIdea: "VALID", placement: "RECHECK_TOP_OF_BOOK", placementReason: "Bid/ask evidence is not collected in this manual Lab yet, so recheck that this limit will rest before placing it. Mark alone cannot prove post-only feasibility.", candidate: selected, alternatives: sorted.slice(1), rejected: [], candles };
+/** V3 is a top-down resting-order planner: 1W bias, 1D trend, 12H location/risk/target, 4H entry. */
+export function buildTickerPlan(snapshot: TickerPlanSnapshot, assessment: LabAssessment, now: Date, snapshotAsOf: string | null = null): PlanningResult {
+  const captured = { evidenceQuality: quality(assessment), snapshotMark: snapshot.mark, snapshotAsOf, candles: snapshot.candles4h.slice(-24) };
+  const timeframes = [trend("1W", snapshot.candles1w ?? [], WEEK_MS, now, WEEK_START_OFFSET_MS), trend("1D", snapshot.candles1d ?? [], DAY_MS, now), trend("12H", snapshot.candles12h ?? [], TWELVE_H_MS, now), trend("4H", snapshot.candles4h, FOUR_H_MS, now)];
+  if (captured.evidenceQuality !== "CURRENT") return noPlan(captured, timeframes, "Current sufficient market evidence is required before a resting order can be evaluated.", [assessment.dataFailure ?? "market evidence is incomplete"]);
+  const priorSide = direction(snapshot);
+  if (typeof priorSide !== "string") return noPlan(captured, timeframes, `Daily coin, Bitcoin, and relative-strength permission is not aligned: ${priorSide.predicate}.`);
+  const expected = priorSide === "LONG" ? "BULL" : "BEAR";
+  const mismatches = timeframes.filter((item) => item.state !== expected);
+  if (mismatches.length) return noPlan(captured, timeframes, `No resting order: ${mismatches.map((item) => item.detail).join(" ")}`);
+  const twelve = validateCandleWindow(snapshot.candles12h ?? [], TWELVE_H_MS, now.getTime(), 55); const four = validateCandleWindow(snapshot.candles4h, FOUR_H_MS, now.getTime(), 21); const atr12h = twelve.error ? null : wilderAtr(twelve.candles);
+  if (twelve.error || four.error || atr12h === null || !(atr12h > 0)) return noPlan(captured, timeframes, "No resting order: 12H location or 4H entry evidence is unavailable.");
+  const side = priorSide; const locationKind = side === "LONG" ? "low" : "high";
+  const location = swingsOf(twelve.candles).filter((swing) => swing.kind === locationKind).sort((a, b) => b.index - a.index)[0];
+  if (!location) return noPlan(captured, timeframes, `No resting order: no confirmed 12H swing ${locationKind}.`);
+  const locationBar = twelve.candles[location.index]; const zone = { low: locationBar.low, high: locationBar.high };
+  const entrySwing = swingsOf(four.candles).filter((swing) => swing.kind === locationKind && four.candles[swing.index].timeMs >= locationBar.timeMs && swing.price >= zone.low && swing.price <= zone.high).sort((a, b) => b.index - a.index)[0];
+  if (!entrySwing) return noPlan(captured, timeframes, `No resting order: no confirmed 4H swing ${locationKind} has formed inside the 12H location.`);
+  const entry = entrySwing.price; const stop = side === "LONG" ? zone.low - 0.25 * atr12h : zone.high + 0.25 * atr12h; const target = opposingTarget(side, entry, stop, swingsOf(twelve.candles));
+  if ("predicate" in target) return noPlan(captured, timeframes, `No resting order: 12H ${target.predicate}.`);
+  if (snapshot.mark === null || !Number.isFinite(snapshot.mark)) return noPlan(captured, timeframes, "No resting order: current mark is unknown.");
+  if (side === "LONG" ? snapshot.mark <= entry : snapshot.mark >= entry) return noPlan(captured, timeframes, `No resting order: the measured ${side === "LONG" ? "bid" : "ask"} has already traded or is not beyond the current mark.`);
+  const expiry = new Date(four.candles.at(-1)!.timeMs + 7 * FOUR_H_MS).toISOString(); const proposal = proposalFor({ snapshot, side, entry, stop, reference: location.price, zone, expiry, now }); const obstacleR = Math.abs(target.price - entry) / Math.abs(entry - stop); const entryDistance = { amount: Math.abs(entry - snapshot.mark), direction: entry > snapshot.mark ? "above" as const : entry < snapshot.mark ? "below" as const : "at" as const };
+  const candidate: PlanningCandidate = { id: "MTF", side, state: "VALID", entry, entryReason: `The 4H confirmed swing ${locationKind} at ${entry} sits inside the latest 12H ${locationKind} location; it is the resting ${side === "LONG" ? "bid" : "ask"}, not a breakout trigger.`, reference: location.price, zone, invalidation: side === "LONG" ? zone.low : zone.high, stop, obstacle: target.price, obstacleR, confirmations: [], cancellation: ["Mark breaches structural stop before fill", "4H closes beyond the 12H location before fill", "Unfilled at expiry"], expiry, proposal, entryDistance };
+  return { ...captured, tradeIdea: "VALID", placement: "RESTING_ORDER_READY", placementReason: `Resting ${side === "LONG" ? "bid" : "ask"} is below/above the captured mark and is derived from 1W → 1D → 12H → 4H evidence. Manual-only: verify venue price and order controls before placement.`, timeframes, candidate, alternatives: [], rejected: [] };
 }

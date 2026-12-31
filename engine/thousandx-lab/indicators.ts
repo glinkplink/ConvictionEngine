@@ -1,5 +1,9 @@
 export const FOUR_H_MS = 4 * 60 * 60 * 1000;
+export const TWELVE_H_MS = 12 * 60 * 60 * 1000;
 export const DAY_MS = 24 * 60 * 60 * 1000;
+export const WEEK_MS = 7 * DAY_MS;
+/** Hyperliquid's weekly candles open at Monday 00:00 UTC, not Unix Thursday. */
+export const WEEK_START_OFFSET_MS = 4 * DAY_MS;
 
 export type LabCandle = {
   timeMs: number;
@@ -71,14 +75,14 @@ export function regime(close: number | null, ema20: number | null, ema50: number
   return "mixed";
 }
 
-export function validateCandleWindow(candles: LabCandle[], intervalMs: number, nowMs: number, minimum: number): { candles: LabCandle[]; error: string | null } {
+export function validateCandleWindow(candles: LabCandle[], intervalMs: number, nowMs: number, minimum: number, offsetMs = 0): { candles: LabCandle[]; error: string | null } {
   if (!candles.length) return { candles: [], error: "candle window is incomplete" };
   for (const candle of candles) {
     if (![candle.timeMs, candle.open, candle.high, candle.low, candle.close, candle.volume].every(Number.isFinite)) {
       return { candles: [], error: "candle contains a nonfinite value" };
     }
     if (candle.timeMs > nowMs) return { candles: [], error: "candle timestamp is in the future" };
-    if (candle.timeMs % intervalMs !== 0) return { candles: [], error: "candle is not on an interval boundary" };
+    if ((candle.timeMs - offsetMs) % intervalMs !== 0) return { candles: [], error: "candle is not on an interval boundary" };
   }
   for (let index = 1; index < candles.length; index += 1) {
     if (candles[index].timeMs <= candles[index - 1].timeMs) return { candles: [], error: "candles are not strictly ordered" };

@@ -45,11 +45,16 @@ export function measurePlanGeometry(input: {
   candles: LabCandle[];
   proposal: PlannerProposal;
   predicateIds: string[];
+  /** V3's structural room is deliberately measured on 12H, not re-derived from 4H entry bars. */
+  measuredSwing?: number;
+  structuralRoomR?: number;
 }): PlanGeometry | { predicate: string } {
   const entry = input.proposal.entry_rungs[0]?.price;
   if (entry === undefined) return { predicate: "at least one entry rung is required" };
   if (input.atr4h === null || !(input.atr4h > 0)) return { predicate: "ATR UNKNOWN" };
-  const room = measuredSwingRoom(input.proposal.side, entry, input.proposal.structural_stop, input.candles);
+  const room = input.measuredSwing !== undefined && input.structuralRoomR !== undefined
+    ? { swing: input.measuredSwing, roomR: input.structuralRoomR }
+    : measuredSwingRoom(input.proposal.side, entry, input.proposal.structural_stop, input.candles);
   if ("predicate" in room) return room;
   const trigger = exclusiveTriggerClose(input.candles);
   if ("predicate" in trigger) return trigger;
