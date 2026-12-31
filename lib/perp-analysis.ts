@@ -1,7 +1,7 @@
 import type { HyperliquidAccountSnapshot, HyperliquidCandle, HyperliquidOrder, HyperliquidPosition } from "@/data/hyperliquid";
 import type { PerpAnalysisOrder, PerpAnalysisPacket, PerpAnalysisTimeframe, PerpAnalysisTimeframeData } from "@/data/perp-analysis";
 import { buildTakeProfitPathAnalysis, calculatePerpPortfolioRisk, calculatePerpPositionRisk, classifyPerpTheme } from "@/engine/perp-risk";
-import { classifyOrderForPosition, formatOrderChipPrice, sortTakeProfitOrders, takeProfitOrders, takeProfitSharePct } from "@/lib/hyperliquid-order-classify";
+import { classifyOrderForPosition, formatOrderChipPrice, isWholePositionOrder, sortTakeProfitOrders, takeProfitOrders, takeProfitSharePct } from "@/lib/hyperliquid-order-classify";
 
 export const PERP_ANALYSIS_INTERVALS: PerpAnalysisTimeframe[] = ["1d", "4h", "1h", "15m"];
 
@@ -71,7 +71,8 @@ function analyzedOrders(position: HyperliquidPosition, orders: HyperliquidOrder[
   return orders.map((order) => {
     const classified = { ...order, kind: classifyOrderForPosition(order, position) };
     const pathStep = pathStepsByOrderId?.get(classified.id);
-    const size = pathStep?.effectiveFillQuantity ?? (classified.isPositionTpsl ? position.size : classified.size);
+    const wholePosition = isWholePositionOrder(classified);
+    const size = pathStep?.effectiveFillQuantity ?? (wholePosition ? remaining : classified.size);
     const remainingPositionSizeAfter = pathStep?.residualPositionQuantityAfter
       ?? (size === null ? null : Math.max(0, remaining - size));
     if (remainingPositionSizeAfter !== null) remaining = remainingPositionSizeAfter;
@@ -83,7 +84,8 @@ function analyzedOrders(position: HyperliquidPosition, orders: HyperliquidOrder[
       order: classified,
       remainingPositionSizeAfter,
       distanceFromMarkPct: distancePct(position.markPrice, classified),
-      percentOfOpenPosition: takeProfitSharePct(classified, position.size),
+      percentOfOpenPosition: pathStep?.percentOfOpenPosition ?? (wholePosition && size !== null && position.size > 0
+        ? size / position.size * 100 : takeProfitSharePct(classified, position.size)),
       estimatedRealizedPnlIfFilled,
       projectedCampaignFloorAfterFill: pathStep?.projectedCampaignFloorAfterFill ?? null,
       scenarioLabel: pathStep ? "hypothetical" : null,

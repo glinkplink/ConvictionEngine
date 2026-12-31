@@ -37,7 +37,8 @@ test("perp analysis packet sends the complete ordered hypothetical TP path to th
     orders: [
       { id: "stop", marketId: "ETH", coin: "ETH", kind: "STOP_LOSS", side: "SELL", limitPrice: 0, triggerPrice: 2300, triggerCondition: "Stop Market", orderType: "Stop Market", size: 1, originalSize: 1, reduceOnly: true, isTrigger: true, isPositionTpsl: true, timestamp: null },
       { id: "tp-2", marketId: "ETH", coin: "ETH", kind: "REDUCE_ONLY", side: "SELL", limitPrice: 2700, triggerPrice: 0, triggerCondition: "N/A", orderType: "Limit", size: 0.2, originalSize: 0.2, reduceOnly: true, isTrigger: false, isPositionTpsl: false, timestamp: null },
-      { id: "tp-1", marketId: "ETH", coin: "ETH", kind: "REDUCE_ONLY", side: "SELL", limitPrice: 2600, triggerPrice: 0, triggerCondition: "N/A", orderType: "Limit", size: 0.1, originalSize: 0.1, reduceOnly: true, isTrigger: false, isPositionTpsl: false, timestamp: null },
+      { id: "tp-1", marketId: "ETH", coin: "ETH", kind: "REDUCE_ONLY", side: "SELL", limitPrice: 2600, triggerPrice: 0, triggerCondition: "N/A", orderType: "Limit", size: 0.1, originalSize: 0.1, reduceOnly: true, isTrigger: false, isPositionTpsl: true, timestamp: null },
+      { id: "tp-full", marketId: "ETH", coin: "ETH", kind: "TAKE_PROFIT", side: "SELL", limitPrice: 0, triggerPrice: 2800, triggerCondition: "Take Profit Market", orderType: "Take Profit Market", size: 0, originalSize: 0, reduceOnly: true, isTrigger: true, isPositionTpsl: true, timestamp: null },
     ],
     recentFills: [],
     historicalFills: [{ id: "entry", marketId: "ETH", coin: "ETH", direction: "Open Long", side: "BUY", price: 2400, size: 1, closedPnl: 0, fee: 0.1, feeToken: "USDC", timestamp: "2026-08-01T00:00:00.000Z", startPosition: 0, orderId: "entry" }],
@@ -53,12 +54,17 @@ test("perp analysis packet sends the complete ordered hypothetical TP path to th
   const series = candles();
   const packet = buildPerpAnalysisPacket(snapshot, position, { "1d": series, "4h": series, "1h": series, "15m": series });
 
-  assert.deepEqual(packet.orders.takeProfits.map((item) => item.order.id), ["tp-1", "tp-2"]);
-  assert.deepEqual(packet.takeProfitPath.steps.map((step) => step.orderId), ["tp-1", "tp-2"]);
-  assert.deepEqual(packet.takeProfitPath.steps.map((step) => step.price), [2600, 2700]);
+  assert.deepEqual(packet.orders.takeProfits.map((item) => item.order.id), ["tp-1", "tp-2", "tp-full"]);
+  assert.deepEqual(packet.takeProfitPath.steps.map((step) => step.orderId), ["tp-1", "tp-2", "tp-full"]);
+  assert.deepEqual(packet.takeProfitPath.steps.map((step) => step.price), [2600, 2700, 2800]);
   assert.equal(packet.takeProfitPath.steps[0].percentOfOpenPosition, 10);
   assert.equal(packet.takeProfitPath.steps[0].residualPositionQuantityAfter, 0.9);
+  assert.equal(packet.orders.takeProfits[0].percentOfOpenPosition, 10);
+  assert.equal(packet.orders.takeProfits[0].remainingPositionSizeAfter, 0.9);
   assert.equal(packet.takeProfitPath.steps[1].residualPositionQuantityAfter, 0.7);
+  assert.equal(packet.takeProfitPath.steps[2].effectiveFillQuantity, 0.7);
+  assert.equal(packet.orders.takeProfits[2].percentOfOpenPosition, 70);
+  assert.equal(packet.orders.takeProfits[2].remainingPositionSizeAfter, 0);
   assert.equal(packet.takeProfitPath.steps[0].scenarioLabel, "hypothetical");
   assert.ok(packet.takeProfitPath.steps.every((step) => step.projectedCampaignFloorAfterFill !== null));
 });

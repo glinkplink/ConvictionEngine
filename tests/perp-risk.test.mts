@@ -190,7 +190,7 @@ test("a close-position stop closes only live size and does not double-count deep
   assert.equal(risk.coveragePct, 100);
 });
 
-test("adverse-path simulation continues past zero exposure when deeper resting entries remain", () => {
+test("terminal outcome is unavailable when a deeper entry reopens exposure after a whole-position stop", () => {
   const risk = calculatePerpPositionRisk(position({
     size: 10, entryPrice: 100, markPrice: 110,
     orders: [
@@ -200,14 +200,13 @@ test("adverse-path simulation continues past zero exposure when deeper resting e
     ],
   }), 1_000);
 
-  assert.deepEqual(risk.stopLegs.map((leg) => [leg.orderId, leg.quantity]), [["close-position", 10], ["reopen-stop", 5]]);
-  assert.equal(risk.expectedStopPnl, -75);
-  assert.equal(risk.netPnlAtStops, -75);
-  assert.equal(risk.coveragePct, 100);
-  assert.equal(risk.givebackFromMark, -175);
+  assert.deepEqual(risk.stopLegs.map((leg) => [leg.orderId, leg.quantity]), [["close-position", 10]]);
+  assert.equal(risk.expectedStopPnl, -50);
+  assert.equal(risk.outcome, "UNAVAILABLE");
+  assert.equal(risk.givebackFromMark, null);
 });
 
-test("deeper bid and stop worsen campaign worst case versus close-position alone", () => {
+test("terminal outcome is unavailable with or without a deeper stop after whole-position invalidation", () => {
   const baseOrders = [
     stop("close-position", 95, 10, "SELL", "SOL", true),
     entry("reopen", 90, 5),
@@ -222,12 +221,27 @@ test("deeper bid and stop worsen campaign worst case versus close-position alone
 
   assert.equal(withoutDeeperStop.outcome, "UNAVAILABLE");
   assert.equal(withoutDeeperStop.currentAndOrdersWorstCasePnl, null);
-  assert.equal(withDeeperStop.outcome, "DOWNSIDE");
-  assert.equal(withDeeperStop.currentAndOrdersWorstCasePnl, -75);
-  assert.ok(withDeeperStop.netPnlAtStops! < withoutDeeperStop.netPnlAtStops!);
+  assert.equal(withDeeperStop.outcome, "UNAVAILABLE");
+  assert.equal(withDeeperStop.currentAndOrdersWorstCasePnl, null);
 });
 
-test("deeper resting bid without remaining valid stop fails closed on terminal profit locked", () => {
+test("a fixed-size stop reaching flat cancels deeper stop coverage and leaves the reopened outcome unavailable", () => {
+  for (const deeperTrigger of [85, 90]) {
+    const risk = calculatePerpPositionRisk(position({
+      size: 10, entryPrice: 100, markPrice: 110,
+      orders: [stop("fixed-full-stop", 95, 10), entry("reopen", 90, 5), stop("deeper-stop", deeperTrigger, 5)],
+    }), 1_000);
+
+    assert.deepEqual(risk.stopLegs.map((leg) => [leg.orderId, leg.positionWide]), [["fixed-full-stop", false]]);
+    assert.equal(risk.protection, "PARTIAL");
+    assert.equal(risk.outcome, "UNAVAILABLE");
+    assert.equal(risk.currentOpenRiskPnl, -50);
+    assert.equal(risk.maxPlannedRiskPnl, null);
+    assert.equal(risk.givebackFromMark, null);
+  }
+});
+
+test("terminal outcome is unavailable when a deeper bid reopens exposure without a stop", () => {
   const risk = calculatePerpPositionRisk(position({
     size: 10, entryPrice: 100, markPrice: 110,
     orders: [
@@ -270,7 +284,7 @@ test("an already-consumed position-wide stop does not protect reopened exposure"
   assert.equal(risk.outcome, "UNAVAILABLE");
 });
 
-test("LIT-like adverse path walks partials, resting bid, close-position, then deeper bid and stop", () => {
+test("LIT-like adverse path is unavailable after a deeper bid reopens exposure without surviving stops", () => {
   const litOrders = [
     stop("partial-1", 3.2449, 20, "SELL", "LIT"),
     stop("partial-2", 3.0605, 20, "SELL", "LIT"),
@@ -296,11 +310,22 @@ test("LIT-like adverse path walks partials, resting bid, close-position, then de
     ["partial-1", 20],
     ["partial-2", 20],
     ["close-position", 49],
-    ["deeper-stop", 20],
   ]);
-  assert.ok(withDeeper.netPnlAtStops! < withoutDeeper.netPnlAtStops!);
-  assert.equal(withDeeper.currentAndOrdersWorstCasePnl, withDeeper.expectedStopPnl);
+  assert.equal(withDeeper.outcome, "UNAVAILABLE");
+  assert.equal(withDeeper.currentAndOrdersWorstCasePnl, null);
   assert.equal(withoutDeeper.coveragePct, 100);
+});
+
+test("stop quantity percentages allocate original exposure first and require positive original size", () => {
+  const item = position({
+    size: 10,
+    orders: [entry("add", 105, 5), stop("partial", 100, 4), stop("close", 95, 0, "SELL", "SOL", true)],
+  });
+  const risk = calculatePerpPositionRisk(item, 1_000);
+  const { steps } = buildStopProtectionPathDisplay(item, risk);
+  assert.deepEqual(steps.map((step) => [step.positionPct, step.addsPct]), [[40, 0], [60, 50]]);
+  const zeroSize = buildStopProtectionPathDisplay({ ...item, size: 0 }, risk);
+  assert.ok(zeroSize.steps.every((step) => step.positionPct === undefined && step.addsPct === undefined));
 });
 
 test("stop allocation uses peak concurrent exposure rather than cumulative entries", () => {
@@ -1531,4 +1556,37 @@ test("Perps open positions use a four-tier card layout and keep separated risk l
   assert.match(css, /\.perp-risk-assertive/);
   assert.match(css, /\.perp-risk-extreme/);
   assert.doesNotMatch(css, /\.hyperliquid-positions\{min-width:1880px\}/);
+});
+
+test("maker limits and native trigger TPs use a capped favorable waterfall", () => {
+  const maker = (id: string, price: number, size: number) => ({ ...entry(id, price, size, "SELL"), kind: "REDUCE_ONLY" as const, reduceOnly: true });
+  const item = position({ size: 10, orders: [maker("far", 130, 8), takeProfit("market", 125, 3), maker("near", 120, 4)] });
+  const path = buildTpPathDisplay(item);
+  assert.deepEqual(path.summary.steps.map((step) => [step.orderId, step.effectiveFillQuantity, step.executionType]), [["near", 4, "MAKER"], ["market", 3, "TAKER"], ["far", 3, "MAKER"]]);
+  assert.equal(path.runnerPct, 0);
+  assert.equal(path.summary.steps[2].estimatedRealizedPnlIfFilled, 90);
+});
+
+test("partial stop then zero-size invalidation closes only the remainder", () => {
+  const item = position({ size: 10, orders: [stop("floor", 90, 0), stop("partial", 105, 4)] });
+  const risk = calculatePerpPositionRisk(item, 1000);
+  assert.deepEqual(risk.stopLegs.map((leg) => [leg.orderId, leg.quantity]), [["partial", 4], ["floor", 6]]);
+  assert.equal(risk.expectedStopPnl, -40);
+  assert.equal(risk.netPnlAtStops, -40);
+  assert.equal(risk.givebackFromMark, -140);
+  assert.deepEqual(buildStopProtectionPathDisplay(item, risk).steps.map((step) => step.label), ["SL1", "FLOOR"]);
+});
+
+test("stacked stops never close more than current size and preceding filled adds", () => {
+  const item = position({ size: 10, orders: [stop("partial", 105, 7), entry("add", 100, 3), stop("partial2", 95, 50), stop("floor", 90, 0)] });
+  const risk = calculatePerpPositionRisk(item, 1000);
+  assert.deepEqual(risk.stopLegs.map((leg) => leg.quantity), [7, 6]);
+  assert.equal(risk.stopLegs.reduce((sum, leg) => sum + leg.quantity, 0), 13);
+});
+
+test("whole-position TP consumes remaining size even when its reported quantity is zero", () => {
+  const item = position({ size: 10, orders: [takeProfit("partial", 120, 4), { ...takeProfit("whole", 130, 0), isPositionTpsl: true }] });
+  const path = buildTpPathDisplay(item);
+  assert.deepEqual(path.summary.steps.map((step) => step.effectiveFillQuantity), [4, 6]);
+  assert.equal(path.runnerPct, 0);
 });

@@ -217,6 +217,32 @@ function normalizeState(raw: unknown): RawState {
   };
 }
 
+type MaintenanceTiers = NonNullable<HyperliquidMarketContext["maintenanceTiers"]>;
+
+function normalizeMaintenanceTiers(raw: unknown): MaintenanceTiers | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rawTiers = (raw as RecordValue).marginTiers;
+  if (!Array.isArray(rawTiers) || rawTiers.length === 0) return null;
+
+  const tiers: MaintenanceTiers = [];
+  for (const tier of rawTiers) {
+    if (!tier || typeof tier !== "object" || Array.isArray(tier)) return null;
+    const row = tier as RecordValue;
+    if (typeof row.lowerBound === "string" && !row.lowerBound.trim()) return null;
+    const lowerBound = numberOrNull(row.lowerBound);
+    const maxLeverage = integerOrNull(row.maxLeverage);
+    if (lowerBound === null || maxLeverage === null || maxLeverage <= 0) return null;
+    const previous = tiers.at(-1);
+    if (previous) {
+      if (lowerBound <= previous.lowerBound || maxLeverage > previous.maxLeverage) return null;
+    } else if (lowerBound !== 0) {
+      return null;
+    }
+    tiers.push({ lowerBound, maxLeverage });
+  }
+  return tiers;
+}
+
 function normalizeContexts(raw: unknown, dex: string): Map<string, HyperliquidMarketContext> {
   const response = asArray(raw, "market contexts");
   if (response.length !== 2) throw new HyperliquidApiError("Malformed Hyperliquid market contexts.");
@@ -224,21 +250,35 @@ function normalizeContexts(raw: unknown, dex: string): Map<string, HyperliquidMa
   const universe = asArray(meta.universe, "market universe");
   const contexts = asArray(response[1], "market context entries");
   const normalized = new Map<string, HyperliquidMarketContext>();
+  const rawMarginTables = Array.isArray(meta.marginTables) ? meta.marginTables : null;
+  const marginTables = new Map<number, MaintenanceTiers | null>();
+  for (const item of rawMarginTables ?? []) {
+    if (!Array.isArray(item)) continue;
+    const id = integerOrNull(item[0]);
+    if (id === null || id <= 0) continue;
+    // Keep invalid and duplicate IDs present so an explicit table cannot fall back to an implicit tier.
+    marginTables.set(id, marginTables.has(id) ? null : normalizeMaintenanceTiers(item[1]));
+  }
   universe.forEach((asset, index) => {
     const descriptor = asRecord(asset, "market descriptor");
     const coin = stringOrNull(descriptor.name);
     const context = contexts[index] ? asRecord(contexts[index], "market context") : null;
     if (!coin || !context) return;
     const id = marketId(dex, coin);
+    const maxLeverage = integerOrNull(descriptor.maxLeverage);
     normalized.set(id, {
       marketId: id, coin, dex, markPrice: numberOrNull(context.markPx), midPrice: numberOrNull(context.midPx),
       funding: numberOrNull(context.funding), openInterest: numberOrNull(context.openInterest),
       previousDayPrice: numberOrNull(context.prevDayPx), dayNotionalVolume: numberOrNull(context.dayNtlVlm),
       szDecimals: integerOrNull(descriptor.szDecimals),
-      maxLeverage: (() => {
-        const leverage = integerOrNull(descriptor.maxLeverage);
-        return leverage !== null && leverage > 0 ? leverage : null;
+      maintenanceTiers: (() => {
+        const tableId = integerOrNull(descriptor.marginTableId);
+        if (!rawMarginTables || tableId === null || tableId <= 0) return null;
+        const explicitTiers = marginTables.get(tableId);
+        if (explicitTiers !== undefined) return explicitTiers;
+        return tableId < 50 && tableId === maxLeverage ? [{ lowerBound: 0, maxLeverage: tableId }] : null;
       })(),
+      maxLeverage: maxLeverage !== null && maxLeverage > 0 ? maxLeverage : null,
     });
   });
   return normalized;
@@ -280,6 +320,7 @@ function normalizePosition({ raw, account, dex, accountValue, context, orders, f
     coin, displaySymbol: displaySymbol(coin), side: positionSide, size: Math.abs(size), entryPrice: numberOrNull(raw.entryPx), markPrice: mark,
     positionValue: numberOrNull(raw.positionValue), unrealizedPnl, returnOnEquity: numberOrNull(raw.returnOnEquity),
     leverage: leverageRecord ? numberOrNull(leverageRecord.value) : null, marginMode: leverageRecord ? stringOrNull(leverageRecord.type) : null,
+    maintenanceTiers: context?.maintenanceTiers ?? null,
     marginUsed: numberOrNull(raw.marginUsed), liquidationPrice: liquidation, fundingSinceOpen: traderPnlFromCumFunding(funding ? numberOrNull(funding.sinceOpen) : null),
     fundingAllTime: traderPnlFromCumFunding(funding ? numberOrNull(funding.allTime) : null), funding: context?.funding ?? null, openInterest: context?.openInterest ?? null,
     previousDayPrice: context?.previousDayPrice ?? null, dayNotionalVolume: context?.dayNotionalVolume ?? null,

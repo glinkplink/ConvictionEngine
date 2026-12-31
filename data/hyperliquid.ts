@@ -78,6 +78,7 @@ export type HyperliquidMarketContext = {
   /** Exchange size precision. Zero is a real precision, not a missing value. */
   szDecimals: number | null;
   maxLeverage: number | null;
+  maintenanceTiers?: Array<{ lowerBound: number; maxLeverage: number }> | null;
 };
 
 export type HyperliquidOrderCoverage = {
@@ -106,6 +107,7 @@ export type HyperliquidPosition = {
   returnOnEquity: number | null;
   leverage: number | null;
   marginMode: string | null;
+  maintenanceTiers?: Array<{ lowerBound: number; maxLeverage: number }> | null;
   marginUsed: number | null;
   liquidationPrice: number | null;
   /** Trader P&L from funding since open; matches Hyperliquid UI (paid negative, received positive). */

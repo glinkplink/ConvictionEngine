@@ -6,6 +6,7 @@ export type PlanPanelTokens = {
 };
 
 const TP_PANEL_STYLES: Record<PerpTpPathState, PlanPanelTokens> = {
+  UNAVAILABLE: { panelClass: "perp-plan-neutral", badgeClass: "perp-plan-badge-neutral" },
   "NO PLAN": { panelClass: "perp-plan-tp-no-plan", badgeClass: "perp-plan-badge-tp-no-plan" },
   THIN: { panelClass: "perp-plan-tp-thin", badgeClass: "perp-plan-badge-tp-thin" },
   "OVER-HARVESTED": { panelClass: "perp-plan-tp-over-harvested", badgeClass: "perp-plan-badge-tp-over-harvested" },

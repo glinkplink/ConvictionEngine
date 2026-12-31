@@ -1,5 +1,6 @@
 import type { HyperliquidFill, HyperliquidOrder, HyperliquidPosition } from "@/data/hyperliquid";
-import { classifyOrderForPosition, formatOrderChipPrice, sortTakeProfitOrders, takeProfitCoverage, takeProfitOrders, takeProfitSharePct } from "@/lib/hyperliquid-order-classify";
+import { formatPerpPrice } from "@/lib/perp-display";
+import { classifyOrderForPosition, formatOrderChipPrice, hasUnclassifiedTakeProfitLimits, isWholePositionOrder, takeProfitExecutionType, sortTakeProfitOrders, takeProfitCoverage, takeProfitOrders, takeProfitSharePct } from "@/lib/hyperliquid-order-classify";
 
 /** Live-position / book risk policy version. Distinct from trading strategy version `ce-perps-v1`. */
 export const CE_PERP_LIVE_RISK_POLICY_VERSION = "ce-perps-live-risk-v5" as const;
@@ -126,7 +127,7 @@ export type PerpPositionRisk = {
   campaign: CurrentPerpCampaign;
   simulationLimitation: string | null;
   hasUnavailableStopData: boolean;
-  stopLegs: Array<{ orderId: string; quantity: number; triggerPrice: number; expectedPnl: number; givebackFromMark: number; positionWide: boolean }>;
+  stopLegs: Array<{ orderId: string; quantity: number; triggerPrice: number; expectedPnl: number; givebackFromMark: number; positionWide: boolean; exposureBefore?: number; currentQuantity?: number; addedQuantity?: number }>;
 };
 
 export type PerpThemeConcentration = {
@@ -374,7 +375,7 @@ function expectedEntrySide(position: HyperliquidPosition): HyperliquidOrder["sid
 function stopOrders(position: HyperliquidPosition): HyperliquidOrder[] {
   return position.orders.filter((order) =>
     classifyOrderForPosition(order, position) === "STOP_LOSS"
-    && order.reduceOnly
+    && (order.reduceOnly || order.isPositionTpsl)
     && order.side === expectedExitSide(position)
     && order.marketId === position.marketId,
   );
@@ -400,7 +401,7 @@ function isOnAdversePath(position: HyperliquidPosition, price: number): boolean 
  */
 function hasUnsupportedAdversePathOrder(position: HyperliquidPosition): boolean {
   return position.orders.some((order) => {
-    if (order.marketId !== position.marketId || order.reduceOnly) return false;
+    if (order.marketId !== position.marketId || order.reduceOnly || order.isPositionTpsl) return false;
     const price = order.isTrigger ? order.triggerPrice : order.limitPrice;
     if (!validNumber(price) || price <= 0) return true;
     if (!isOnAdversePath(position, price)) return false;
@@ -428,11 +429,9 @@ type CampaignPathSimulation = {
 };
 
 /**
- * Walks the one monotonic adverse path from the live mark. Resting limits at
- * an identical price are evaluated before a stop trigger; both are then
- * consumed once, so a position-wide stop closes the exposure that actually
- * exists at that point. This is deterministic and makes the conservative
- * same-price outcome explicit without inventing a fill after an order fired.
+ * Walks the one monotonic adverse path from the live mark. If a resting add
+ * and an active stop share a price, their execution order is unavailable.
+ * Crossing flat consumes the stop book, including when later adds reopen exposure.
  */
 function simulateAdverseCampaignPath(
   position: HyperliquidPosition,
@@ -452,16 +451,18 @@ function simulateAdverseCampaignPath(
   const direction = position.side === "LONG" ? 1 : -1;
   let size = position.size;
   let averageEntry = position.entryPrice!;
+  let currentRemaining = position.size;
   let totalEntered = position.size;
   let peakExposure = position.size;
   let totalStopped = 0;
   let expectedStopPnl = 0;
+  let invalidationConsumed = false;
   const stopLegs: PerpPositionRisk["stopLegs"] = [];
 
   for (let index = 0; index < events.length; index += 1) {
     const event = events[index];
     const next = events[index + 1];
-    if (next && event.price === next.price && event.kind !== next.kind) {
+    if (!invalidationConsumed && next && event.price === next.price && event.kind !== next.kind) {
       return {
         expectedStopPnl,
         coveragePct: 0,
@@ -481,14 +482,24 @@ function simulateAdverseCampaignPath(
       continue;
     }
 
-    const quantity = event.order.isPositionTpsl === true ? size : Math.min(event.order.size!, size);
+    if (invalidationConsumed) continue;
+    const positionWide = isWholePositionOrder(event.order);
+    const quantity = positionWide ? size : Math.min(event.order.size!, size);
     if (quantity <= 0) continue;
+    // Allocate quantity to original exposure first for display. P&L uses the
+    // weighted-average entry for the entire position at the trigger.
+    const currentQuantity = Math.min(currentRemaining, quantity);
+    const addedQuantity = quantity - currentQuantity;
+    currentRemaining -= currentQuantity;
     const expectedPnl = direction * (event.price - averageEntry) * quantity;
     stopLegs.push({
       orderId: event.order.id,
       quantity,
       triggerPrice: event.price,
-      positionWide: event.order.isPositionTpsl === true,
+      positionWide,
+      exposureBefore: size,
+      currentQuantity,
+      addedQuantity,
       expectedPnl,
       // Per-leg mark deltas are diagnostic only. The top-level giveback is
       // calculated against the full campaign outcome below.
@@ -500,6 +511,7 @@ function simulateAdverseCampaignPath(
     if (size <= 1e-12) {
       size = 0;
       averageEntry = 0;
+      invalidationConsumed = true;
     }
   }
 
@@ -561,7 +573,7 @@ export function calculatePerpPositionRisk(position: HyperliquidPosition, account
   const campaign = reconstructCurrentPerpCampaign(position);
   const validLivePosition = validNumber(position.markPrice) && validNumber(position.entryPrice) && position.size > 0;
   const hasUnavailableStopData = stops.some((order) => !validNumber(order.triggerPrice) || order.triggerPrice <= 0
-    || (!order.isPositionTpsl && (!validNumber(order.size) || order.size <= 0)));
+    || (!isWholePositionOrder(order) && (!validNumber(order.size) || order.size <= 0)));
   const hasUnsupportedStop = hasUnsupportedStopExecution(stops);
   const hasUnavailableEntryData = allEntries.some((order) => !validNumber(order.limitPrice) || order.limitPrice <= 0
     || !validNumber(order.size) || order.size <= 0);
@@ -659,6 +671,7 @@ export type PerpTakeProfitPathStep = {
   percentOfOpenPosition: number | null;
   reduceOnly: boolean;
   orderType: string | null;
+  executionType: "MAKER" | "TAKER";
   distanceFromMarkPct: number | null;
   estimatedRealizedPnlIfFilled: number;
   residualPositionQuantityAfter: number;
@@ -670,7 +683,7 @@ export type PerpTakeProfitPathStep = {
 
 export type PerpTakeProfitPathSummary = {
   steps: PerpTakeProfitPathStep[];
-  totalQuantityCovered: number;
+  totalQuantityCovered: number | null;
   totalCoveragePct: number | null;
   runnerQuantityIfAllFill: number | null;
   coverageExceedsPosition: boolean;
@@ -694,7 +707,7 @@ function projectedStopPathPnl(position: HyperliquidPosition): number | null {
   const stops = stopOrders(position);
   const allEntries = activeLimitEntries(position);
   const hasUnavailableStopData = stops.some((order) => !validNumber(order.triggerPrice) || order.triggerPrice <= 0
-    || (!order.isPositionTpsl && (!validNumber(order.size) || order.size <= 0)));
+    || (!isWholePositionOrder(order) && (!validNumber(order.size) || order.size <= 0)));
   const hasUnavailableEntryData = allEntries.some((order) => !validNumber(order.limitPrice) || order.limitPrice <= 0
     || !validNumber(order.size) || order.size <= 0);
   const hasUnsupportedOrder = hasUnsupportedAdversePathOrder(position);
@@ -704,7 +717,8 @@ function projectedStopPathPnl(position: HyperliquidPosition): number | null {
 
   const entries = allEntries.filter((order) => validNumber(order.limitPrice) && isOnAdversePath(position, order.limitPrice));
   const simulation = simulateAdverseCampaignPath(position, stops, entries);
-  return simulation.samePriceCollision ? null : simulation.expectedStopPnl;
+  return simulation.samePriceCollision || simulation.remainingSize > Math.max(1e-9, position.size * 1e-8)
+    ? null : simulation.expectedStopPnl;
 }
 
 /**
@@ -712,6 +726,18 @@ function projectedStopPathPnl(position: HyperliquidPosition): number | null {
  * campaign floor; projectedCampaignFloorAfterFill is labeled hypothetical.
  */
 export function buildTakeProfitPathAnalysis(position: HyperliquidPosition): PerpTakeProfitPathSummary {
+  if (hasUnclassifiedTakeProfitLimits(position)) {
+    return {
+      steps: [],
+      totalQuantityCovered: null,
+      totalCoveragePct: null,
+      runnerQuantityIfAllFill: null,
+      coverageExceedsPosition: false,
+      hasNoTakeProfitPlan: false,
+      coverageDataQualityWarning: "A live mark is needed to classify resting reduce-only limits.",
+    };
+  }
+
   const sorted = sortTakeProfitOrders(position, takeProfitOrders(position));
   const coverage = takeProfitCoverage(position, sorted);
   const campaign = reconstructCurrentPerpCampaign(position);
@@ -739,10 +765,10 @@ export function buildTakeProfitPathAnalysis(position: HyperliquidPosition): Perp
     const price = formatOrderChipPrice(order);
     if (!validNumber(price) || !validNumber(entry)) continue;
     const remainingOpen = Math.max(0, position.size - cumulativeQuantity);
-    const quantity = takeProfitOrderQuantity(order, position.size);
-    if (quantity === null || quantity <= 0) continue;
+    const quantity = isWholePositionOrder(order) ? (validNumber(order.size) ? order.size : 0) : takeProfitOrderQuantity(order, position.size);
+    if (quantity === null || (!isWholePositionOrder(order) && quantity <= 0)) continue;
 
-    const effectiveFillQuantity = Math.min(quantity, remainingOpen);
+    const effectiveFillQuantity = isWholePositionOrder(order) ? remainingOpen : Math.min(quantity, remainingOpen);
     cumulativeQuantity += effectiveFillQuantity;
     const tpPnl = direction * (price - entry) * effectiveFillQuantity;
     cumulativeTpPnl += tpPnl;
@@ -770,9 +796,10 @@ export function buildTakeProfitPathAnalysis(position: HyperliquidPosition): Perp
       price,
       quantity,
       effectiveFillQuantity,
-      percentOfOpenPosition: takeProfitSharePct(order, position.size),
+      percentOfOpenPosition: isWholePositionOrder(order) ? effectiveFillQuantity / position.size * 100 : takeProfitSharePct(order, position.size),
       reduceOnly: order.reduceOnly,
       orderType: order.orderType,
+      executionType: takeProfitExecutionType(order),
       distanceFromMarkPct: distanceFromMarkPct(position, price),
       estimatedRealizedPnlIfFilled: tpPnl,
       residualPositionQuantityAfter,
@@ -797,7 +824,7 @@ export function buildTakeProfitPathAnalysis(position: HyperliquidPosition): Perp
 }
 
 export type PerpStopProtectionState = "UNPROTECTED" | "PARTIAL" | "PROTECTED" | "PROFIT LOCKED";
-export type PerpTpPathState = "NO PLAN" | "THIN" | "OVER-HARVESTED" | "BALANCED" | "RUNNER-FRIENDLY";
+export type PerpTpPathState = "UNAVAILABLE" | "NO PLAN" | "THIN" | "OVER-HARVESTED" | "BALANCED" | "RUNNER-FRIENDLY";
 
 export type PerpStopPathDisplayStep = {
   label: string;
@@ -805,6 +832,8 @@ export type PerpStopPathDisplayStep = {
   stoppedPct: number;
   campaignPnl: number | null;
   isFloor: boolean;
+  positionPct?: number;
+  addsPct?: number;
 };
 
 export type PerpTpPathDisplayStep = {
@@ -813,6 +842,7 @@ export type PerpTpPathDisplayStep = {
   soldPct: number | null;
   campaignPnl: number | null;
   runnerPct: number | null;
+  executionType: "MAKER" | "TAKER";
 };
 
 /** Stop-protection card state from sequential adverse-path coverage and campaign floor. */
@@ -831,7 +861,7 @@ export function classifyPerpStopProtectionState(risk: PerpPositionRisk, stopCoun
 export function classifyPerpTpPathState(position: HyperliquidPosition, path: PerpTakeProfitPathSummary): PerpTpPathState {
   if (path.hasNoTakeProfitPlan || !(position.size > 0)) return "NO PLAN";
   const runnerQuantity = path.runnerQuantityIfAllFill;
-  if (runnerQuantity === null) return "NO PLAN";
+  if (runnerQuantity === null) return "UNAVAILABLE";
   const runnerPct = (runnerQuantity / position.size) * 100;
   const plannedReductionPct = ((position.size - runnerQuantity) / position.size) * 100;
   if (plannedReductionPct < 20) return "THIN";
@@ -849,23 +879,25 @@ export function buildStopProtectionPathDisplay(
   const realized = risk.campaign.realizedPnl;
   let cumulativeStopPnl = 0;
   let remainingSize = position.size;
-  const terminalTolerance = Math.max(1e-9, position.size * 1e-8);
   const steps: PerpStopPathDisplayStep[] = [];
 
   risk.stopLegs.forEach((leg, index) => {
-    const stoppedPct = remainingSize > 0 ? (leg.quantity / remainingSize) * 100 : 0;
+    const exposureBefore = leg.exposureBefore ?? remainingSize;
+    const stoppedPct = exposureBefore > 0 ? (leg.quantity / exposureBefore) * 100 : 0;
     cumulativeStopPnl += leg.expectedPnl;
     remainingSize = Math.max(0, remainingSize - leg.quantity);
     const campaignPnl = realized === null ? null : realized + cumulativeStopPnl;
-    const isTerminal = remainingSize <= terminalTolerance;
+    const isTerminal = index === risk.stopLegs.length - 1 && risk.maxPlannedRiskPnl !== null;
     const isFloor = isTerminal
       && risk.netPnlAtStops !== null
       && campaignPnl !== null
       && Math.abs(campaignPnl - risk.netPnlAtStops) < Math.max(1e-6, Math.abs(risk.netPnlAtStops) * 1e-8);
     steps.push({
-      label: `SL${index + 1}`,
+      label: leg.positionWide ? "FLOOR" : `SL${index + 1}`,
       price: leg.triggerPrice,
       stoppedPct,
+      positionPct: position.size > 0 && leg.currentQuantity !== undefined ? leg.currentQuantity / position.size * 100 : undefined,
+      addsPct: position.size > 0 && leg.addedQuantity !== undefined ? leg.addedQuantity / position.size * 100 : undefined,
       campaignPnl,
       isFloor,
     });
@@ -886,6 +918,7 @@ export function buildTpPathDisplay(position: HyperliquidPosition): {
     soldPct: step.percentOfOpenPosition,
     campaignPnl: step.projectedRealizedCampaignPnlAfterFill,
     runnerPct: position.size > 0 ? (step.residualPositionQuantityAfter / position.size) * 100 : null,
+    executionType: step.executionType,
   }));
   const runnerPct = summary.runnerQuantityIfAllFill !== null && position.size > 0
     ? (summary.runnerQuantityIfAllFill / position.size) * 100
@@ -1345,7 +1378,7 @@ export function formatStopAllocation(risk: PerpPositionRisk, positionSize: numbe
   return risk.stopLegs.map((leg) => {
     const share = (leg.quantity / exposure) * 100;
     const formatted = Number.isInteger(Number(share.toFixed(1))) ? share.toFixed(0) : share.toFixed(1);
-    return `$${leg.triggerPrice.toFixed(2)} × ${formatted}%${leg.positionWide ? " remaining" : ""}`;
+    return `${formatPerpPrice(leg.triggerPrice)} × ${formatted}%${leg.positionWide ? " remaining" : ""}`;
   }).join(" · ");
 }
 

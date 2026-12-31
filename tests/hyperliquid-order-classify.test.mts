@@ -3,8 +3,10 @@ import test from "node:test";
 import type { HyperliquidOrder, HyperliquidPosition } from "../data/hyperliquid.ts";
 import {
   classifyOrderForPosition,
+  isWholePositionOrder,
   sortTakeProfitOrders,
   takeProfitCoverage,
+  takeProfitExecutionType,
   takeProfitOrders,
   formatOrderChipPrice,
 } from "../lib/hyperliquid-order-classify.ts";
@@ -33,7 +35,7 @@ function order(overrides: Partial<HyperliquidOrder>): HyperliquidOrder {
 test("reduce-only profit-side limits classify as take profits", () => {
   const item = position({
     orders: [
-      order({ id: "tp-1", limitPrice: 2558, size: 0.099 }),
+      order({ id: "tp-1", limitPrice: 2559, size: 0.099 }),
       order({ id: "tp-2", limitPrice: 2615, size: 0.148 }),
       order({ id: "tp-3", limitPrice: 2750, size: 0.197 }),
     ],
@@ -69,9 +71,38 @@ test("short profit-side reduce-only buys classify as take profits and sort highe
   assert.ok(Math.abs((takeProfitCoverage(item, sorted).coveragePct ?? 0) - 15) < 1e-9);
 });
 
+test("take-profit orders sort by side and place missing prices last, including across the mark", () => {
+  const quoted = [
+    order({ id: "near-above", limitPrice: 2605 }),
+    order({ id: "unknown", limitPrice: null }),
+    order({ id: "far-below", limitPrice: 2590 }),
+  ];
+  const long = position({ markPrice: 2600 });
+  const short = position({ markPrice: 2600, side: "SHORT" });
+  assert.deepEqual(sortTakeProfitOrders(long, quoted).map(formatOrderChipPrice), [2590, 2605, null]);
+  assert.deepEqual(sortTakeProfitOrders(short, quoted).map(formatOrderChipPrice), [2605, 2590, null]);
+  assert.deepEqual(quoted.map(formatOrderChipPrice), [2605, null, 2590]);
+});
+
+test("only trigger orders use zero size or position TP/SL metadata to close the whole position", () => {
+  assert.equal(isWholePositionOrder(order({ size: 0, isPositionTpsl: true })), false);
+  assert.equal(isWholePositionOrder(order({ size: 0 })), false);
+  assert.equal(isWholePositionOrder(order({ size: 0, isTrigger: true, isPositionTpsl: true })), true);
+  assert.equal(isWholePositionOrder(order({ size: 0, isTrigger: true })), true);
+  assert.equal(isWholePositionOrder(order({ size: 0.25, isTrigger: true, isPositionTpsl: true })), true);
+});
+
+test("TP execution type handles market and limit casing", () => {
+  for (const orderType of ["Take Profit Market", "take profit market", "TAKE PROFIT MARKET"]) {
+    assert.equal(takeProfitExecutionType(order({ isTrigger: true, orderType })), "TAKER");
+  }
+  assert.equal(takeProfitExecutionType(order({ isTrigger: true, orderType: "TAKE PROFIT LIMIT" })), "MAKER");
+  assert.equal(takeProfitExecutionType(order({ orderType: "limit" })), "MAKER");
+});
+
 test("adverse-side position TP/SL classifies as stop loss", () => {
   const item = position({
-    orders: [order({ id: "stop", kind: "POSITION_TPSL", side: "SELL", limitPrice: 2300, size: 1, isPositionTpsl: true })],
+    orders: [order({ id: "stop", kind: "POSITION_TPSL", side: "SELL", limitPrice: 0, triggerPrice: 2300, isTrigger: true, size: 1, isPositionTpsl: true })],
   });
   assert.equal(classifyOrderForPosition(item.orders[0], item), "STOP_LOSS");
 });
@@ -85,11 +116,19 @@ test("take profit coverage warns when cumulative quantity exceeds open size", ()
   const item = position({
     size: 1,
     orders: [
-      order({ id: "tp-1", size: 0.6 }),
-      order({ id: "tp-2", size: 0.6 }),
+      order({ id: "tp-1", limitPrice: 2600, size: 0.6 }),
+      order({ id: "tp-2", limitPrice: 2700, size: 0.6 }),
     ],
   });
   const coverage = takeProfitCoverage(item, takeProfitOrders(item));
   assert.equal(coverage.exceedsPosition, true);
   assert.ok((coverage.coveragePct ?? 0) > 100);
+});
+
+test("classification uses mark, closing side, and reduce-only or position-wide eligibility", () => {
+  const item = position();
+  assert.equal(classifyOrderForPosition(order({ limitPrice: 2500 }), item), "REDUCE_ONLY");
+  assert.equal(classifyOrderForPosition(order({ side: "BUY", orderType: "Take Profit Market", isTrigger: true, triggerPrice: 2700 }), item), "TRIGGER");
+  assert.equal(classifyOrderForPosition(order({ reduceOnly: false, isPositionTpsl: true, isTrigger: true, orderType: "Stop Limit", triggerPrice: 2300 }), item), "STOP_LOSS");
+  assert.equal(classifyOrderForPosition(order({ isTrigger: true, orderType: "Trigger", triggerPrice: 2500 }), item), "STOP_LOSS");
 });
